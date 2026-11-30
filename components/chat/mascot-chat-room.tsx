@@ -888,6 +888,7 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
         <div
             ref={wrapperRef}
             className="mascot-chat-session chat-room-wrapper page-shell inset-0 flex flex-col z-20"
+            data-qingjiao=""
             style={chatRoomBackgroundStyle}
             {...(backgroundUrl ? { "data-has-bg-image": "" } : {})}
             {...(showInfo ? { "data-settings-open": "" } : {})}
