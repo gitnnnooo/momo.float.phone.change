@@ -1,20 +1,13 @@
-import { loadChatAppSettings, type ChatSession } from "./chat-storage";
+import type { ChatSession } from "./chat-storage";
 
 export type ChatBeautyPreset = "classic" | "glass";
-/** Preserve existing classic/glass settings; unsupported imports use the legacy flag. Fallback to global. */
-export function resolveChatBeautyPreset(session?: Pick<ChatSession, "beautyPreset" | "glassBubblesEnabled"> | null): ChatBeautyPreset {
-    if (session?.beautyPreset === "glass" || session?.beautyPreset === "classic") {
-        return session.beautyPreset;
-    }
-    if (session?.glassBubblesEnabled) return "glass";
-    try {
-        const globalPreset = loadChatAppSettings().globalBeautyPreset;
-        if (globalPreset === "glass" || globalPreset === "classic") return globalPreset;
-    } catch {}
+/** 当前版本仅保留经典气泡。 */
+export function resolveChatBeautyPreset(_session?: Pick<ChatSession, "beautyPreset" | "glassBubblesEnabled"> | null): ChatBeautyPreset {
     return "classic";
 }
 
 export type ChatUiStyle = "classic" | "imessage" | "qingjiao";
-export function resolveChatUiStyle(session?: Pick<ChatSession, "chatUiStyle"> | null): ChatUiStyle {
-    return session?.chatUiStyle ?? loadChatAppSettings().globalChatUiStyle ?? "imessage";
+/** 当前版本仅保留青椒界面风格。 */
+export function resolveChatUiStyle(_session?: Pick<ChatSession, "chatUiStyle"> | null): ChatUiStyle {
+    return "qingjiao";
 }

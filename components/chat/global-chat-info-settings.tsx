@@ -144,7 +144,7 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
     const thinkingLengthId = useId();
     const [storyAsOfflineMode, setStoryAsOfflineMode] = useState(initial.storyAsOfflineMode === true);
     const [globalChatUiStyle, setGlobalChatUiStyle] = useState<"classic" | "imessage" | "qingjiao">(
-        () => initial.globalChatUiStyle || "imessage"
+        () => "qingjiao"
     );
     const [globalBeautyPreset, setGlobalBeautyPreset] = useState<"classic" | "glass">(
         () => initial.globalBeautyPreset || "classic"
@@ -402,13 +402,11 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
                         <Sparkles size={20} className="text-[var(--c-icon)]" />
                         <div className="menu-label-group">
                             <span className="menu-label">消息界面风格</span>
-                            <span className="menu-desc">经典布局、iMessage 拟态或青椒暖色磨砂，保留已有自定义 CSS</span>
+                            <span className="menu-desc">青椒暖色磨砂消息界面</span>
                         </div>
                         <div className="menu-right">
                             <div className="flex items-center gap-1">
                                 {([
-                                    ["classic", "经典"],
-                                    ["imessage", "iMessage"],
                                     ["qingjiao", "青椒"],
                                 ] as const).map(([value, label]) => (
                                     <button
@@ -428,16 +426,10 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
                         <Sparkles size={20} className="text-[var(--c-icon)]" />
                         <div className="menu-label-group">
                             <span className="menu-label">全局美化预设</span>
-                            <span className="menu-desc">普通实色或 Liquid Glass 玻璃效果，保留角色单独设置</span>
+                            <span className="menu-desc">普通实色气泡</span>
                         </div>
                         <div className="menu-right">
-                            <button
-                                type="button"
-                                className="ui-btn ui-btn-ghost h-8 px-3 text-xs"
-                                onClick={() => handleSwitchBeautyPreset(globalBeautyPreset === "glass" ? "classic" : "glass")}
-                            >
-                                {globalBeautyPreset === "glass" ? "Liquid Glass 玻璃" : "经典模式"}
-                            </button>
+                            <span className="menu-desc">经典模式</span>
                         </div>
                     </div>
                     <div className="menu-item">
