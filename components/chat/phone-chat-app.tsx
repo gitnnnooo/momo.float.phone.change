@@ -93,7 +93,7 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
         return () => window.removeEventListener(CHAT_APP_SETTINGS_UPDATED_EVENT, onSettings);
     }, []);
     const isIMessage = useMemo(
-        () => !inspectionControl && loadChatAppSettings().globalChatUiStyle === "imessage",
+        () => !inspectionControl && (loadChatAppSettings().globalChatUiStyle ?? "imessage") === "imessage",
         [inspectionControl, chatAppSettingsRev]
     );
     // Cache all visited sessions so their ChatRoom stays mounted (hidden)

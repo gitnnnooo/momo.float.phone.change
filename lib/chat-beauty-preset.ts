@@ -16,5 +16,5 @@ export function resolveChatBeautyPreset(session?: Pick<ChatSession, "beautyPrese
 
 export type ChatUiStyle = "classic" | "imessage" | "qingjiao";
 export function resolveChatUiStyle(session?: Pick<ChatSession, "chatUiStyle"> | null): ChatUiStyle {
-    return session?.chatUiStyle ?? loadChatAppSettings().globalChatUiStyle ?? "classic";
+    return session?.chatUiStyle ?? loadChatAppSettings().globalChatUiStyle ?? "imessage";
 }

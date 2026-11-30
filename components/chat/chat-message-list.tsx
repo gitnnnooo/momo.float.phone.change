@@ -144,7 +144,7 @@ export function ChatMessageList({ defaultAppearance = false, inspection, onClose
         return () => window.removeEventListener(CHAT_APP_SETTINGS_UPDATED_EVENT, onSettings);
     }, []);
     const isIMessage = React.useMemo(
-        () => !defaultAppearance && loadChatAppSettings().globalChatUiStyle === "imessage",
+        () => !defaultAppearance && (loadChatAppSettings().globalChatUiStyle ?? "imessage") === "imessage",
         [defaultAppearance, chatAppSettingsRev]
     );
     const [listFilter, setListFilter] = useState("");

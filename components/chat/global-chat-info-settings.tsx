@@ -144,7 +144,7 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
     const thinkingLengthId = useId();
     const [storyAsOfflineMode, setStoryAsOfflineMode] = useState(initial.storyAsOfflineMode === true);
     const [globalChatUiStyle, setGlobalChatUiStyle] = useState<"classic" | "imessage" | "qingjiao">(
-        () => initial.globalChatUiStyle || "classic"
+        () => initial.globalChatUiStyle || "imessage"
     );
     const [globalBeautyPreset, setGlobalBeautyPreset] = useState<"classic" | "glass">(
         () => initial.globalBeautyPreset || "classic"
