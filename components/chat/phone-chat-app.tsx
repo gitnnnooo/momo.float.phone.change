@@ -26,6 +26,7 @@ import type { ReverseChatControl, ReverseScope } from "@/lib/reverse-phone-types
 import { reverseAllowedSessions } from "@/lib/reverse-phone-actions";
 import { resolveReversePermissions } from "@/lib/reverse-phone-storage";
 import { getCharacterWorldGroup } from "@/lib/character-world-storage";
+import { resolveChatUiStyle } from "@/lib/chat-beauty-preset";
 import { WalletPanel } from "./wallet-panel";
 
 type TabKey = "messages" | "contacts" | "feeds" | "me";
@@ -93,7 +94,7 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
         return () => window.removeEventListener(CHAT_APP_SETTINGS_UPDATED_EVENT, onSettings);
     }, []);
     const isIMessage = useMemo(
-        () => !inspectionControl && (loadChatAppSettings().globalChatUiStyle ?? "imessage") === "imessage",
+        () => !inspectionControl && resolveChatUiStyle() === "imessage",
         [inspectionControl, chatAppSettingsRev]
     );
     // Cache all visited sessions so their ChatRoom stays mounted (hidden)

@@ -38,7 +38,6 @@ function getWebkitBackdropValue(block) {
   while ((match = pattern.exec(block)) !== null) {
     const value = match[2]?.trim();
     if (!value) continue;
-    if (/^none(?:\s*!important)?$/i.test(value)) continue;
     return value;
   }
 

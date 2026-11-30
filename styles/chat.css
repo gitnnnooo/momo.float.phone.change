@@ -8220,12 +8220,9 @@
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
-/* AI 助手聊天同样使用青椒的无毛玻璃顶栏与输入栏 */
-.chat-app .chat-room-wrapper.mascot-chat-session[data-qingjiao] > .page-header,
-.chat-app .chat-room-wrapper.mascot-chat-session[data-qingjiao] > .chat-input-bar {
-  background: transparent !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+/* 青椒标题胶囊下方日程条收紧，贴近标题栏 */
+.chat-app .chat-room-wrapper[data-qingjiao] .chat-schedule-header {
+  top: calc(var(--safe-area-top, 48px) + var(--page-header-content-height, 42px) - 14px);
 }
 .chat-app .chat-room-wrapper[data-qingjiao] .qj-header {
   position: relative;
@@ -8237,10 +8234,10 @@
   padding: 7px 10px 7px 6px;
   border: 1px solid rgba(255, 255, 255, 0.72);
   border-radius: 999px;
-  background: rgba(255, 252, 248, 0.94);
+  background: rgba(255, 252, 248, 0.65);
   box-shadow: 0 10px 26px rgba(140, 105, 80, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  backdrop-filter: blur(22px) saturate(170%);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
 }
 .chat-app .chat-room-wrapper[data-qingjiao] .qj-header-back {
   flex: none;
@@ -8465,10 +8462,10 @@
   padding: 10px 84px 10px 38px;
   border: 1px solid rgba(255, 255, 255, 0.7);
   border-radius: 22px;
-  background: rgba(255, 251, 246, 0.94);
+  background: rgba(255, 251, 246, 0.58);
   box-shadow: 0 12px 28px rgba(140, 105, 80, 0.17), inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  backdrop-filter: blur(28px) saturate(170%);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
   color: #553f30;
   font-size: calc(14.5px * var(--app-text-scale, 1));
   line-height: 20px;

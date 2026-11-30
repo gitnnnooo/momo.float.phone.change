@@ -992,23 +992,28 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
 
             <header className="page-header chat-room-main-pane" data-ui="header">
                 <div className="page-header-safe-area" />
-                <div className="page-header-content">
-                    <button className="page-back-btn" type="button" onClick={onBack} aria-label="返回">
-                        <ChevronLeft size={24} strokeWidth={1.5} />
+                <div className="page-header-content qj-header">
+                    <button className="qj-header-back" type="button" onClick={onBack} aria-label="返回">
+                        <ChevronLeft size={24} strokeWidth={2} />
                     </button>
-                    <span className="page-title" style={{ position: "relative" }}>
-                        {settings.nickname || "AI助手"}
-                        {chat.isThinking && (
-                            <span className="chat-typing-indicator">
-                                正在思考<span className="chat-typing-dots"><i/><i/><i/></span>
-                            </span>
-                        )}
-                    </span>
-                    <span className="page-header-right">
-                        <button className="page-back-btn" type="button" onClick={() => setShowInfo(true)} aria-label="更多">
-                            <MoreHorizontal size={22} strokeWidth={1.5} />
+                    <button className="qj-header-contact" type="button" onClick={() => setShowInfo(true)} aria-label="AI助手详情">
+                        <span className="qj-header-avatar">
+                            {avatarUrl ? <img src={avatarUrl} alt="" /> : <ChatFallbackAvatar />}
+                        </span>
+                        <span className="qj-header-name">
+                            {settings.nickname || "AI助手"}
+                            {chat.isThinking && (
+                                <span className="chat-typing-indicator">
+                                    正在思考<span className="chat-typing-dots"><i/><i/><i/></span>
+                                </span>
+                            )}
+                        </span>
+                    </button>
+                    <div className="qj-header-actions">
+                        <button className="qj-header-action" type="button" onClick={() => setShowInfo(true)} aria-label="更多">
+                            <MoreHorizontal size={22} strokeWidth={1.8} />
                         </button>
-                    </span>
+                    </div>
                 </div>
             </header>
 
@@ -1108,7 +1113,7 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
                 <div style={{ overflowAnchor: "auto", height: 1 }} />
             </div>
 
-            <div className="chat-input-bar chat-room-main-pane flex flex-col" data-ui="input">
+            <div className="chat-input-bar chat-room-main-pane flex flex-col" data-ui="input" data-compact-composer="">
                 {pendingImages.length > 0 && (
                     <div className="mascot-pending-strip">
                         {pendingImages.map((ref, idx) => {
@@ -1122,6 +1127,7 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
                         })}
                     </div>
                 )}
+                <div className="chat-composer-entry">
                 <textarea
                     ref={textareaRef}
                     rows={1}
@@ -1156,7 +1162,7 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
                 />
                 <div className="chat-input-actions">
                     <label
-                        className="ui-bare-btn text-[var(--c-text)]"
+                        className="ui-bare-btn text-[var(--c-text)] chat-plus-toggle"
                         aria-disabled={chat.isThinking || pendingImages.length >= 4}
                         title={pendingImages.length >= 4 ? "最多 4 张图" : "添加图片"}
                         onClick={(event) => {
@@ -1179,7 +1185,7 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
                     <button
                         type="button"
                         onClick={() => setShowEmojiPanel((prev) => !prev)}
-                        className="ui-bare-btn text-[var(--c-text)]"
+                        className="ui-bare-btn text-[var(--c-text)] chat-emoji-toggle"
                         aria-label="表情"
                     >
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M8 14s1.5 2 4 2 4-2 4-2" /><line x1="9" y1="9" x2="9.01" y2="9" /><line x1="15" y1="9" x2="15.01" y2="9" /></svg>
@@ -1188,7 +1194,7 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
                         type="button"
                         onClick={() => void handleSend()}
                         disabled={!chat.isThinking && !inputText.trim() && pendingImages.length === 0}
-                        className="ui-bare-btn text-[var(--c-text)]"
+                        className="ui-bare-btn text-[var(--c-text)] chat-send-btn"
                         aria-label={chat.isThinking ? "停止生成" : "发送"}
                     >
                         {chat.isThinking ? (
@@ -1204,12 +1210,13 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
                         type="button"
                         onClick={() => void handleGenerateReply()}
                         disabled={!canGenerateReply}
-                        className="ui-bare-btn text-[var(--c-text)]"
+                        className="ui-bare-btn text-[var(--c-text)] qingjiao-ai-reply-btn"
                         aria-label="重新生成回复"
                         title="生成回复（发送后未生成或删除回复后使用）"
                     >
                         <Sparkles size={24} strokeWidth={1.5} />
                     </button>
+                </div>
                 </div>
                 {showEmojiPanel && <EmojiPanel onSelect={appendEmoji} />}
             </div>

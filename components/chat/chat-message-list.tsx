@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useSyncExternalStore } from "react"
 import { Check, ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, Search, X } from "lucide-react";
 import { CHAT_MESSAGE_PUSHED_EVENT, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_FOLDERS_UPDATED_EVENT, loadChatAppSettings, loadChatSessions, loadChatContacts, loadChatFolders, loadCollapsedChatFolderIds, createChatFolder, renameChatFolder, setChatSessionFolder, setChatFolderCollapsed, ChatSession, ChatFolder, createOrGetSession, createGroupSession, pushChatMessage, addChatContact, loadChatMessages, getLastVisibleSessionMessage, getChatMessagePreview, resolveChatCharacterAvatar } from "@/lib/chat-storage";
 import { loadCharacters } from "@/lib/character-storage";
+import { resolveChatUiStyle } from "@/lib/chat-beauty-preset";
 import { pinyin } from "pinyin-pro";
 import { Character } from "@/lib/character-types";
 import { resolveUserIdentity, USER_IDENTITIES_UPDATED_EVENT } from "@/lib/settings-storage";
@@ -144,7 +145,7 @@ export function ChatMessageList({ defaultAppearance = false, inspection, onClose
         return () => window.removeEventListener(CHAT_APP_SETTINGS_UPDATED_EVENT, onSettings);
     }, []);
     const isIMessage = React.useMemo(
-        () => !defaultAppearance && (loadChatAppSettings().globalChatUiStyle ?? "imessage") === "imessage",
+        () => !defaultAppearance && resolveChatUiStyle() === "imessage",
         [defaultAppearance, chatAppSettingsRev]
     );
     const [listFilter, setListFilter] = useState("");
