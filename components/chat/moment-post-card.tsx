@@ -23,6 +23,7 @@ import { retryMomentGeneratedPhoto } from "@/lib/generated-image-retry";
 import { hasCharacterReferenceImage, hasUserReferenceImage } from "@/lib/image-generation-service";
 import { GeneratedImageErrorDialog } from "./generated-image-error-dialog";
 import { Bookmark, Trash2, MoreHorizontal, MapPin, Heart, MessageCircle, Pencil, Share2 } from "lucide-react";
+import { regenerateMomentReactions } from "@/lib/moments-engine";
 import { ConfirmDialog } from "@/components/ui";
 import { addMomentFavorite } from "@/lib/favorites-storage";
 import { MomentShareDialog } from "./moment-share-dialog";
@@ -34,6 +35,7 @@ type Props = {
     onOpenCommentComposer?: (post: MomentPost) => void;
     onOpenReplyComposer?: (post: MomentPost, comment: MomentComment, replyName: string) => void;
     onOpenUserProfile?: (post: MomentPost) => void;
+    onOpenCharacterProfile?: (characterId: string) => void;
 };
 
 const DEFAULT_MOMENT_AVATAR_SRC = "/images/default-moment-avatar.png";
@@ -42,7 +44,7 @@ function MomentDefaultAvatar({ alt = "" }: { alt?: string }) {
     return <img src={DEFAULT_MOMENT_AVATAR_SRC} alt={alt} className="feed-default-avatar w-full h-full object-cover" />;
 }
 
-export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentComposer, onOpenReplyComposer, onOpenUserProfile }: Props) {
+export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentComposer, onOpenReplyComposer, onOpenUserProfile, onOpenCharacterProfile }: Props) {
     const [comments, setComments] = useState<MomentComment[]>(() => loadMomentComments(post.id));
     const [showPhotoPromptEditor, setShowPhotoPromptEditor] = useState(false);
     const [photoPromptDraft, setPhotoPromptDraft] = useState("");
@@ -141,6 +143,28 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
     const handleLike = () => {
         toggleMomentLike(post.id, "user", "user", currentChatAccountId);
         onUpdate();
+    };
+
+    const [reactionsRegenerating, setReactionsRegenerating] = useState(false);
+    const [reactionNotice, setReactionNotice] = useState("");
+    const handleRegenerateReactions = async () => {
+        if (reactionsRegenerating) return;
+        setReactionsRegenerating(true);
+        setReactionNotice("");
+        try {
+            const ok = await regenerateMomentReactions(post.id);
+            if (ok) {
+                setReactionNotice("赞和评论已重新生成。");
+                setComments(loadMomentComments(post.id));
+                onUpdate();
+            } else {
+                setReactionNotice("生成失败，请确认该角色已配置可用的模型接口后重试。");
+            }
+        } catch {
+            setReactionNotice("生成失败，请稍后重试。");
+        } finally {
+            setReactionsRegenerating(false);
+        }
     };
 
     const handleToggleComment = () => {
@@ -328,16 +352,25 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
     }, [post]);
 
     return (
-        <div data-moment-post-id={post.id} className="feed-post relative border-b-[2.5px] border-[var(--c-card-border)] pb-5 mb-5 w-full bg-transparent px-4 pt-2">
+        <div data-moment-post-id={post.id} className="feed-post feed-post-card relative">
             {/* Header row: avatar + name */}
             <div className="feed-post-header flex items-center gap-3 mb-3">
                 <div
                     className="feed-post-author-avatar w-[40px] h-[40px] rounded-full shrink-0 bg-[var(--c-input)] overflow-hidden flex items-center justify-center"
-                    role={post.authorType === "user" && onOpenUserProfile ? "button" : undefined}
-                    tabIndex={post.authorType === "user" && onOpenUserProfile ? 0 : undefined}
-                    aria-label={post.authorType === "user" && onOpenUserProfile ? "打开用户个人朋友圈" : undefined}
-                    onClick={() => { if (post.authorType === "user") onOpenUserProfile?.(post); }}
-                    onKeyDown={event => { if (post.authorType === "user" && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onOpenUserProfile?.(post); } }}
+                    role={(post.authorType === "user" && onOpenUserProfile) || (post.authorType === "character" && onOpenCharacterProfile) ? "button" : undefined}
+                    tabIndex={(post.authorType === "user" && onOpenUserProfile) || (post.authorType === "character" && onOpenCharacterProfile) ? 0 : undefined}
+                    aria-label={post.authorType === "user" && onOpenUserProfile ? "打开用户个人朋友圈" : post.authorType === "character" && onOpenCharacterProfile ? `打开${getAuthorName(post.authorType, post.authorId)}的朋友圈` : undefined}
+                    onClick={() => {
+                        if (post.authorType === "user") onOpenUserProfile?.(post);
+                        else if (post.authorType === "character") onOpenCharacterProfile?.(post.authorId);
+                    }}
+                    onKeyDown={event => {
+                        if ((event.key === "Enter" || event.key === " ")) {
+                            event.preventDefault();
+                            if (post.authorType === "user") onOpenUserProfile?.(post);
+                            else if (post.authorType === "character") onOpenCharacterProfile?.(post.authorId);
+                        }
+                    }}
                 >
                     {authorAvatar ? (
                         <img src={authorAvatar} alt="" className="feed-post-author-avatar-image w-full h-full object-cover" />
@@ -346,8 +379,9 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                     )}
                 </div>
                 <div className="feed-post-author flex-1 flex items-center gap-1">
-                    <span className="feed-post-author-name ts-16 font-medium text-[var(--c-text-title)]">{authorName}</span>
+                    <span className="feed-post-author-name ts-16 font-bold text-[var(--c-text-title)]">{authorName}</span>
                 </div>
+                <span className="feed-post-header-time ts-12 shrink-0 text-[var(--c-icon)]">{formatPostDateTime(post.createdAt)}</span>
                 <button
                     ref={postActionsBtnRef}
                     className="feed-post-more-btn p-1 text-[var(--c-icon)] opacity-70"
@@ -387,6 +421,9 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                     </div>
                 )}
             </div>
+
+            {/* 头像行与正文之间的虚线分隔 */}
+            <div className="feed-post-divider" aria-hidden="true" />
 
             {/* Text content */}
             <div className="feed-post-content ts-16 leading-[1.75] text-[var(--c-text-title)] whitespace-pre-wrap break-words mb-3 w-full">
@@ -636,11 +673,24 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                 <span className="feed-post-time ts-13 text-[var(--c-icon)]">{timeAgo}</span>
                 <div className="feed-post-actions flex gap-4">
                     <button
+                        type="button"
+                        aria-label="重新生成赞和评论"
+                        title="重新生成赞和评论"
+                        onClick={() => void handleRegenerateReactions()}
+                        disabled={reactionsRegenerating}
+                        className="feed-post-regen-btn bg-none border-none p-0 cursor-pointer flex items-center transition-transform hover:scale-105 active:scale-95 disabled:opacity-50 disabled:cursor-default"
+                    >
+                        <span
+                            aria-hidden="true"
+                            className={`text-[var(--c-icon)] text-[17px] leading-none inline-block ${reactionsRegenerating ? "animate-spin" : ""}`}
+                        >↻</span>
+                    </button>
+                    <button
                         onClick={handleLike}
                         className="feed-post-like-btn border-none p-0 w-[19px] h-[19px] cursor-pointer flex items-center justify-center transition-transform hover:scale-105 active:scale-95 bg-none shrink-0"
                     >
                         {isLikedByUser ? (
-                            <Heart size={17} strokeWidth={1.75} fill="currentColor" className="text-[var(--c-icon)]" />
+                            <Heart size={17} strokeWidth={1.75} fill="currentColor" className="text-[#8296aa]" />
                         ) : (
                             <Heart size={17} strokeWidth={1.75} className="text-[var(--c-icon)]" />
                         )}
@@ -659,13 +709,15 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                 </div>
             </div>
 
+            {reactionNotice && <p className="feed-post-reaction-notice ts-13 text-[var(--c-icon)] -mt-1 mb-2" role="status">{reactionNotice}</p>}
+
             {/* Likes + Comments section */}
             {(likeNames.length > 0 || comments.length > 0) && (
                 <div className="feed-feedback-section w-full flex flex-col gap-2 mb-3 mt-1">
                     {/* Likes row */}
                     {likeNames.length > 0 && (
-                        <div className="feed-like-summary flex items-start gap-1 ts-15 leading-[1.55] text-[var(--c-text-title)]">
-                            <span className="feed-like-summary-icon shrink-0 mt-[4px] mr-1 text-[var(--c-icon)] opacity-80">
+                        <div className="feed-like-summary flex items-center gap-1 ts-15 leading-[1.55] text-[var(--c-text-title)]">
+                            <span className="feed-like-summary-icon shrink-0 mr-1 text-[var(--c-icon)] opacity-80">
                                 <Heart size={15} strokeWidth={1.75} />
                             </span>
                             <span className="feed-like-summary-text opacity-90">
@@ -676,7 +728,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
 
                     {/* Comments list */}
                     {comments.length > 0 && (
-                        <div className="feed-comments flex flex-col gap-1 w-full mt-1">
+                        <div className="feed-comments flex flex-col gap-0.5 w-full mt-1">
                             {commentThreads.map(({ root, replies }) => {
                                 const rootName = getAuthorName(root.authorType, root.authorId, root.authorName, root.chatAccountId);
                                 const rootAvatar = getAuthorAvatar(root.authorType, root.authorId, root.chatAccountId);
@@ -691,7 +743,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                             onClick={(event) => handleCommentPress(root, event)}
                                         >
                                             <div
-                                                className="feed-comment-avatar feed-comment-avatar-root w-[32px] h-[32px] rounded-full shrink-0 bg-[var(--c-input)] overflow-hidden flex items-center justify-center"
+                                                className="feed-comment-avatar feed-comment-avatar-root w-[28px] h-[28px] rounded-full shrink-0 bg-[var(--c-input)] overflow-hidden flex items-center justify-center"
                                             >
                                                 {rootAvatar ? (
                                                     <img src={rootAvatar} alt="" className="feed-comment-avatar-image w-full h-full object-cover" />
@@ -699,14 +751,14 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                                     <MomentDefaultAvatar />
                                                 )}
                                             </div>
-                                            <div className="feed-comment-content min-w-0 flex-1 ts-14 leading-[1.8] break-words">
+                                            <div className="feed-comment-content min-w-0 flex-1 ts-13 leading-[1.45] break-words">
                                                 <div className="feed-comment-main flex flex-col gap-[1px]">
-                                                    <div className="feed-comment-author text-[var(--c-text)] opacity-70">{rootName}</div>
-                                                    <div className="feed-comment-body ts-15 leading-[1.55] text-[var(--c-text-title)]">
+                                                    <div className="feed-comment-author text-[var(--c-text)] opacity-70 leading-tight">{rootName}</div>
+                                                    <div className="feed-comment-body ts-14 leading-[1.4] text-[var(--c-text-title)]">
                                                         {rootReplyName && (
                                                             <>
                                                                 <span className="feed-comment-reply-prefix">回复 </span>
-                                                                <span className="feed-comment-reply-target ts-14 font-normal text-[var(--c-text)] opacity-70">{rootReplyName}</span>
+                                                                <span className="feed-comment-reply-target ts-13 font-normal text-[var(--c-text)] opacity-70">{rootReplyName}</span>
                                                                 <span className="feed-comment-reply-colon">：</span>
                                                             </>
                                                         )}
@@ -718,7 +770,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                                         />
                                                     </div>
                                                 </div>
-                                                <div className="feed-comment-meta flex items-center gap-0 mt-[2px] ts-13 text-[var(--c-icon)] w-full">
+                                                <div className="feed-comment-meta flex items-center gap-0 ts-13 text-[var(--c-icon)] w-full">
                                                     <span className="feed-comment-time whitespace-nowrap mr-4">{formatTimeAgo(root.createdAt)}</span>
                                                     <button
                                                         type="button"
@@ -762,7 +814,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                             </div>
                                         </div>
                                         {replies.length > 0 && (
-                                            <div className="feed-comment-replies flex flex-col gap-1 w-full mt-1 pl-[40px]">
+                                            <div className="feed-comment-replies flex flex-col gap-0.5 w-full mt-1 pl-[36px]">
                                                 {replies.map((reply) => {
                                                     const replyName = getAuthorName(reply.authorType, reply.authorId, reply.authorName, reply.chatAccountId);
                                                     const replyAvatar = getAuthorAvatar(reply.authorType, reply.authorId, reply.chatAccountId);
@@ -784,14 +836,14 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                                                     <MomentDefaultAvatar />
                                                                 )}
                                                             </div>
-                                                            <div className="feed-comment-content min-w-0 flex-1 ts-14 leading-[1.8] break-words">
+                                                            <div className="feed-comment-content min-w-0 flex-1 ts-13 leading-[1.45] break-words">
                                                                 <div className="feed-comment-main flex flex-col gap-[1px]">
-                                                                    <div className="feed-comment-author text-[var(--c-text)] opacity-70">{replyName}</div>
-                                                                    <div className="feed-comment-body ts-15 leading-[1.55] text-[var(--c-text-title)]">
+                                                                    <div className="feed-comment-author text-[var(--c-text)] opacity-70 leading-tight">{replyName}</div>
+                                                                    <div className="feed-comment-body ts-14 leading-[1.4] text-[var(--c-text-title)]">
                                                                         {replyTargetName && (
                                                                             <>
                                                                                 <span className="feed-comment-reply-prefix">回复 </span>
-                                                                                <span className="feed-comment-reply-target ts-14 font-normal text-[var(--c-text)] opacity-70">{replyTargetName}</span>
+                                                                                <span className="feed-comment-reply-target ts-13 font-normal text-[var(--c-text)] opacity-70">{replyTargetName}</span>
                                                                                 <span className="feed-comment-reply-colon">：</span>
                                                                             </>
                                                                         )}
@@ -803,7 +855,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                                                         />
                                                                     </div>
                                                                 </div>
-                                                                <div className="feed-comment-meta flex items-center gap-0 mt-[2px] ts-13 text-[var(--c-icon)] w-full">
+                                                                <div className="feed-comment-meta flex items-center gap-0 ts-13 text-[var(--c-icon)] w-full">
                                                                     <span className="feed-comment-time whitespace-nowrap mr-4">{formatTimeAgo(reply.createdAt)}</span>
                                                                     <button
                                                                         type="button"
@@ -916,6 +968,13 @@ function MomentInlineBilingualText({
 }
 
 // ── Time formatting helper ──
+
+function formatPostDateTime(isoStr: string): string {
+    const date = new Date(isoStr);
+    if (Number.isNaN(date.getTime())) return "";
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 function formatTimeAgo(isoStr: string): string {
     const now = Date.now();

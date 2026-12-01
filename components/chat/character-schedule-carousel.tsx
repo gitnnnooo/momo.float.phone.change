@@ -22,7 +22,7 @@ function loadActiveScheduleItems(characterId: string, now: Date): CalendarSchedu
     });
 }
 
-export function CharacterScheduleCarousel({ characterId }: { characterId: string }) {
+export function CharacterScheduleCarousel({ characterId, onHide, visible = true, onAvailabilityChange }: { characterId: string; onHide?: () => void; visible?: boolean; onAvailabilityChange?: (hasActive: boolean) => void }) {
     const [items, setItems] = useState<CalendarScheduleItem[]>([]);
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [expanded, setExpanded] = useState(false);
@@ -117,6 +117,12 @@ export function CharacterScheduleCarousel({ characterId }: { characterId: string
     }, [expanded]);
 
     const hasItems = items.length > 0;
+
+    // 把「当前是否有进行中的日程」告诉外层：标题栏据此决定是否显示日历图标
+    useEffect(() => {
+        onAvailabilityChange?.(hasItems);
+    }, [hasItems, onAvailabilityChange]);
+
     useEffect(() => {
         const element = containerRef.current;
         if (!hasItems || !element) return;
@@ -145,7 +151,7 @@ export function CharacterScheduleCarousel({ characterId }: { characterId: string
         <div
             ref={containerRef}
             className="chat-schedule-header chat-room-main-pane"
-            style={scheduleStyle}
+            style={visible ? scheduleStyle : { ...scheduleStyle, display: "none" }}
             data-color={currentItem.colorKey}
         >
             <button
@@ -155,9 +161,19 @@ export function CharacterScheduleCarousel({ characterId }: { characterId: string
                 aria-expanded={expanded}
                 aria-controls={detailsId}
                 aria-label={`${expanded ? "收起" : "展开"}日程详情：${currentItem.title}${currentItem.location ? `，地点 ${currentItem.location}` : ""}`}
-                onClick={() => setExpanded(value => !value)}
+                onClick={(event) => {
+                    // 点日历图标：隐藏整个日程条（标题栏会出现日历图标用于恢复）
+                    if (onHide && (event.target as Element).closest("[data-schedule-hide]")) {
+                        setExpanded(false);
+                        onHide();
+                        return;
+                    }
+                    setExpanded(value => !value);
+                }}
             >
-                <CalendarDays className="chat-schedule-icon" size={14} strokeWidth={1.8} aria-hidden="true" />
+                <span className="chat-schedule-hide" data-schedule-hide title="隐藏日程">
+                    <CalendarDays className="chat-schedule-icon" size={14} strokeWidth={1.8} aria-hidden="true" />
+                </span>
                 <span className="chat-schedule-live">进行中</span>
                 <span ref={copyRef} key={currentItem.id} className="chat-schedule-copy">
                     <span className="chat-schedule-time">{currentItem.startTime}–{currentItem.endTime}</span>
@@ -189,7 +205,6 @@ export function CharacterScheduleCarousel({ characterId }: { characterId: string
                         <div><dt>日期</dt><dd>{currentItem.date} {currentItem.weekday}</dd></div>
                         <div><dt>时间</dt><dd>{currentItem.startTime}–{currentItem.endTime}</dd></div>
                         <div><dt>地点</dt><dd>{currentItem.location || "地点未定"}</dd></div>
-                        <div><dt>来源</dt><dd>{currentItem.source === "manual" ? "手动添加" : "AI 生成"}</dd></div>
                     </dl>
                 </section>
             )}

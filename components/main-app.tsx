@@ -9,7 +9,6 @@ import { RealityBridgeScheduler } from "@/components/reality-bridge-scheduler";
 import { MediaMaintenanceScheduler } from "@/components/media-maintenance-scheduler";
 import { DesktopShell } from "./desktop-shell";
 import { OfflinePushRevampAnnouncement } from "./offline-push-revamp-announcement";
-import { UpdateWelcomeAnnouncement } from "./update-welcome-announcement";
 import { SplashAnimation } from "./splash-animation";
 import { MusicProvider } from "@/lib/music-context";
 import { backfillCharacterMomentsCoverMemories } from "@/lib/character-moments-profile";
@@ -231,7 +230,6 @@ async function prepareDesktopThemeForFirstPaint(): Promise<PreparedDesktopTheme>
 }
 
 export function MainApp() {
-  const [welcomeDone,setWelcomeDone] = useState(false);
   const [preparedDesktopTheme, setPreparedDesktopTheme] = useState<PreparedDesktopTheme | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [splashDismissed, setSplashDismissed] = useState(false);
@@ -321,12 +319,11 @@ export function MainApp() {
       ) : (
         <main className="app-root">
           <MusicProvider>
-            <div style={{display:"contents"}} inert={!welcomeDone}><DesktopShell
+            <DesktopShell
               initialThemeProfile={preparedDesktopTheme?.profile}
               initialThemeAssets={preparedDesktopTheme?.assets}
-            /></div>
-            <UpdateWelcomeAnnouncement onDone={setWelcomeDone}/>
-            {welcomeDone && <OfflinePushRevampAnnouncement />}
+            />
+            <OfflinePushRevampAnnouncement />
             <CloudBackupScheduler />
             <RealityBridgeScheduler />
             <MediaMaintenanceScheduler />

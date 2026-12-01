@@ -381,8 +381,24 @@
 .char-wall-settings-options {
   min-width: 0;
   display: grid;
-  align-content: center;
+  align-content: start;
   gap: 8px;
+}
+
+.char-wall-circle-avatar {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 1px solid var(--c-panel-border);
+  background: var(--c-input);
+}
+
+.char-wall-circle-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .char-wall-settings-label {

@@ -66,7 +66,7 @@ import { useKeyboardDismissAutoSend } from "@/components/chat/use-keyboard-dismi
 import { cancelBailoutKey } from "@/lib/push-bailout-client";
 import { PENDING_REPLY_PREFIX } from "@/lib/friend-request-engine";
 import type { UserIdentity } from "@/components/settings/user-identity";
-import { AlertCircle, Blocks, Bookmark, BookmarkCheck, Check, ChevronLeft, ChevronRight, Clapperboard, Clock, Copy, CornerUpLeft, Gift, Languages, ListChecks, Loader2, MessageCircle, MoreHorizontal, PhoneCall, RotateCcw, SquarePen, Trash, Trash2, Undo2, User, WandSparkles, X } from "lucide-react";
+import { AlertCircle, Blocks, Bookmark, BookmarkCheck, CalendarDays, Check, ChevronLeft, ChevronRight, Clapperboard, Clock, Copy, CornerUpLeft, Gift, Languages, ListChecks, Loader2, MessageCircle, MoreHorizontal, PhoneCall, RotateCcw, SquarePen, Trash, Trash2, Undo2, User, WandSparkles, X } from "lucide-react";
 import { setDebugChatState } from "@/lib/debug-store";
 import { SessionCustomCSS } from "@/components/ui/session-custom-css";
 import { setChatActive } from "@/lib/music-action-queue";
@@ -107,15 +107,11 @@ import { CHAT_PLUGIN_TOAST_EVENT, getChatPluginRuntime } from "@/lib/chat-plugin
 import { ChatPluginSlot } from "@/components/chat/chat-plugin-slot";
 import { CharacterScheduleCarousel } from "@/components/chat/character-schedule-carousel";
 import { addChatFavorite } from "@/lib/favorites-storage";
-import "@/styles/imessage-composer-polish.css";
 import "@/styles/chat-composer.css";
 import { useChatComposerViewport } from "./use-chat-composer-viewport";
 import { resolveChatUiStyle, resolveChatBeautyPreset } from "@/lib/chat-beauty-preset";
 import { useChatAppearance } from "./use-chat-appearance";
 import { useGlassContrast } from "./use-glass-contrast";
-import { HeaderVideoIcon } from "./header-video-icon";
-import { ChatUnreadPill } from "./chat-unread-pill";
-import { IMessageTapbackBadge } from "./imessage-tapback-badge";
 import { getQuotePreview } from "@/lib/chat-quote-preview";
 import {
     createOrGetStorySession,
@@ -131,6 +127,8 @@ import {
 // Call messages are stored with user/assistant role for correct prompt alternation,
 // but should render as centered system notifications in the UI.
 const CALL_SYS_RE = /\[我(?:向.+)?(?:发起了|挂断了|拒绝了|取消了)(?:群?(?:语音|视频)通话)/;
+/** 日程条显示/隐藏的用户选择（默认隐藏，跨应用重启记住） */
+const SCHEDULE_BAR_VISIBLE_KEY = "ai_phone_chat_schedule_bar_visible_v1";
 function stripForcedStoryPreview(text: string): string {
     return extractChatAutomation(text).text;
 }
@@ -711,7 +709,6 @@ function loadPlusMenuLayout(): PlusMenuLayout {
 const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     characterName: string;
     characterId: string;
-    stickerCharacterIds?: string[];
     isGroup: boolean;
     isSpectator: boolean;
     muteUntilMs: number;
@@ -740,13 +737,11 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     onSendText: (text: string, options?: { autoReply?: boolean }) => boolean;
     onStopGeneration: () => void;
     onTriggerAIResponse: () => void;
-	onSendSticker: (name: string, url?: string) => void;
-    isIMessage?: boolean;
+    onSendSticker: (name: string, url?: string) => void;
     isQingjiao?: boolean;
 }>(function ChatTextInputBar({
     characterName,
     characterId,
-    stickerCharacterIds,
     isGroup,
     isSpectator,
     muteUntilMs,
@@ -776,12 +771,11 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     onStopGeneration,
     onTriggerAIResponse,
     onSendSticker,
-    isIMessage,
     isQingjiao,
 }, ref) {
     const [inputText, setInputText] = useState("");
     const composerRef = useRef<HTMLDivElement | null>(null);
-    const compactComposer = isIMessage === true || isQingjiao === true;
+    const compactComposer = isQingjiao === true;
     useChatComposerViewport(composerRef, compactComposer);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     // 表情包搜索联想：ESC/失焦置 true 隐藏，输入变化重新开启
@@ -883,10 +877,6 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
             document.removeEventListener("click", handleOutside, true);
         };
     }, [panelOpen, onClosePanels]);
-    const suggestCharacterIds = useMemo(
-        () => (isGroup ? (stickerCharacterIds || []) : characterId ? [characterId] : []),
-        [isGroup, stickerCharacterIds, characterId],
-    );
     const suggestEnabled = !inputLocked && !panelOpen && !suggestClosed && inputText.trim().length > 0;
     const plusMenuItems = [
         ...(compactComposer ? [{ id: "offline-mode", icon:<MessageCircle size={22}/>, label:storyEntryEnabled ? "剧情入口" : "线下模式", onClick:onToggleOfflineMode}] : []),
@@ -1012,9 +1002,6 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                 if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setInputFocused(false);
             }}
             data-ui="input"
-            {...(isIMessage ? { "data-imessage-private": "" } : {})}
-            {...(isIMessage && inputText.trim() ? { "data-has-text": "" } : {})}
-            {...(isIMessage && (inputFocused || inputText.trim() || isGenerating) ? { "data-show-send": "" } : {})}
         >
             {theaterMode && (
                 <div className="chat-theater-mode-strip" role="status">
@@ -1045,7 +1032,6 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
             {suggestEnabled && (
                 <StickerSearchSuggest
                     query={inputText}
-                    characterIds={suggestCharacterIds}
                     onSend={(name, url) => {
                         onSendSticker(name, url);
                         setInputText("");
@@ -1094,13 +1080,13 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                 disabled={inputLocked}
                 placeholder={inputLocked
                     ? (isSpectator ? "围观中，你不在这个群里" : `禁言中，剩余${Math.ceil(muteRemainingMs / 60000)}分钟`)
-                    : (isSpectator ? "输入情景旁白，引导群聊…" : (theaterMode ? "写下番外指令..." : (isQingjiao ? "输入消息…" : (isIMessage ? "iMessage 信息" : undefined))))}
+                    : (isSpectator ? "输入情景旁白，引导群聊…" : (theaterMode ? "写下番外指令..." : "输入消息…"))}
             />
 
             <div className="chat-input-actions">
                 <button
                     onClick={onToggleOfflineMode}
-                    className={`ui-bare-btn text-[var(--c-text)] ${isIMessage || isQingjiao ? "chat-offline-toggle" : ""}`}
+                    className={`ui-bare-btn text-[var(--c-text)] ${isQingjiao ? "chat-offline-toggle" : ""}`}
                     aria-label={storyEntryEnabled ? "剧情入口" : "线下模式"}
                     title={storyEntryEnabled ? "剧情入口" : "线下模式"}
                 >
@@ -1109,13 +1095,13 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                         <circle cx="12" cy="10" r="3" />
                     </svg>
                 </button>
-                <button onClick={onToggleEmojiPanel} disabled={inputLocked} className={`ui-bare-btn text-[var(--c-text)] ${isIMessage || isQingjiao ? "chat-emoji-toggle" : ""}`} style={inputLocked ? { opacity: 0.35 } : undefined}>
+                <button onClick={onToggleEmojiPanel} disabled={inputLocked} className={`ui-bare-btn text-[var(--c-text)] ${isQingjiao ? "chat-emoji-toggle" : ""}`} style={inputLocked ? { opacity: 0.35 } : undefined}>
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M8 14s1.5 2 4 2 4-2 4-2" /><line x1="9" y1="9" x2="9.01" y2="9" /><line x1="15" y1="9" x2="15.01" y2="9" /></svg>
                 </button>
-                <button onClick={onToggleStickerPanel} disabled={inputLocked} className={`ui-bare-btn text-[var(--c-text)] ${isIMessage || isQingjiao ? "chat-sticker-toggle" : ""}`} style={inputLocked ? { opacity: 0.35 } : undefined}>
+                <button onClick={onToggleStickerPanel} disabled={inputLocked} className={`ui-bare-btn text-[var(--c-text)] ${isQingjiao ? "chat-sticker-toggle" : ""}`} style={inputLocked ? { opacity: 0.35 } : undefined}>
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z" /><polyline points="14 3 14 8 21 8" /><path d="M8 13h0" /><path d="M16 13h0" /><path d="M10 17c.5.3 1.2.5 2 .5s1.5-.2 2-.5" /></svg>
                 </button>
-                <button onClick={onTogglePlusMenu} disabled={inputLocked} className={`ui-bare-btn text-[var(--c-text)] ${isIMessage || isQingjiao ? "chat-plus-toggle" : ""}`} style={inputLocked ? { opacity: 0.35 } : undefined}>
+                <button onClick={onTogglePlusMenu} disabled={inputLocked} className={`ui-bare-btn text-[var(--c-text)] ${isQingjiao ? "chat-plus-toggle" : ""}`} style={inputLocked ? { opacity: 0.35 } : undefined}>
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="16" /><line x1="8" y1="12" x2="16" y2="12" /></svg>
                 </button>
                 <button
@@ -1125,7 +1111,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                     }}
                     disabled={!isGenerating && (inputLocked || !inputText.trim())}
                     style={inputLocked && !isGenerating ? { opacity: 0.35 } : undefined}
-                    className={`ui-bare-btn text-[var(--c-text)] ${isIMessage || isQingjiao ? "chat-send-btn" : ""}`}
+                    className={`ui-bare-btn text-[var(--c-text)] ${isQingjiao ? "chat-send-btn" : ""}`}
                     aria-label={isGenerating ? "停止本轮生成" : "发送"}
                     title={isGenerating ? "停止本轮生成" : "发送"}
                     {...(isGenerating ? { "data-generating": "" } : {})}
@@ -1139,23 +1125,9 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13" /><polygon points="22 2 15 22 11 13 2 9 22 2" /></svg>
                     )}
                 </button>
-                {isIMessage && (
-                    <button
-                        type="button"
-                        className="ui-bare-btn text-[var(--c-text)] chat-voice-message-btn"
-                        onClick={() => onOpenRichModal("voice_msg")}
-                        disabled={inputLocked}
-                        aria-label="语音消息"
-                        title="语音消息"
-                    >
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path fill="currentColor" fillRule="evenodd" clipRule="evenodd" d="M12 3.25a.75.75 0 0 1 .75.75v16a.75.75 0 0 1-1.5 0V4a.75.75 0 0 1 .75-.75m-4 3a.75.75 0 0 1 .75.75v10a.75.75 0 0 1-1.5 0V7A.75.75 0 0 1 8 6.25m8 0a.75.75 0 0 1 .75.75v10a.75.75 0 0 1-1.5 0V7a.75.75 0 0 1 .75-.75m-12 4a.75.75 0 0 1 .75.75v2a.75.75 0 0 1-1.5 0v-2a.75.75 0 0 1 .75-.75m16 0a.75.75 0 0 1 .75.75v2a.75.75 0 0 1-1.5 0v-2a.75.75 0 0 1 .75-.75" />
-                        </svg>
-                    </button>
-                )}
                 {!isGenerating && (
                     <button
-                        className={`ui-bare-btn text-[var(--c-text)] ${isIMessage ? "chat-ai-reply-btn" : (isQingjiao ? "qingjiao-ai-reply-btn" : "")}`}
+                        className={`ui-bare-btn text-[var(--c-text)] ${isQingjiao ? "qingjiao-ai-reply-btn" : ""}`}
                         title={!inputLocked && inputText.trim() ? "发送输入框内容并触发回复" : "触发 AI 主动回复"}
                         onClick={() => {
                             const trimmed = inputText.trim();
@@ -1241,11 +1213,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
 
             {showStickerPanel && (
                 <div className="chat-sticker-panel">
-                    <StickerPanel
-                        onSend={onSendSticker}
-                        characterId={characterId}
-                        characterIds={stickerCharacterIds}
-                    />
+                    <StickerPanel onSend={onSendSticker} />
                 </div>
             )}
             </Panels>}
@@ -1272,6 +1240,8 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
     const [inputText, setInputText] = useState("");
     const inputTextRef = useRef("");
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+    const composerRef = useRef<HTMLDivElement | null>(null);
+    useChatComposerViewport(composerRef, true);
 
     const resetTextareaHeight = () => {
         if (textareaRef.current) textareaRef.current.style.height = "auto";
@@ -1317,7 +1287,7 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
     };
 
     return (
-        <div className="chat-input-bar chat-room-main-pane chat-offline-input-bar" data-ui="input">
+        <div ref={composerRef} className="chat-input-bar chat-room-main-pane chat-offline-input-bar" data-ui="input">
             <button
                 type="button"
                 onClick={onToggleOfflineMode}
@@ -1441,6 +1411,13 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [activeCustomChatPlus, setActiveCustomChatPlus] = useState<ActiveCustomChatPlus | null>(null);
     const [showSettings, setShowSettings] = useState(false);
     const [showCharacterMoments, setShowCharacterMoments] = useState(false);
+    // 日程默认不显示：当前时段有日程时标题栏才出现日历图标；显示/隐藏选择会被记住
+    const [showScheduleBar, setShowScheduleBar] = useState(() => kvGet(SCHEDULE_BAR_VISIBLE_KEY) === "1");
+    const [hasActiveSchedule, setHasActiveSchedule] = useState(false);
+    const setScheduleBarVisible = (visible: boolean) => {
+        setShowScheduleBar(visible);
+        kvSet(SCHEDULE_BAR_VISIBLE_KEY, visible ? "1" : "0");
+    };
     const avatarClickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     useEffect(() => () => {
         if (avatarClickTimer.current !== null) clearTimeout(avatarClickTimer.current);
@@ -1575,10 +1552,6 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [bgLoading, setBgLoading] = useState(!!effectiveBackgroundImage);
 
     const wrapperRef = useRef<HTMLDivElement>(null);
-    const isIMessage = useMemo(
-        () => !inspection && resolveChatUiStyle(session) === "imessage",
-        [inspection, session.chatUiStyle, chatAppSettingsRevision],
-    );
     const isQingjiao = useMemo(
         () => !inspection && resolveChatUiStyle(session) === "qingjiao",
         [inspection, session.chatUiStyle, chatAppSettingsRevision],
@@ -1587,7 +1560,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         return inspection ? "classic" : resolveChatBeautyPreset(session);
     }, [inspection, session.beautyPreset, session.glassBubblesEnabled, chatAppSettingsRevision]);
     const chatAppearance = useChatAppearance(bgImageResolved);
-    useGlassContrast(wrapperRef, bgImageResolved, isIMessage && beautyPreset === "glass", chatAppearance.dark);
+    useGlassContrast(wrapperRef, bgImageResolved, false, chatAppearance.dark);
     const [showHeaderCallMenu, setShowHeaderCallMenu] = useState(false);
 
     // 全屏特效：命中触发词的新消息播放表情雨/礼花（微信同款）
@@ -1670,6 +1643,9 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     // Message Actions state
     const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
     const [contextMenuAnchor, setContextMenuAnchor] = useState<ContextMenuAnchor | null>(null);
+    // 右键菜单打开瞬间的滚动锚定微调不应关闭菜单：记录打开时的滚动位置与时间
+    const menuOpenScrollTopRef = useRef<number | null>(null);
+    const menuOpenedAtRef = useRef(0);
     const [instructionRetryTargetId, setInstructionRetryTargetId] = useState<string | null>(null);
     const [instructionRetryDraft, setInstructionRetryDraft] = useState("");
     const [isMultiSelectMode, setIsMultiSelectMode] = useState(false);
@@ -1781,18 +1757,27 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setActiveMessageId(null);
         setActiveOfflineTarget(null);
         setContextMenuAnchor(null);
+        menuOpenScrollTopRef.current = null;
+        menuOpenedAtRef.current = 0;
+    };
+
+    const markContextMenuOpened = () => {
+        menuOpenScrollTopRef.current = scrollRef.current?.scrollTop ?? null;
+        menuOpenedAtRef.current = Date.now();
     };
 
     const openMessageContextMenu = (msgId: string, anchor: ContextMenuAnchor) => {
         setActiveOfflineTarget(null);
         setContextMenuAnchor(anchor);
         setActiveMessageId(msgId);
+        markContextMenuOpened();
     };
 
     const openOfflineContextMenu = (target: OfflineActionTarget, anchor: ContextMenuAnchor) => {
         setActiveMessageId(null);
         setContextMenuAnchor(anchor);
         setActiveOfflineTarget(target);
+        markContextMenuOpened();
     };
 
     const getContextMenuInitialStyle = () => {
@@ -4903,6 +4888,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         const isCurrentOfflineRun = () => isOfflineGenerationRunActive(session.id, offlineRunId);
 
         void (async () => {
+            let turnSaved = false;
             try {
                 // 围观群：输入内容作为情景旁白传给模型，不当作群成员发言
                 const promptUserContent = session.isGroup && session.isSpectator && currentText
@@ -4950,12 +4936,16 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     thinkingTag: result.thinkingTag,
                 });
                 setOfflineTurns(prev => [...prev, saved]);
+                turnSaved = true;
             } catch (error: any) {
-                if (!isCurrentOfflineRun() || isAbortLikeError(error)) return;
-                offlineTextInputRef.current?.setText(currentText);
-                showChatToast(`线下生成失败: ${error?.message || String(error)}`, 3000);
+                if (!isCurrentOfflineRun()) return;
+                if (!isAbortLikeError(error)) {
+                    showChatToast(`线下生成失败: ${error?.message || String(error)}`, 3000);
+                }
             } finally {
                 if (!finishOfflineGenerationRun(session.id, offlineRunId)) return;
+                // 本轮没有成功落库（生成失败/超时/被中止）：把用户刚发的内容放回输入框，避免消息凭空消失
+                if (!turnSaved) offlineTextInputRef.current?.setText(currentText);
                 setPendingOfflineUserText("");
                 offlineGenerationInputRef.current = "";
                 setIsOfflineGenerating(false);
@@ -5516,6 +5506,73 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             clearTimeout(longPressTimerRef.current);
             longPressTimerRef.current = null;
         }
+    };
+
+    // ── 左滑消息 = 引用该消息 ──
+    const swipeQuoteRef = useRef<{ id: string; x: number; y: number; triggered: boolean } | null>(null);
+    const suppressSwipeClickRef = useRef(false);
+    const SWIPE_QUOTE_THRESHOLD = 48;
+
+    const findSwipedMessageId = (target: EventTarget | null): string | null => {
+        if (!(target instanceof Element)) return null;
+        const wrapper = target.closest('[id^="message-"]');
+        return wrapper ? wrapper.id.slice("message-".length) : null;
+    };
+
+    const triggerSwipeQuote = (swipe: { id: string; x: number; y: number; triggered: boolean }) => {
+        const target = projectedMessages.find(item => item.id === swipe.id)
+            || messages.find(item => item.id === swipe.id);
+        if (!target) {
+            swipeQuoteRef.current = null;
+            return;
+        }
+        swipe.triggered = true;
+        suppressSwipeClickRef.current = true;
+        window.setTimeout(() => { suppressSwipeClickRef.current = false; }, 300);
+        // 取消长按计时，避免左滑后又被当作长按弹出菜单
+        startPosRef.current = null;
+        if (longPressTimerRef.current) {
+            clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+        }
+        // 桌面端拖拽会顺带选中文字，这里清掉选区
+        window.getSelection()?.removeAllRanges();
+        setContextMenuAnchor(null);
+        setActiveMessageId(null);
+        setQuotingMessage(target);
+        if (typeof navigator !== "undefined" && "vibrate" in navigator) navigator.vibrate?.(10);
+    };
+
+    const handleSwipeQuoteDown = (e: React.PointerEvent) => {
+        if (isMultiSelectMode) return;
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+        const id = findSwipedMessageId(e.target);
+        if (!id) return;
+        swipeQuoteRef.current = { id, x: e.clientX, y: e.clientY, triggered: false };
+    };
+
+    const handleSwipeQuoteMove = (e: React.PointerEvent) => {
+        const swipe = swipeQuoteRef.current;
+        if (!swipe || swipe.triggered) return;
+        const dx = e.clientX - swipe.x;
+        const dy = e.clientY - swipe.y;
+        // 纵向位移过大视为滚动列表，放弃左滑引用
+        if (Math.abs(dy) > 40) {
+            swipeQuoteRef.current = null;
+            return;
+        }
+        if (dx > -SWIPE_QUOTE_THRESHOLD) return;
+        triggerSwipeQuote(swipe);
+    };
+
+    // 松手时兜底：快速左滑可能收不到中间的 pointermove
+    const handleSwipeQuoteEnd = (e: React.PointerEvent) => {
+        const swipe = swipeQuoteRef.current;
+        swipeQuoteRef.current = null;
+        if (!swipe || swipe.triggered) return;
+        const dx = e.clientX - swipe.x;
+        const dy = e.clientY - swipe.y;
+        if (dx <= -SWIPE_QUOTE_THRESHOLD && Math.abs(dy) <= 40) triggerSwipeQuote(swipe);
     };
 
     const deleteWeixinCloudBeforeLocal = async (
@@ -6203,21 +6260,16 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             ref={wrapperRef}
             className={`session-${session.id} chat-room-wrapper page-shell inset-0 flex flex-col z-20`}
             style={chatRoomBackgroundStyle}
-            {...(isIMessage ? { "data-imessage-private": "" } : {})}
             {...(isQingjiao ? { "data-qingjiao": "" } : {})}
-            {...(isIMessage && beautyPreset === "glass" ? { "data-glass-bubbles": "" } : {})}
             data-beauty-preset={beautyPreset}
             data-chat-dark={!inspection && chatAppearance.dark || undefined}
             data-dark-wallpaper={chatAppearance.darkWallpaper || undefined}
-            {...(isIMessage && session.isGroup ? { "data-imessage-group": "" } : {})}
-            {...(isIMessage && quotingMessage ? { "data-imessage-quote-compose": "" } : {})}
-            {...(isIMessage && activeMessageId && contextMenuAnchor ? { "data-imessage-context-open": "" } : {})}
             {...(bgLoading ? { "data-loading": "" } : {})}
             {...(bgImageResolved ? { "data-has-bg-image": "" } : {})}
             {...(showSettings ? { "data-settings-open": "" } : {})}
             onPointerDown={(e) => {
                 const target = e.target as HTMLElement;
-                if (showHeaderCallMenu && !target.closest(".imessage-header-call-control")) {
+                if (showHeaderCallMenu) {
                     setShowHeaderCallMenu(false);
                 }
             }}
@@ -6240,31 +6292,54 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                         <button className="qj-header-back" type="button" onClick={onBack} aria-label="返回">
                             <ChevronLeft size={24} strokeWidth={2} />
                         </button>
-                        <button
-                            className="qj-header-contact"
-                            type="button"
-                            onClick={() => setShowSettings(true)}
-                            aria-label={session.isGroup ? "群聊设置" : "联系人详情"}
-                        >
+                        <div className="qj-header-contact" aria-label={session.isGroup ? "群聊" : "联系人"}>
                             <span className="qj-header-avatar">
                                 {session.isGroup
                                     ? <GroupAvatarGrid items={groupHeaderAvatarItems} />
-                                    : (effectiveCharacterAvatar ? <img src={effectiveCharacterAvatar} alt="" /> : <ChatFallbackAvatar />)}
+                                    : character
+                                        ? renderCharacterAvatar("w-full h-full cursor-pointer")
+                                        : (effectiveCharacterAvatar ? <img src={effectiveCharacterAvatar} alt="" /> : <ChatFallbackAvatar />)}
                             </span>
                             <span className="qj-header-name">
                                 {session.isGroup ? (session.groupName || "群聊") : (session.alias || character?.name || `User_${session.contactId.slice(-4)}`)}
                             </span>
-                        </button>
+                        </div>
                         <div className="qj-header-actions">
+                            {hasActiveSchedule && !showScheduleBar && (
+                                <button
+                                    className="qj-header-action"
+                                    type="button"
+                                    aria-label="显示日程"
+                                    title="显示日程"
+                                    onClick={() => setScheduleBarVisible(true)}
+                                >
+                                    <CalendarDays size={17} strokeWidth={1.8} aria-hidden="true" />
+                                </button>
+                            )}
                             <button
                                 className="qj-header-action"
                                 type="button"
-                                onClick={() => setShowHeaderCallMenu(open => !open)}
-                                aria-label="选择通话方式"
-                                aria-haspopup="menu"
-                                aria-expanded={showHeaderCallMenu}
+                                aria-label="视频通话"
+                                title="视频通话"
+                                onClick={() => {
+                                    cancelFollowUp(session.id);
+                                    setCallInitiator("user");
+                                    setShowVideoCall(true);
+                                }}
                             >
-                                <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"><rect x="3" y="6" width="12" height="12" rx="3" /><path d="m15 10 5-3v10l-5-3Z" /></svg>
+                            </button>
+                            <button
+                                className="qj-header-action"
+                                type="button"
+                                aria-label="语音通话"
+                                onClick={() => {
+                                    cancelFollowUp(session.id);
+                                    setCallInitiator("user");
+                                    setShowVoiceCall(true);
+                                }}
+                            >
+                                <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
                                     <path fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" d="M6.62 10.79a15.46 15.46 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02Z" />
                                 </svg>
                             </button>
@@ -6276,103 +6351,6 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             >
                                 <MoreHorizontal size={22} strokeWidth={2} />
                             </button>
-                        </div>
-                        {showHeaderCallMenu && (
-                            <div className="qj-header-call-menu" role="menu" aria-label="通话方式">
-                                <button
-                                    type="button"
-                                    className="qj-header-call-option"
-                                    role="menuitem"
-                                    aria-label="语音通话"
-                                    title="语音通话"
-                                    onClick={() => {
-                                        cancelFollowUp(session.id);
-                                        setShowHeaderCallMenu(false);
-                                        setCallInitiator("user");
-                                        setShowVoiceCall(true);
-                                    }}
-                                >
-                                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                                        <path fill="currentColor" d="M6.62 10.79a15.46 15.46 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02Z" />
-                                    </svg>
-                                </button>
-                                <button
-                                    type="button"
-                                    className="qj-header-call-option"
-                                    role="menuitem"
-                                    aria-label="视频通话"
-                                    title="视频通话"
-                                    onClick={() => {
-                                        cancelFollowUp(session.id);
-                                        setShowHeaderCallMenu(false);
-                                        setCallInitiator("user");
-                                        setShowVideoCall(true);
-                                    }}
-                                >
-                                    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"><rect x="3" y="6" width="12" height="12" rx="3" /><path d="m15 10 5-3v10l-5-3Z" /></svg>
-                                </button>
-                            </div>
-                        )}
-                    </div>
-                ) : isIMessage ? (
-                    <div className="page-header-content imessage-private-header">
-                        <ChatUnreadPill sessionId={session.id} onBack={onBack} />
-                        <button className="imessage-contact-card" type="button" onClick={() => setShowSettings(true)} aria-label={session.isGroup ? "群聊设置" : "联系人详情"}>
-                            <span className="imessage-contact-avatar">
-                                {effectiveCharacterAvatar ? <img src={effectiveCharacterAvatar} alt="" /> : <ChatFallbackAvatar />}
-                            </span>
-                            <span className="imessage-contact-name">
-                                {session.isGroup ? (session.groupName || "群聊") : (session.alias || character?.name || `User_${session.contactId.slice(-4)}`)}
-                                <span className="imessage-contact-chevron" aria-hidden="true">›</span>
-                            </span>
-                        </button>
-                        <div className="imessage-header-call-control">
-                            <button
-                                className="imessage-header-button imessage-header-video"
-                                type="button"
-                                onClick={() => setShowHeaderCallMenu(open => !open)}
-                                aria-label="选择通话方式"
-                                aria-haspopup="menu"
-                                aria-expanded={showHeaderCallMenu}
-                            >
-                                <HeaderVideoIcon />
-                            </button>
-                            {showHeaderCallMenu && (
-                                <div className="imessage-header-call-menu" role="menu" aria-label="通话方式">
-                                    <button
-                                        type="button"
-                                        className="imessage-header-call-option"
-                                        role="menuitem"
-                                        aria-label="语音通话"
-                                        title="语音通话"
-                                        onClick={() => {
-                                            cancelFollowUp(session.id);
-                                            setShowHeaderCallMenu(false);
-                                            setCallInitiator("user");
-                                            setShowVoiceCall(true);
-                                        }}
-                                    >
-                                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                                            <path fill="currentColor" d="M6.62 10.79a15.46 15.46 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02Z" />
-                                        </svg>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        className="imessage-header-call-option"
-                                        role="menuitem"
-                                        aria-label="视频通话"
-                                        title="视频通话"
-                                        onClick={() => {
-                                            cancelFollowUp(session.id);
-                                            setShowHeaderCallMenu(false);
-                                            setCallInitiator("user");
-                                            setShowVideoCall(true);
-                                        }}
-                                    >
-                                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="12" height="12" rx="3" /><path d="m15 10 5-3v10l-5-3Z" /></svg>
-                                    </button>
-                                </div>
-                            )}
                         </div>
                     </div>
                 ) : (
@@ -6392,6 +6370,11 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             )}
                         </span>
                         <span className="page-header-right" style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                            {hasActiveSchedule && !showScheduleBar && (
+                                <button className="page-back-btn" type="button" onClick={() => setScheduleBarVisible(true)} aria-label="显示日程">
+                                    <CalendarDays size={21} strokeWidth={1.5} />
+                                </button>
+                            )}
                             <button className="page-back-btn" type="button" onClick={() => setShowSettings(true)} aria-label="更多">
                                 <MoreHorizontal size={22} strokeWidth={1.5} />
                             </button>
@@ -6399,7 +6382,14 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     </div>
                 )}
             </header>
-            {!session.isGroup && character && <CharacterScheduleCarousel characterId={character.id} />}
+            {!session.isGroup && character && (
+                <CharacterScheduleCarousel
+                    characterId={character.id}
+                    visible={showScheduleBar}
+                    onHide={() => setScheduleBarVisible(false)}
+                    onAvailabilityChange={setHasActiveSchedule}
+                />
+            )}
             <ChatPluginSlot
                 name="chat.header"
                 slotProps={{ sessionId: session.id, isGroup: !!session.isGroup }}
@@ -6412,13 +6402,31 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 data-reverse-chat-scroll=""
                 className="page-body chat-room-main-pane flex flex-col gap-4 chat-scroll-anchored"
                 onScroll={(e) => {
-                    if (activeMessageId || activeOfflineTarget) closeContextMenu();
+                    if (activeMessageId || activeOfflineTarget) {
+                        // 菜单弹出后的 300ms 内忽略滚动锚定等自动微调，避免菜单被瞬间关掉
+                        if (Date.now() - menuOpenedAtRef.current < 300) return;
+                        const openedScrollTop = menuOpenScrollTopRef.current;
+                        const delta = openedScrollTop === null
+                            ? Number.POSITIVE_INFINITY
+                            : Math.abs(e.currentTarget.scrollTop - openedScrollTop);
+                        if (delta > 4) closeContextMenu();
+                    }
                 }}
                 onPointerDown={(e) => {
                     if (activeMessageId || activeOfflineTarget) closeContextMenu();
                     if (showEmojiPanel) setShowEmojiPanel(false);
                     if (showStickerPanel) setShowStickerPanel(false);
                     if (showPlusMenu) setShowPlusMenu(false);
+                }}
+                onPointerDownCapture={handleSwipeQuoteDown}
+                onPointerMoveCapture={handleSwipeQuoteMove}
+                onPointerUpCapture={handleSwipeQuoteEnd}
+                onPointerCancelCapture={handleSwipeQuoteEnd}
+                onClickCapture={(e) => {
+                    // 左滑引用后松手会跟一个 click，拦掉避免触发消息自身的点击行为
+                    if (!suppressSwipeClickRef.current) return;
+                    e.stopPropagation();
+                    e.preventDefault();
                 }}
             >
                 {offlineMode && (
@@ -6830,7 +6838,6 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                 id={`message-${msg.id}`}
                                 className="chat-msg-wrapper"
                                 data-role={uiRole(msg)}
-                                {...(isIMessage && isTail ? { "data-imessage-tail": "" } : {})}
                                 {...(isEmptyBubble && renderMsg.reasoningText ? { "data-reasoning-empty": "" } : {})}
                                 {...(isConsecutive ? { "data-consecutive": "" } : {})}
                                 {...(activeMessageId === msg.id ? { "data-active": "" } : {})}
@@ -7019,10 +7026,6 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                             {/* Message Actions Popup */}
                                             {activeMessageId === msg.id && renderBubbleContextMenu(msg)}
 
-                                            {(!renderMsg.mediaType || String(renderMsg.mediaType) === "text" || renderMsg.mediaType === "audio") && (
-                                                <span className="imessage-bubble-surface" aria-hidden="true" />
-                                            )}
-
                                             <MessageBubble
                                                 msg={renderMsg}
                                                 quoteSource={renderMsg.mediaType === "quote" ? messages.find(source => source.id === renderMsg.mediaData?.quoteMessageId) : undefined}
@@ -7046,7 +7049,6 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                                 onActionSelect={(text) => chatTextInputRef.current?.appendText(text)}
                                                 onMeetingInviteAction={handleMeetingInviteAction}
                                                 defaultTranslationExpanded={session.collapseBilingualTranslation !== false ? false : true}
-                                                isIMessage={isIMessage}
                                                 voiceTextVisible={voiceTextIds.has(msg.id)}
                                                 onToggleVoiceText={() => {
                                                     setVoiceTextIds(prev => {
@@ -7057,20 +7059,13 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                                     setActiveMessageId(null);
                                                 }}
                                             />
-                                            {renderMsg.mediaData?.tapback && (
-                                                <IMessageTapbackBadge
-                                                    tapback={renderMsg.mediaData.tapback}
-                                                    tapbackBy={renderMsg.mediaData.tapbackBy || "user"}
-                                                    reactions={renderMsg.mediaData.tapbacks}
-                                                />
-                                            )}
                                         </div>
                                         {isQingjiao && <span className="qj-msg-time">{formatChatUiTime(msg.createdAt)}</span>}
                                         </div>}
                                         {msg.role !== "user" && !isSilentThought && !isEmptyBubble && hasFoldedPanel && (
                                             <button
                                                 onClick={(e) => { e.stopPropagation(); setExpandedThinkingId(prev => prev === msg.id ? null : msg.id); }}
-                                                className="chat-monologue-heart bg-none border-none cursor-pointer p-1 ts-14 leading-none self-end shrink-0 -ml-2"
+                                                className="chat-monologue-heart bg-none border-none cursor-pointer p-1 ts-14 leading-none self-end shrink-0"
                                                 {...(expandedMonologueId === msg.id ? { "data-active": "" } : {})}
                                                 title="查看折叠状态"
                                                 aria-label="查看折叠状态"
@@ -7291,9 +7286,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 ref={chatTextInputRef}
                 characterName={character?.name || "对方"}
                 characterId={session.contactId}
-                isIMessage={isIMessage}
                 isQingjiao={isQingjiao}
-	                stickerCharacterIds={session.isGroup ? session.participantIds : undefined}
 	                isGroup={!!session.isGroup}
 	                isSpectator={!!session.isGroup && !!session.isSpectator}
 	                muteUntilMs={session.isGroup && session.groupMutes?.[GROUP_SELF_KEY] ? new Date(session.groupMutes[GROUP_SELF_KEY]).getTime() : 0}

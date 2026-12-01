@@ -45,6 +45,7 @@ import { ChatFallbackAvatar } from "./chat-fallback-avatar";
 import { CHAT_APP_SETTINGS_UPDATED_EVENT, loadChatAppSettings } from "@/lib/chat-storage";
 import { shouldSendChatInputOnEnter } from "@/lib/chat-input-keyboard";
 import { useChatBottomReserve } from "./use-chat-bottom-reserve";
+import { useChatComposerViewport } from "./use-chat-composer-viewport";
 
 type MascotChatRoomProps = {
     onBack: () => void;
@@ -474,6 +475,7 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
     const wrapperRef = useRef<HTMLDivElement | null>(null);
     const scrollRef = useRef<HTMLDivElement | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+    const composerRef = useRef<HTMLDivElement | null>(null);
     const bottomScrollTimersRef = useRef<number[]>([]);
     const loadMoreRestoreRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
     const stickToBottomRef = useRef(true);
@@ -482,6 +484,7 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
     const longPressTriggeredRef = useRef(false);
     const identity = useMemo(() => resolveUserIdentity(), []);
     useChatBottomReserve(wrapperRef, scrollRef, `${showEmojiPanel}:${pendingImages.length}`);
+    useChatComposerViewport(composerRef, true);
     const allVisibleMessageEntries = useMemo(() => (
         chat.messages
             .map((msg, rawIndex) => ({ msg, rawIndex }))
@@ -996,7 +999,7 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
                     <button className="qj-header-back" type="button" onClick={onBack} aria-label="返回">
                         <ChevronLeft size={24} strokeWidth={2} />
                     </button>
-                    <button className="qj-header-contact" type="button" onClick={() => setShowInfo(true)} aria-label="AI助手详情">
+                    <div className="qj-header-contact" aria-label="AI助手">
                         <span className="qj-header-avatar">
                             {avatarUrl ? <img src={avatarUrl} alt="" /> : <ChatFallbackAvatar />}
                         </span>
@@ -1008,7 +1011,7 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
                                 </span>
                             )}
                         </span>
-                    </button>
+                    </div>
                     <div className="qj-header-actions">
                         <button className="qj-header-action" type="button" onClick={() => setShowInfo(true)} aria-label="更多">
                             <MoreHorizontal size={22} strokeWidth={1.8} />
@@ -1113,7 +1116,7 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
                 <div style={{ overflowAnchor: "auto", height: 1 }} />
             </div>
 
-            <div className="chat-input-bar chat-room-main-pane flex flex-col" data-ui="input" data-compact-composer="">
+            <div ref={composerRef} className="chat-input-bar chat-room-main-pane flex flex-col" data-ui="input" data-compact-composer="">
                 {pendingImages.length > 0 && (
                     <div className="mascot-pending-strip">
                         {pendingImages.map((ref, idx) => {
@@ -1218,7 +1221,13 @@ export function MascotChatRoom({ onBack, onDeleted }: MascotChatRoomProps) {
                     </button>
                 </div>
                 </div>
-                {showEmojiPanel && <EmojiPanel onSelect={appendEmoji} />}
+                {showEmojiPanel && (
+                    <div className="chat-composer-panels" aria-label="聊天功能面板">
+                        <div className="chat-emoji-panel-wrap">
+                            <EmojiPanel onSelect={appendEmoji} />
+                        </div>
+                    </div>
+                )}
             </div>
 
             {showInfo && wrapperRef.current?.parentElement && createPortal(

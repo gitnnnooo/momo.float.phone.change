@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useState, useEffect, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { Trash2, Plus, Smile, ImagePlus, Check, ChevronDown, ChevronRight, Info, Pencil, Sticker, Layers } from "lucide-react";
+import { Trash2, Plus, Smile, ImagePlus, Check, ChevronDown, ChevronRight, Info, Pencil, Layers, Download, Upload, AlertCircle } from "lucide-react";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
 import {
@@ -22,12 +22,18 @@ import {
     togglePackAssignment,
     resolvePackStickerMap,
     getCharacterPackIds,
+    saveStickerPackOrder,
     type StickerItem,
     type StickerPack,
 } from "@/lib/custom-sticker-storage";
 import { loadChatContacts } from "@/lib/chat-storage";
+import { getThemeAssetDataUrl } from "@/lib/theme-storage";
 import { PageShell } from "@/components/ui/page-shell";
 import { ConfirmDialog } from "@/components/ui/modal";
+import { Alert } from "@/components/ui/feedback";
+
+type ExportedSticker = { name: string; dataUrl?: string; externalUrl?: string };
+type ExportedPack = { name: string; note?: string; stickers: ExportedSticker[]; assignments?: string[] };
 
 export function StickerManager({ onBack }: { onBack: () => void }) {
     const contactIds = new Set(loadChatContacts().map(c => c.characterId));
@@ -36,9 +42,124 @@ export function StickerManager({ onBack }: { onBack: () => void }) {
     const [editingPack, setEditingPack] = useState<StickerPack | null>(null);
     const [showCreateDialog, setShowCreateDialog] = useState(false);
     const [deletingPackId, setDeletingPackId] = useState<string | null>(null);
+    const [ioNotice, setIoNotice] = useState<{ success: boolean; message: string } | null>(null);
+    const [pendingImport, setPendingImport] = useState<ExportedPack[] | null>(null);
+    const [importChecked, setImportChecked] = useState<boolean[]>([]);
+    const [isImporting, setIsImporting] = useState(false);
+    const importInputRef = useRef<HTMLInputElement>(null);
 
     const refresh = () => setPacks(loadStickerPacks());
     useEffect(() => { refresh(); }, []);
+
+    useEffect(() => {
+        if (!ioNotice) return;
+        const timer = window.setTimeout(() => setIoNotice(null), 3500);
+        return () => window.clearTimeout(timer);
+    }, [ioNotice]);
+
+    // ── 导入 / 导出 ──
+    const exportStickerPacks = async () => {
+        if (packs.length === 0) {
+            setIoNotice({ success: false, message: "没有可导出的表情包" });
+            return;
+        }
+        try {
+            const payload = {
+                type: "momo-sticker-packs",
+                version: 1,
+                exportedAt: new Date().toISOString(),
+                packs: await Promise.all(packs.map(async (pack) => ({
+                    name: pack.name,
+                    note: pack.note,
+                    assignments: getPackAssignments(pack.id),
+                    stickers: await Promise.all(pack.stickers.map(async (sticker) => ({
+                        name: sticker.name,
+                        ...(sticker.externalUrl
+                            ? { externalUrl: sticker.externalUrl }
+                            : { dataUrl: (await getThemeAssetDataUrl(sticker.assetId)) || undefined }),
+                    }))),
+                }))),
+            };
+            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = `sticker-packs-${new Date().toISOString().slice(0, 10)}.json`;
+            link.click();
+            URL.revokeObjectURL(url);
+            setIoNotice({ success: true, message: `已导出 ${packs.length} 个表情包` });
+        } catch (error) {
+            setIoNotice({ success: false, message: error instanceof Error ? error.message : "导出失败，请重试" });
+        }
+    };
+
+    const importStickerPacks = async (file: File) => {
+        try {
+            const parsed = JSON.parse(await file.text());
+            const rawList = Array.isArray(parsed) ? parsed : parsed?.packs;
+            if (!Array.isArray(rawList)) throw new Error("文件格式不正确，缺少表情包列表");
+            const valid: ExportedPack[] = rawList
+                .filter((item: unknown): item is Partial<ExportedPack> => Boolean(item) && typeof item === "object")
+                .filter((item: Partial<ExportedPack>) => item.name || (item.stickers && item.stickers.length > 0))
+                .map((item: Partial<ExportedPack>) => ({
+                    name: (item.name || "导入图集").slice(0, STICKER_PACK_NAME_MAX),
+                    note: item.note ? String(item.note).slice(0, STICKER_PACK_NOTE_MAX) : undefined,
+                    assignments: Array.isArray(item.assignments) ? item.assignments.filter((id): id is string => typeof id === "string") : [],
+                    stickers: Array.isArray(item.stickers)
+                        ? item.stickers
+                            .filter((sticker): sticker is ExportedSticker => Boolean(sticker) && typeof sticker === "object")
+                            .filter((sticker) => Boolean(sticker.externalUrl || sticker.dataUrl))
+                            .map((sticker) => ({
+                                name: typeof sticker.name === "string" && sticker.name.trim() ? sticker.name.trim() : "表情",
+                                externalUrl: sticker.externalUrl,
+                                dataUrl: sticker.dataUrl,
+                            }))
+                        : [],
+                }));
+            if (valid.length === 0) throw new Error("未找到有效的表情包");
+            setPendingImport(valid);
+            setImportChecked(valid.map(() => true));
+            setIoNotice(null);
+        } catch (error) {
+            setIoNotice({ success: false, message: error instanceof Error ? error.message : "导入失败，请检查文件" });
+        }
+    };
+
+    const confirmImport = async () => {
+        if (!pendingImport || isImporting) return;
+        const selected = pendingImport.filter((_, index) => importChecked[index]);
+        if (selected.length === 0) return;
+        setIsImporting(true);
+        let importedStickers = 0;
+        try {
+            for (const pack of selected) {
+                const created = createStickerPack(pack.name, pack.note || "");
+                for (const sticker of pack.stickers) {
+                    try {
+                        if (sticker.externalUrl) {
+                            addStickerByUrlToPack(created.id, sticker.name, sticker.externalUrl);
+                        } else if (sticker.dataUrl) {
+                            const blob = await (await fetch(sticker.dataUrl)).blob();
+                            if (await addStickerToPack(created.id, sticker.name, blob)) importedStickers += 1;
+                        }
+                    } catch {
+                        /* 单张失败跳过，不影响其余表情 */
+                    }
+                }
+                (pack.assignments || []).forEach((characterId) => {
+                    if (contactIds.has(characterId)) togglePackAssignment(created.id, characterId);
+                });
+            }
+            setIoNotice({ success: true, message: `已导入 ${selected.length} 个表情包、${importedStickers} 张表情` });
+        } catch (error) {
+            setIoNotice({ success: false, message: error instanceof Error ? error.message : "导入失败，请重试" });
+        } finally {
+            setIsImporting(false);
+            setPendingImport(null);
+            setImportChecked([]);
+            refresh();
+        }
+    };
 
     const handleConfirmDeletePack = async () => {
         if (!deletingPackId) return;
@@ -46,6 +167,97 @@ export function StickerManager({ onBack }: { onBack: () => void }) {
         setDeletingPackId(null);
         refresh();
     };
+
+    // ── 长按拖动排序 ──
+    const [draggingId, setDraggingId] = useState<string | null>(null);
+    const draggingRef = useRef<string | null>(null);
+    const packsRef = useRef<StickerPack[]>([]);
+    const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const pressOrigin = useRef<{ x: number; y: number } | null>(null);
+    const suppressClickRef = useRef(false);
+
+    useEffect(() => {
+        packsRef.current = packs;
+    }, [packs]);
+
+    const clearLongPress = useCallback(() => {
+        if (longPressTimer.current) {
+            clearTimeout(longPressTimer.current);
+            longPressTimer.current = null;
+        }
+        pressOrigin.current = null;
+    }, []);
+
+    useEffect(() => () => clearLongPress(), [clearLongPress]);
+
+    const handleCardPointerDown = (event: React.PointerEvent<HTMLDivElement>, id: string) => {
+        // 删除按钮等标记了 data-no-drag 的元素不参与拖动
+        if ((event.target as HTMLElement).closest("[data-no-drag]")) return;
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+        clearLongPress();
+        suppressClickRef.current = false;
+        pressOrigin.current = { x: event.clientX, y: event.clientY };
+        longPressTimer.current = setTimeout(() => {
+            longPressTimer.current = null;
+            draggingRef.current = id;
+            setDraggingId(id);
+            suppressClickRef.current = true;
+            if (typeof navigator !== "undefined" && "vibrate" in navigator) navigator.vibrate?.(10);
+        }, 400);
+    };
+
+    const handleCardPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+        if (draggingRef.current || !pressOrigin.current) return;
+        const dx = event.clientX - pressOrigin.current.x;
+        const dy = event.clientY - pressOrigin.current.y;
+        if (dx * dx + dy * dy > 64) clearLongPress();
+    };
+
+    useEffect(() => {
+        if (!draggingId) return;
+
+        const moveTo = (clientX: number, clientY: number) => {
+            const target = document.elementFromPoint(clientX, clientY)?.closest("[data-pack-id]");
+            const overId = target?.getAttribute("data-pack-id");
+            const fromId = draggingRef.current;
+            if (!overId || !fromId || overId === fromId) return;
+            setPacks(prev => {
+                const from = prev.findIndex(pack => pack.id === fromId);
+                const to = prev.findIndex(pack => pack.id === overId);
+                if (from < 0 || to < 0 || from === to) return prev;
+                const next = [...prev];
+                const [moved] = next.splice(from, 1);
+                next.splice(to, 0, moved);
+                packsRef.current = next;
+                return next;
+            });
+        };
+
+        const onPointerMove = (event: PointerEvent) => moveTo(event.clientX, event.clientY);
+        const onTouchMove = (event: TouchEvent) => {
+            if (event.cancelable) event.preventDefault();
+            const touch = event.touches[0];
+            if (touch) moveTo(touch.clientX, touch.clientY);
+        };
+        const finish = () => {
+            if (!draggingRef.current) return;
+            saveStickerPackOrder(packsRef.current.map(pack => pack.id));
+            draggingRef.current = null;
+            setDraggingId(null);
+            window.setTimeout(() => { suppressClickRef.current = false; }, 300);
+        };
+
+        window.addEventListener("pointermove", onPointerMove);
+        window.addEventListener("pointerup", finish);
+        window.addEventListener("pointercancel", finish);
+        document.addEventListener("touchmove", onTouchMove, { passive: false });
+        return () => {
+            window.removeEventListener("pointermove", onPointerMove);
+            window.removeEventListener("pointerup", finish);
+            window.removeEventListener("pointercancel", finish);
+            document.removeEventListener("touchmove", onTouchMove);
+        };
+    }, [draggingId]);
 
     if (editingPack) {
         return (
@@ -59,32 +271,67 @@ export function StickerManager({ onBack }: { onBack: () => void }) {
     return (
         <PageShell title="表情包管理" onBack={onBack} className="absolute inset-0 z-[100]">
             <div className="px-5 pt-4 pb-8 h-full overflow-y-auto">
+                <div className="mb-3 flex items-center justify-end gap-4">
+                    <button type="button" className="ui-link-btn" onClick={() => void exportStickerPacks()} title="导出全部表情包为 JSON">
+                        <Download size={14} />
+                        <span>导出</span>
+                    </button>
+                    <button type="button" className="ui-link-btn" onClick={() => importInputRef.current?.click()} title="从 JSON 文件导入表情包">
+                        <Upload size={14} />
+                        <span>导入</span>
+                    </button>
+                    <input
+                        ref={importInputRef}
+                        type="file"
+                        accept=".json,application/json"
+                        className="hidden"
+                        onChange={async (event) => {
+                            const file = event.target.files?.[0];
+                            event.target.value = "";
+                            if (file) await importStickerPacks(file);
+                        }}
+                    />
+                </div>
+
+                {ioNotice && (
+                    <div className="mb-3">
+                        <Alert variant={ioNotice.success ? "success" : "danger"}>
+                            <AlertCircle size={16} className="mt-[2px] shrink-0" />
+                            <span>{ioNotice.message}</span>
+                        </Alert>
+                    </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-4">
-                    {packs.map((pack, i) => {
+                    {packs.map((pack) => {
                         const assignedIds = getPackAssignments(pack.id);
                         const assignedNames = characters.filter(c => assignedIds.includes(c.id)).map(c => c.name);
-                        
-                        // Pick a dynamic gradient based on index so the grid looks vibrant
-                        const gradients = [
-                            "from-emerald-100 to-teal-100 dark:from-emerald-900/30 dark:to-teal-900/30 text-teal-600",
-                            "from-orange-100 to-amber-100 dark:from-orange-900/30 dark:to-amber-900/30 text-orange-600",
-                            "from-blue-100 to-indigo-100 dark:from-blue-900/30 dark:to-indigo-900/30 text-indigo-600",
-                            "from-pink-100 to-rose-100 dark:from-pink-900/30 dark:to-rose-900/30 text-rose-600",
-                        ];
-                        const gClass = gradients[i % gradients.length];
-                        const [bgGrad, textColor] = [gClass.split(" text-")[0], "text-" + gClass.split(" text-")[1]];
 
                         return (
-                        <div key={pack.id} className="relative group">
+                        <div
+                            key={pack.id}
+                            data-pack-id={pack.id}
+                            className="relative group select-none"
+                            style={{
+                                WebkitTouchCallout: "none",
+                                transition: "transform 0.12s ease, opacity 0.12s ease",
+                                ...(draggingId === pack.id ? { opacity: 0.55, transform: "scale(0.95)", boxShadow: "0 0 0 1.5px var(--c-icon-active)", borderRadius: 22 } : null),
+                            }}
+                            onPointerDown={(event) => handleCardPointerDown(event, pack.id)}
+                            onPointerMove={handleCardPointerMove}
+                            onPointerUp={clearLongPress}
+                            onPointerCancel={clearLongPress}
+                            onPointerLeave={clearLongPress}
+                            onContextMenu={(event) => event.preventDefault()}
+                        >
                             <button
-                                onClick={() => setEditingPack(pack)}
+                                onClick={() => {
+                                    if (suppressClickRef.current) return;
+                                    setEditingPack(pack);
+                                }}
                                 className="w-full bg-[var(--c-card)] rounded-[22px] p-4 pb-5 flex flex-col items-start gap-4 cursor-pointer text-left transition-transform duration-200 active:scale-[0.96] border-none"
                                 style={{ boxShadow: "0 8px 24px rgba(0,0,0,0.025), inset 0 1px 0 rgba(255,255,255,0.4)" }}
                             >
-                                <div className={`w-[48px] h-[48px] rounded-2xl bg-gradient-to-br ${bgGrad} flex items-center justify-center shrink-0 shadow-inner`}>
-                                    <Sticker size={24} className={textColor} />
-                                </div>
-                                
                                 <div className="flex flex-col w-full gap-0.5">
                                     <span className="ts-16 text-[var(--c-text-title)] font-bold truncate max-w-full leading-tight">{pack.name}</span>
                                     <span className="ts-12 text-[var(--c-text)] opacity-70">{pack.stickers.length === 0 ? "空相册" : `${pack.stickers.length} 个表情`}</span>
@@ -106,9 +353,10 @@ export function StickerManager({ onBack }: { onBack: () => void }) {
                             </button>
                             <button
                                 type="button"
+                                data-no-drag
                                 aria-label={`删除表情包组 ${pack.name}`}
                                 onClick={() => setDeletingPackId(pack.id)}
-                                className="absolute top-2 right-2 w-7 h-7 bg-white/60 dark:bg-black/40 backdrop-blur-md rounded-full flex items-center justify-center text-[var(--c-danger)] opacity-100 transition-opacity z-10 shadow-sm"
+                                className="absolute top-2 right-2 w-7 h-7 flex items-center justify-center text-[var(--c-danger)] opacity-100 transition-opacity z-10"
                             ><Trash2 size={14} /></button>
                         </div>
                         );
@@ -137,6 +385,68 @@ export function StickerManager({ onBack }: { onBack: () => void }) {
                     }}
                     onCancel={() => setShowCreateDialog(false)}
                 />,
+                document.querySelector(".phone-shell") ?? document.body
+            )}
+
+            {pendingImport && createPortal(
+                <div className="modal-overlay" onClick={() => { if (!isImporting) setPendingImport(null); }}>
+                    <div
+                        className="modal-dialog"
+                        style={{ width: "86%", maxWidth: 340, padding: 18, gap: 12 }}
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        <span className="modal-header-title">选择要导入的表情包</span>
+                        <div className="flex w-full items-center justify-between ts-12 text-[var(--c-text)]">
+                            <span>已选 {importChecked.filter(Boolean).length} / {pendingImport.length}</span>
+                            <button
+                                type="button"
+                                className="ui-link-btn"
+                                onClick={() => {
+                                    const all = importChecked.length > 0 && importChecked.every(Boolean);
+                                    setImportChecked(pendingImport.map(() => !all));
+                                }}
+                            >
+                                {importChecked.length > 0 && importChecked.every(Boolean) ? "取消全选" : "全选"}
+                            </button>
+                        </div>
+                        <div className="flex w-full max-h-[46vh] flex-col gap-2 overflow-y-auto">
+                            {pendingImport.map((pack, index) => (
+                                <label
+                                    key={`${pack.name}-${index}`}
+                                    className="flex w-full cursor-pointer items-center gap-2 rounded-[8px] p-[8px_10px]"
+                                    style={{ background: "var(--c-input)", border: "1px solid var(--c-input-border)" }}
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={Boolean(importChecked[index])}
+                                        onChange={(event) => {
+                                            const next = [...importChecked];
+                                            next[index] = event.target.checked;
+                                            setImportChecked(next);
+                                        }}
+                                        className="shrink-0 accent-[var(--c-icon-active)]"
+                                    />
+                                    <div className="min-w-0 flex flex-1 flex-col">
+                                        <span className="truncate ts-13 font-medium text-[var(--c-text-title)]">{pack.name}</span>
+                                        <span className="menu-desc truncate">
+                                            {pack.stickers.length === 0 ? "空相册" : `${pack.stickers.length} 个表情`}
+                                            {pack.note ? ` · ${pack.note}` : ""}
+                                        </span>
+                                    </div>
+                                </label>
+                            ))}
+                        </div>
+                        <div className="flex w-full gap-3">
+                            <button type="button" className="ui-btn flex-1" disabled={isImporting} onClick={() => setPendingImport(null)}>取消</button>
+                            <button
+                                type="button"
+                                className="ui-btn ui-btn-primary flex-1"
+                                onClick={() => void confirmImport()}
+                                disabled={isImporting || !importChecked.some(Boolean)}
+                            >{isImporting ? "导入中..." : "导入"}</button>
+                        </div>
+                    </div>
+                </div>,
                 document.querySelector(".phone-shell") ?? document.body
             )}
 

@@ -85,6 +85,7 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
     const profileCharacter = profileCharacterId ? loadCharacters().find(character => character.id === profileCharacterId) : undefined;
     const [profileRevision, setProfileRevision] = useState(0);
     const [userPage, setUserPage] = useState<MomentsFeedProps["profileUser"] | null>(null);
+    const [characterPage, setCharacterPage] = useState<string | null>(null);
     const [coverMenuOpen, setCoverMenuOpen] = useState(false);
     const personalMode = Boolean(profileCharacterId || profileUser);
     const [posts, setPosts] = useState<MomentPost[]>([]);
@@ -554,7 +555,8 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
     return (
         <>
         {userPage && <MomentsFeed sceneVisible={sceneVisible} key={`${userPage.chatAccountId || "main"}:${userPage.identityId || "user"}`} profileUser={userPage} onCloseApp={() => setUserPage(null)} />}
-        <div style={{ display: userPage ? "none" : "contents" }}>
+        {characterPage && <MomentsFeed sceneVisible={sceneVisible} key={characterPage} profileCharacterId={characterPage} onCloseApp={() => setCharacterPage(null)} />}
+        <div style={{ display: (userPage || characterPage) ? "none" : "contents" }}>
         {photoFailureNotice && (
             <GeneratedImageErrorDialog
                 message={photoFailureNotice}
@@ -564,8 +566,7 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
         <PageShell
             title={personalMode ? "朋友圈" : "动态"}
             onBack={onCloseApp}
-            rightAction={personalMode ? undefined :
-                <div className="moments-header-actions">
+            rightAction={<div className="moments-header-actions">
                     <div className="moments-cleanup-wrap" ref={cleanupMenuRef}>
                         <button
                             onClick={() => setShowCleanupMenu(value => !value)}
@@ -588,6 +589,7 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
                             </div>
                         )}
                     </div>
+                    {!personalMode && (
                     <button
                         onClick={() => setShowCompose(true)}
                         className="page-back-btn"
@@ -601,6 +603,7 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
                             <path d="M8 6l1-3h6l1 3" />
                         </svg>
                     </button>
+                    )}
                 </div>
             }
             className={`moments-feed-page ${personalMode ? "contact-moments-page" : ""} ${compact ? "moments-feed-compact" : ""} ${headerScrolled ? "is-scrolled" : ""} ${activeComposer ? "has-comment-modal" : ""}`}
@@ -706,7 +709,7 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
 
                     {/* Content Container (Layered above absolute bg) */}
                     <div
-                        className="feed-profile relative w-full px-5 pb-5 pointer-events-none"
+                        className="feed-profile relative flex w-full flex-col items-end px-5 pb-5 pointer-events-none"
                         style={{ paddingTop: "calc(var(--page-header-safe-top, 48px) + var(--page-header-content-height, 54px) + 160px)" }}
                     >
                         {/* Avatar */}
@@ -721,16 +724,11 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
                         </div>
                         
                         {/* Name and Flex Data */}
-                        <div className="feed-profile-info flex flex-col gap-1 mt-3 ml-[6px] pointer-events-auto">
+                        <div className="feed-profile-info flex flex-col items-end gap-1 mt-3 pointer-events-auto">
                             <span className="feed-profile-name ts-20 font-bold text-[var(--c-text-title)]">{userIdentity?.name ?? "我"}</span>
-                            <div className="feed-profile-stats flex gap-4 ts-13 text-[var(--c-icon)] font-medium mt-[2px]">
-                                <span className="feed-profile-stat"><strong className="feed-profile-stat-value text-[var(--c-text-title)]">128</strong> 关注</span>
-                                <span className="feed-profile-stat"><strong className="feed-profile-stat-value text-[var(--c-text-title)]">12.4K</strong> 粉丝</span>
-                                <span className="feed-profile-stat"><strong className="feed-profile-stat-value text-[var(--c-text-title)]">8.2M</strong> 获赞与收藏</span>
-                            </div>
                             
                             {/* Signature */}
-                            <div className="feed-profile-signature mt-[2px] text-left text-[var(--c-text)]">
+                            <div className="feed-profile-signature mt-[2px] text-right text-[var(--c-text)]">
                                 {editingSignature ? (
                                     <input
                                         ref={sigInputRef}
@@ -777,6 +775,7 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
                             onOpenCommentComposer={openCommentComposer}
                             onOpenReplyComposer={openReplyComposer}
                             onOpenUserProfile={profileUser ? undefined : post => setUserPage({ identityId: post.userIdentityId || userIdentity?.id, chatAccountId: post.chatAccountId || null })}
+                            onOpenCharacterProfile={setCharacterPage}
                         />
                     ))
                 )}

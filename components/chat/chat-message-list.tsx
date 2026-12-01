@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, Search, X } from "lucide-react";
-import { CHAT_MESSAGE_PUSHED_EVENT, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_FOLDERS_UPDATED_EVENT, loadChatAppSettings, loadChatSessions, loadChatContacts, loadChatFolders, loadCollapsedChatFolderIds, createChatFolder, renameChatFolder, setChatSessionFolder, setChatFolderCollapsed, ChatSession, ChatFolder, createOrGetSession, createGroupSession, pushChatMessage, addChatContact, loadChatMessages, getLastVisibleSessionMessage, getChatMessagePreview, resolveChatCharacterAvatar } from "@/lib/chat-storage";
+import { CHAT_MESSAGE_PUSHED_EVENT, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_FOLDERS_UPDATED_EVENT, loadChatAppSettings, loadChatSessions, loadChatContacts, loadChatFolders, loadCollapsedChatFolderIds, createChatFolder, renameChatFolder, setChatSessionFolder, setChatFolderCollapsed, deleteChatSession, ChatSession, ChatFolder, createOrGetSession, createGroupSession, pushChatMessage, addChatContact, loadChatMessages, getLastVisibleSessionMessage, getChatMessagePreview, resolveChatCharacterAvatar } from "@/lib/chat-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import { resolveChatUiStyle } from "@/lib/chat-beauty-preset";
 import { pinyin } from "pinyin-pro";
@@ -118,8 +118,60 @@ function getLastNonEmptyPreview(sessionId: string): string {
     return "暂无消息...";
 }
 
+/** 分组名原位编辑：回车保存、Esc 取消、失焦保存 */
+function FolderTitleInlineInput({ initialValue, onCommit, onCancel }: { initialValue: string; onCommit: (value: string) => void; onCancel: () => void }) {
+    const [value, setValue] = useState(initialValue);
+    const doneRef = React.useRef(false);
+    const finish = (commit: boolean) => {
+        if (doneRef.current) return;
+        doneRef.current = true;
+        if (commit) onCommit(value);
+        else onCancel();
+    };
+    return (
+        <>
+            <input
+                autoFocus
+                className="chat-folder-title-input"
+                value={value}
+                aria-label="分组名称"
+                onChange={event => setValue(event.target.value)}
+                onBlur={() => finish(true)}
+                onPointerDown={event => event.stopPropagation()}
+                onClick={event => event.stopPropagation()}
+                onKeyDown={event => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key === "Enter") {
+                        event.preventDefault();
+                        finish(true);
+                    } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        finish(false);
+                    }
+                }}
+            />
+            {/* 阻止按下时输入框失焦，避免点击按钮前先触发失焦保存 */}
+            <button
+                type="button"
+                className="chat-folder-title-action"
+                onPointerDown={event => event.preventDefault()}
+                onClick={() => finish(false)}
+            >
+                取消
+            </button>
+            <button
+                type="button"
+                className="chat-folder-title-action chat-folder-title-action-primary"
+                onPointerDown={event => event.preventDefault()}
+                onClick={() => finish(true)}
+            >
+                保存
+            </button>
+        </>
+    );
+}
+
 type ChatMessageListProps = {
-    defaultAppearance?: boolean;
     inspection?: {sessionIds:readonly string[];characterId:string;sameWorldCharacterIds:readonly string[]};
     onCloseApp: () => void;
     activeSession: ChatSession | null;
@@ -127,7 +179,7 @@ type ChatMessageListProps = {
     onSelectMascot: () => void;
 };
 
-export function ChatMessageList({ defaultAppearance = false, inspection, onCloseApp, activeSession, onSelectSession, onSelectMascot }: ChatMessageListProps) {
+export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelectSession, onSelectMascot }: ChatMessageListProps) {
     const inspectionSessionIds = inspection ? new Set(inspection.sessionIds) : null;
     const inspectionWorldIds = new Set(inspection?.sameWorldCharacterIds ?? []);
     const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -135,19 +187,10 @@ export function ChatMessageList({ defaultAppearance = false, inspection, onClose
     const sortedChatFolders = React.useMemo(() => [...chatFolders].sort(compareChatFolders), [chatFolders]);
     const [collapsedFolderIds, setCollapsedFolderIds] = useState<Set<string>>(() => new Set(loadCollapsedChatFolderIds()));
     const [folderMenuSessionId, setFolderMenuSessionId] = useState<string | null>(null);
-    const [folderNameModal, setFolderNameModal] = useState<{ sessionId?: string; renameFolderId?: string } | null>(null);
+    const [folderNameModal, setFolderNameModal] = useState<{ sessionId?: string } | null>(null);
+    const [inlineFolderRenameId, setInlineFolderRenameId] = useState<string | null>(null);
     const [folderName, setFolderName] = useState("");
     const [folderNameError, setFolderNameError] = useState("");
-    const [chatAppSettingsRev, setChatAppSettingsRev] = useState(0);
-    useEffect(() => {
-        const onSettings = () => setChatAppSettingsRev(v => v + 1);
-        window.addEventListener(CHAT_APP_SETTINGS_UPDATED_EVENT, onSettings);
-        return () => window.removeEventListener(CHAT_APP_SETTINGS_UPDATED_EVENT, onSettings);
-    }, []);
-    const isIMessage = React.useMemo(
-        () => !defaultAppearance && resolveChatUiStyle() === "imessage",
-        [defaultAppearance, chatAppSettingsRev]
-    );
     const [listFilter, setListFilter] = useState("");
     const [showListSearch, setShowListSearch] = useState(false);
     const searchInputRef = useRef<HTMLInputElement>(null);
@@ -293,9 +336,18 @@ export function ChatMessageList({ defaultAppearance = false, inspection, onClose
 
     const openFolderRename = (folder: ChatFolder) => {
         setFolderMenuSessionId(null);
-        setFolderName(folder.name);
-        setFolderNameError("");
-        setFolderNameModal({ renameFolderId: folder.id });
+        setInlineFolderRenameId(folder.id);
+    };
+
+    /** 原位重命名：空名或重名时保持原名 */
+    const commitFolderRename = (folderId: string, name: string) => {
+        setInlineFolderRenameId(null);
+        if (!name.trim()) return;
+        try {
+            renameChatFolder(folderId, name);
+        } catch {
+            /* 名称不合法（空/重名）时放弃修改 */
+        }
     };
 
     const toggleFolder = (folderId: string) => {
@@ -311,20 +363,16 @@ export function ChatMessageList({ defaultAppearance = false, inspection, onClose
     const handleCreateFolder = () => {
         if (!folderNameModal) return;
         try {
-            if (folderNameModal.renameFolderId) {
-                renameChatFolder(folderNameModal.renameFolderId, folderName);
-            } else {
-                const folder = createChatFolder(folderName);
-                if (folderNameModal.sessionId) setChatSessionFolder(folderNameModal.sessionId, folder.id);
-            }
+            const folder = createChatFolder(folderName);
+            if (folderNameModal.sessionId) setChatSessionFolder(folderNameModal.sessionId, folder.id);
             setFolderNameModal(null);
         } catch (error) {
-            setFolderNameError(error instanceof Error ? error.message : folderNameModal.renameFolderId ? "重命名分组失败" : "创建分组失败");
+            setFolderNameError(error instanceof Error ? error.message : "创建分组失败");
         }
     };
 
     return (
-        <div className={`relative flex-1 h-full ${isIMessage ? "imessage-list-page" : ""}`}>
+        <div className="relative flex-1 h-full">
             <PageShell
                 leftAction={
                     showListSearch ? (
@@ -345,7 +393,7 @@ export function ChatMessageList({ defaultAppearance = false, inspection, onClose
                                 ref={searchInputRef}
                                 className="chat-header-search-input"
                                 id="chat-session-search"
-                                placeholder={isIMessage ? "搜索聊天" : "Search chats..."}
+                                placeholder="搜索聊天"
                                 value={listFilter}
                                 onChange={(e) => setListFilter(e.target.value)}
                                 onKeyDown={(e) => {
@@ -390,61 +438,6 @@ export function ChatMessageList({ defaultAppearance = false, inspection, onClose
                         >
                             取消
                         </button>
-                    ) : isIMessage ? (
-                        <span className="imessage-list-actions relative" ref={plusMenuRef}>
-                            <button
-                                onClick={() => { setShowListSearch(true); setShowPlusMenu(false); setShowFilterMenu(false); }}
-                                className="imessage-list-action"
-                                aria-label="搜索聊天"
-                                aria-expanded={showListSearch}
-                                aria-controls="chat-session-search"
-                                type="button"
-                            >
-                                <Search size={22} strokeWidth={1.7} />
-                            </button>
-                            <button
-                                onClick={() => { setShowPlusMenu(!showPlusMenu); setShowFilterMenu(false); }}
-                                className="imessage-list-action"
-                                aria-label="新建" aria-expanded={showPlusMenu}
-                                type="button"
-                            >
-                                <ComposeIcon />
-                            </button>
-                            <button
-                                className="imessage-list-action"
-                                type="button"
-                                aria-label="过滤"
-                                aria-expanded={showFilterMenu}
-                                data-filter-active={listTab !== "all" || undefined}
-                                onClick={() => { setShowFilterMenu(!showFilterMenu); setShowPlusMenu(false); }}
-                            >
-                                <svg width="26" height="26" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M6 10.5a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 0 1h-3a.5.5 0 0 1-.5-.5m-2-3a.5.5 0 0 1 .5-.5h7a.5.5 0 0 1 0 1h-7a.5.5 0 0 1-.5-.5m-2-3a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5" /></svg>
-                            </button>
-                            {showFilterMenu && (
-                                <div className="g-dropdown imessage-list-popover" aria-label="过滤会话">
-                                    {(["all", "private", "group"] as const).map(tab => (
-                                        <button
-                                            type="button"
-                                            key={tab}
-                                            className="imessage-filter-option"
-                                            aria-pressed={listTab === tab}
-                                            onClick={() => { setListTab(tab); setShowFilterMenu(false); }}
-                                        >
-                                            <span>{{ all: "全部消息", private: "私聊", group: "群聊" }[tab]}</span>
-                                            <Check size={18} style={{ visibility: listTab === tab ? "visible" : "hidden" }} />
-                                        </button>
-                                    ))}
-                                </div>
-                            )}
-                            {showPlusMenu && (
-                                <div className="g-dropdown imessage-list-popover">
-                                    <MenuOption icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>} label="发起聊天" onClick={() => { setShowPlusMenu(false); setShowContactPicker(true); }} />
-                                    <MenuOption icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>} label="创建群聊" onClick={() => { setShowPlusMenu(false); setShowGroupCreate(true); }} />
-                                    <MenuOption icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><path d="M12 10v6M9 13h6"></path></svg>} label="新建分组" onClick={() => openFolderCreate()} />
-                                    <MenuOption icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="23" y1="11" x2="17" y2="11"></line></svg>} label="添加好友" onClick={() => { setShowPlusMenu(false); setIsSearchModalOpen(true); setSearchQuery(""); setSearchResult(undefined); setIsSendingRequest(false); setGreetingText(identity?.name ? `我是${identity.name}` : "你好"); }} />
-                                </div>
-                            )}
-                        </span>
                     ) : (
                         <span className="relative flex items-center gap-1" ref={plusMenuRef}>
                             <button
@@ -472,7 +465,7 @@ export function ChatMessageList({ defaultAppearance = false, inspection, onClose
                     )
                 }
             >
-                <div className={isIMessage ? "imessage-session-list pt-2 flex flex-col" : "px-5 pt-2 flex flex-col"}>
+                <div className="px-5 pt-2 flex flex-col gap-2">
                     {(() => {
                             const altAccount = findChatAltAccount(chatScope.chatAccountId);
                             const contactIds = new Set(altAccount ? altAccount.friendCharacterIds : loadChatContacts().map(c => c.characterId));
@@ -535,7 +528,7 @@ export function ChatMessageList({ defaultAppearance = false, inspection, onClose
                                         onSelect={() => onSelectSession(session)}
                                         onOpenFolderMenu={inspection ? undefined : () => setFolderMenuSessionId(session.id)}
                                         isPinned={!!session.isPinned}
-                                        isIMessage={isIMessage}
+                                        onDeleted={() => setSessions(loadChatSessions())}
                                     />
                                 </div>
                             );
@@ -567,20 +560,30 @@ export function ChatMessageList({ defaultAppearance = false, inspection, onClose
                                                 return (
                                                     <section className="chat-folder-section" key={folder.id}>
                                                         <div className="chat-folder-heading">
-                                                            <button
-                                                                type="button"
-                                                                className="chat-folder-toggle"
-                                                                aria-expanded={!collapsed}
-                                                                aria-label={`${collapsed ? "展开" : "折叠"}分组${folder.name}`}
-                                                                onClick={() => toggleFolder(folder.id)}
-                                                            >
-                                                                {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-                                                                <span className="chat-folder-title">{folder.name}</span>
-                                                                {folderUnreadCount > 0 && <span className="chat-folder-count" aria-label={`${folderUnreadCount} 条未读消息`}>{folderUnreadCount}</span>}
-                                                            </button>
-                                                            <button type="button" className="chat-folder-rename" aria-label={`重命名分组${folder.name}`} onClick={() => openFolderRename(folder)}>
-                                                                <MoreHorizontal size={17} />
-                                                            </button>
+                                                            {inlineFolderRenameId === folder.id ? (
+                                                                <FolderTitleInlineInput
+                                                                    initialValue={folder.name}
+                                                                    onCommit={name => commitFolderRename(folder.id, name)}
+                                                                    onCancel={() => setInlineFolderRenameId(null)}
+                                                                />
+                                                            ) : (
+                                                                <>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="chat-folder-toggle"
+                                                                        aria-expanded={!collapsed}
+                                                                        aria-label={`${collapsed ? "展开" : "折叠"}分组${folder.name}`}
+                                                                        onClick={() => toggleFolder(folder.id)}
+                                                                    >
+                                                                        {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                                                                        <span className="chat-folder-title">{folder.name}</span>
+                                                                        {folderUnreadCount > 0 && <span className="chat-folder-count" aria-label={`${folderUnreadCount} 条未读消息`}>{folderUnreadCount}</span>}
+                                                                    </button>
+                                                                    <button type="button" className="chat-folder-rename" aria-label={`重命名分组${folder.name}`} onClick={() => openFolderRename(folder)}>
+                                                                        <MoreHorizontal size={17} />
+                                                                    </button>
+                                                                </>
+                                                            )}
                                                         </div>
                                                         {!collapsed && (folderSessions.length > 0
                                                             ? folderSessions.map(renderSession)
@@ -935,7 +938,7 @@ export function ChatMessageList({ defaultAppearance = false, inspection, onClose
             {folderNameModal && (
                 <div className="modal-overlay" onClick={() => setFolderNameModal(null)}>
                     <div className="modal-dialog chat-folder-dialog" onClick={event => event.stopPropagation()}>
-                        <span className="modal-header-title">{folderNameModal.renameFolderId ? "重命名分组" : "新建分组"}</span>
+                        <span className="modal-header-title">新建分组</span>
                         <input
                             autoFocus
                             className="ui-input"
@@ -952,7 +955,7 @@ export function ChatMessageList({ defaultAppearance = false, inspection, onClose
                         {folderNameError && <p className="chat-folder-form-error" role="alert">{folderNameError}</p>}
                         <div className="flex gap-2 w-full">
                             <button type="button" className="ui-btn ui-btn-ghost flex-1" onClick={() => setFolderNameModal(null)}>取消</button>
-                            <button type="button" className="ui-btn ui-btn-primary flex-1" onClick={handleCreateFolder}>{folderNameModal.renameFolderId ? "保存" : "创建"}</button>
+                            <button type="button" className="ui-btn ui-btn-primary flex-1" onClick={handleCreateFolder}>创建</button>
                         </div>
                     </div>
                 </div>
@@ -1019,12 +1022,11 @@ function MascotSessionItem({
     onSelect: () => void;
 }) {
     return (
-        <div className="minimal-list-item" onClick={onSelect}>
-            <div className="minimal-avatar-wrapper bg-white">
+        <div className="minimal-list-item glass-list-card" onClick={onSelect}>
+            <div className="minimal-avatar-wrapper chat-list-avatar bg-white">
                 <img src={avatarUrl} className="w-full h-full object-contain pointer-events-none rounded-full p-[2px]" alt="" />
-                <span className="minimal-online-dot" />
             </div>
-            <div className="flex-1 overflow-hidden h-[48px] flex flex-col justify-center gap-1">
+            <div className="flex-1 overflow-hidden h-[40px] flex flex-col justify-center gap-1">
                 <div className="flex justify-between items-center">
                     <span className="ts-16 font-medium text-[var(--c-text-title)] truncate">{name}</span>
                     <span className="ts-12 text-[var(--c-icon)] font-medium">AI</span>
@@ -1082,10 +1084,20 @@ function ContactPicker({ onClose, onSelect }: { onClose: () => void; onSelect: (
     );
 }
 
-function SessionItem({ session, onSelect, onOpenFolderMenu, isPinned, isIMessage }: { session: ChatSession, onSelect: () => void, onOpenFolderMenu?: () => void, isPinned?: boolean, isIMessage?: boolean }) {
+function SessionItem({ session, onSelect, onOpenFolderMenu, isPinned, onDeleted }: { session: ChatSession, onSelect: () => void, onOpenFolderMenu?: () => void, isPinned?: boolean, onDeleted?: () => void }) {
     const longPressTimerRef = React.useRef<number | null>(null);
     const longPressStartRef = React.useRef<{ x: number; y: number } | null>(null);
     const suppressClickRef = React.useRef(false);
+    // ── 左滑显示删除按钮 ──
+    const DELETE_WIDTH = 72;
+    const [swipeOffset, setSwipeOffset] = React.useState(0);
+    const [swipeDragging, setSwipeDragging] = React.useState(false);
+    const swipeOffsetRef = React.useRef(0);
+    const swipeRef = React.useRef<{ startX: number; startY: number; axis: "x" | "y" | null; openOffset: number } | null>(null);
+    const applySwipeOffset = React.useCallback((value: number) => {
+        swipeOffsetRef.current = value;
+        setSwipeOffset(value);
+    }, []);
     const clearLongPress = React.useCallback(() => {
         if (longPressTimerRef.current !== null) {
             window.clearTimeout(longPressTimerRef.current);
@@ -1096,11 +1108,14 @@ function SessionItem({ session, onSelect, onOpenFolderMenu, isPinned, isIMessage
     React.useEffect(() => () => clearLongPress(), [clearLongPress]);
 
     const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-        if (!onOpenFolderMenu || !event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+        if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
         clearLongPress();
         suppressClickRef.current = false;
+        swipeRef.current = { startX: event.clientX, startY: event.clientY, axis: null, openOffset: swipeOffsetRef.current };
+        // 捕获指针：左滑时卡片跟着手指移动，指针离开卡片也能继续接收到移动/松手事件
+        try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+        if (!onOpenFolderMenu) return;
         longPressStartRef.current = { x: event.clientX, y: event.clientY };
-        event.currentTarget.setPointerCapture(event.pointerId);
         longPressTimerRef.current = window.setTimeout(() => {
             longPressTimerRef.current = null;
             longPressStartRef.current = null;
@@ -1110,15 +1125,38 @@ function SessionItem({ session, onSelect, onOpenFolderMenu, isPinned, isIMessage
     };
 
     const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-        const start = longPressStartRef.current;
-        if (!start) return;
-        if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) clearLongPress();
+        const swipe = swipeRef.current;
+        if (!swipe) return;
+        const dx = event.clientX - swipe.startX;
+        const dy = event.clientY - swipe.startY;
+        if (!swipe.axis) {
+            if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+                swipe.axis = "x";
+                clearLongPress();
+                setSwipeDragging(true);
+            } else if (Math.abs(dy) > 8) {
+                swipe.axis = "y";
+            }
+        }
+        if (swipe.axis !== "x") return;
+        applySwipeOffset(Math.min(0, Math.max(-DELETE_WIDTH, swipe.openOffset + dx)));
     };
 
     const handlePointerUp = () => {
-        const shouldSuppressClick = suppressClickRef.current;
+        const swipe = swipeRef.current;
+        swipeRef.current = null;
         clearLongPress();
-        if (shouldSuppressClick) {
+        if (swipe?.axis === "x") {
+            setSwipeDragging(false);
+            const nextOpen = swipeOffsetRef.current <= -DELETE_WIDTH / 2;
+            applySwipeOffset(nextOpen ? -DELETE_WIDTH : 0);
+            // 左滑后松手会跟一个 click，拦掉避免直接打开会话
+            suppressClickRef.current = true;
+            window.setTimeout(() => { suppressClickRef.current = false; }, 300);
+            return;
+        }
+        // 长按打开的菜单等已消费掉这次点击，等 click 事件走完再恢复
+        if (suppressClickRef.current) {
             window.setTimeout(() => { suppressClickRef.current = false; }, 0);
         }
     };
@@ -1150,8 +1188,35 @@ function SessionItem({ session, onSelect, onOpenFolderMenu, isPinned, isIMessage
 
     return (
         <div
-            className={`minimal-list-item${isPinned ? ' chat-pinned' : ''}`}
+            className="chat-session-swipe"
+            style={{ overflow: swipeOffset !== 0 || swipeDragging ? "hidden" : "visible" }}
+        >
+            <button
+                type="button"
+                className="chat-session-delete"
+                aria-label="删除该聊天"
+                style={{
+                    opacity: swipeOffset < 0 || swipeDragging ? 1 : 0,
+                    pointerEvents: swipeOffset < 0 ? "auto" : "none",
+                }}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    deleteChatSession(session.id);
+                    applySwipeOffset(0);
+                    onDeleted?.();
+                }}
+            >
+                删除
+            </button>
+        <div
+            className={`minimal-list-item glass-list-card${isPinned ? ' chat-pinned' : ''}`}
             data-reverse-session={session.id}
+            style={{
+                position: "relative",
+                zIndex: 1,
+                transform: `translateX(${swipeOffset}px)`,
+                transition: swipeDragging ? "none" : "transform 0.2s ease",
+            }}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
@@ -1169,12 +1234,14 @@ function SessionItem({ session, onSelect, onOpenFolderMenu, isPinned, isIMessage
                     suppressClickRef.current = false;
                     return;
                 }
+                // 已滑开时点击卡片先收起，不进会话
+                if (swipeOffsetRef.current !== 0) {
+                    applySwipeOffset(0);
+                    return;
+                }
                 onSelect();
             }}
         >
-            {isIMessage && session.unreadCount > 0 && (
-                <span className="imessage-unread-dot" aria-hidden="true" />
-            )}
             {isGroup ? (
                 <div className="minimal-avatar-wrapper chat-list-avatar grid grid-cols-2 grid-rows-2 gap-[1px] p-[2px] bg-[var(--c-card-border)] rounded-full overflow-hidden">
                     {groupAvatarItems.map((c) => (
@@ -1199,21 +1266,20 @@ function SessionItem({ session, onSelect, onOpenFolderMenu, isPinned, isIMessage
                     )}
                 </div>
             )}
-            <div className="flex-1 overflow-hidden h-[48px] flex flex-col justify-center gap-1">
+            <div className="flex-1 overflow-hidden h-[40px] flex flex-col justify-center gap-1">
                 <div className="flex justify-between items-center">
-                    <span className={isIMessage ? "imessage-session-name ts-16 font-medium text-[var(--c-text-title)]" : "ts-16 font-medium text-[var(--c-text-title)] truncate"}>
+                    <span className="ts-16 font-medium text-[var(--c-text-title)] truncate">
                         <span className="truncate">{isGroup ? (session.groupName || "群聊") : (session.alias || character?.name || `User_${session.contactId.slice(-4)}`)}</span>
-                        {isIMessage && !isGroup && <IdentityBadge />}
                     </span>
-                    <span className={isIMessage ? "imessage-session-time ts-12 text-[var(--c-icon)] font-medium" : "ts-12 text-[var(--c-icon)] font-medium"}>
-                        {formatChatUiTime(displayTime)}{isIMessage && <ChevronRight size={14} />}
+                    <span className="ts-12 text-[var(--c-icon)] font-medium">
+                        {formatChatUiTime(displayTime)}
                     </span>
                 </div>
                 <div className="flex justify-between items-center gap-2">
                     <span className="ts-13 text-[var(--c-text)] opacity-80 truncate font-normal">
                         {preview || getLastNonEmptyPreview(session.id)}
                     </span>
-                    {!isIMessage && session.unreadCount > 0 && (
+                    {session.unreadCount > 0 && (
                         <span
                             className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#8296aa] text-white text-[10px] leading-[18px] text-center font-semibold shrink-0"
                             aria-label={`${session.unreadCount} 条未读消息`}
@@ -1224,13 +1290,6 @@ function SessionItem({ session, onSelect, onOpenFolderMenu, isPinned, isIMessage
                 </div>
             </div>
         </div>
+        </div>
     );
-}
-
-function IdentityBadge() {
-    return <svg className="imessage-identity-badge" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor" /><path d="m4.8 8 2.1 2.1 4.3-4.3" fill="none" stroke="var(--list-badge-ink, white)" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>;
-}
-
-function ComposeIcon() {
-    return <svg width="25" height="25" viewBox="1 11 22 22" fill="currentColor" aria-hidden="true"><path d="M19.5854 15.2002L18.4482 14.0547L19.0542 13.457C19.3281 13.1914 19.7349 13.1582 19.9922 13.4155L20.1831 13.6147C20.4653 13.8887 20.4653 14.2871 20.1831 14.5859L19.5854 15.2002ZM9.59961 24.2563C9.44189 24.3228 9.27588 24.1318 9.34229 23.9907L10.0894 22.4302L17.834 14.6855L18.9712 15.8062L11.2183 23.5508L9.59961 24.2563ZM6.57812 29.6353C4.85156 29.6353 3.97168 28.7803 3.97168 27.062V17.4995C3.97168 15.7896 4.85156 14.9263 6.57812 14.9263H15.9829L14.6465 16.2627H6.60303C5.77295 16.2627 5.30811 16.7109 5.30811 17.5742V26.9956C5.30811 27.8589 5.77295 28.2988 6.60303 28.2988H16.3066C16.8877 28.2988 17.3442 27.8589 17.3442 26.9956V19.0269L18.6807 17.6904V27.062C18.6807 28.7803 17.8174 29.6353 16.3232 29.6353H6.57812Z" /></svg>;
 }

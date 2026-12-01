@@ -1769,7 +1769,7 @@ function MusicSettingsTab({
                             role="radio"
                         >
                             <Monitor size={15} strokeWidth={1.8} aria-hidden="true" />
-                            <span>跟随系统</span>
+                            <span>系统</span>
                         </button>
                     </div>
                 </div>

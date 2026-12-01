@@ -18,6 +18,7 @@ import type {
 } from "./settings-types";
 import type { UserIdentity } from "@/components/settings/user-identity";
 import { createBuiltinPreset, BUILTIN_PRESET_VERSION } from "./builtin-preset";
+import { resolveCompositePresets } from "./composite-preset";
 import { normalizeFaceCrop } from "./face-crop";
 import {
     NOVELAI_DEFAULT_MODEL,
@@ -206,7 +207,7 @@ export function loadPresets(): PresetConfig[] {
             savePresets(presets);
         }
 
-        return presets;
+        return resolveCompositePresets(presets);
     } catch {
         return [];
     }
@@ -272,7 +273,7 @@ function normalizePresetPromptScope(prompt: Prompt): Prompt {
 
 export function savePresets(presets: PresetConfig[]): void {
     if (typeof window === "undefined") return;
-    writePresetsCache(presets.map(stripDeprecatedPresetFields));
+    writePresetsCache(resolveCompositePresets(presets).map(stripDeprecatedPresetFields));
     // 统一变更通知：预设管理器直接编辑保存此前不发事件，挂载中的聊天页（流式预览
     // 标签配置等）拿不到新配置，最终清洗按新预设、预览按旧预设。监听方刷新是幂等的。
     window.dispatchEvent(new CustomEvent("settings-presets-updated"));
@@ -280,7 +281,7 @@ export function savePresets(presets: PresetConfig[]): void {
 
 export async function savePresetsAsync(presets: PresetConfig[]): Promise<void> {
     if (typeof window === "undefined") return;
-    await writePresetsCacheAsync(presets.map(stripDeprecatedPresetFields));
+    await writePresetsCacheAsync(resolveCompositePresets(presets).map(stripDeprecatedPresetFields));
     window.dispatchEvent(new CustomEvent("settings-presets-updated"));
 }
 
@@ -359,6 +360,21 @@ export function parsePresetFromJson(text: string, fallbackName: string = "导入
         if (typeof obj.offline_thinking_enabled === "boolean") preset.offline_thinking_enabled = obj.offline_thinking_enabled;
         if (Array.isArray(obj.strip_texts)) {
             preset.strip_texts = obj.strip_texts.filter((item: unknown): item is string => typeof item === "string");
+        }
+        // 条目分组（仅展示用，导出走整对象展开，导入这里需要接住）
+        if (Array.isArray(obj.promptGroups)) {
+            preset.promptGroups = obj.promptGroups
+                .filter((group: unknown): group is { id?: unknown; name?: unknown } => !!group && typeof group === "object")
+                .map((group: { id?: unknown; name?: unknown }) => ({
+                    id: String(group.id || `group_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
+                    name: String(group.name || "分组"),
+                }));
+        }
+        if (obj.promptGroupMap && typeof obj.promptGroupMap === "object" && !Array.isArray(obj.promptGroupMap)) {
+            preset.promptGroupMap = Object.fromEntries(
+                Object.entries(obj.promptGroupMap as Record<string, unknown>)
+                    .filter(([, groupId]) => typeof groupId === "string"),
+            ) as Record<string, string>;
         }
 
         // Parse prompts if array

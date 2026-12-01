@@ -53,7 +53,6 @@ interface MessageBubbleProps {
     displayContent?: string;
     defaultTranslationExpanded?: boolean;
     onFavoriteMedia?: (msg: ChatMessage) => void | Promise<void>;
-    isIMessage?: boolean;
     voiceTextVisible?: boolean;
     onToggleVoiceText?: (msgId: string) => void;
 }
@@ -99,7 +98,7 @@ function PluginKindBubble({ msg, kind }: { msg: ChatMessage; kind: string }) {
  * Renders a message bubble based on its mediaType.
  * Falls back to ReactMarkdown for plain text messages.
  */
-export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charName, userName, onSystemMessage, groupSize, onShowDetail, characterId, onMusicPlay, onActionSelect, onMeetingInviteAction, displayContent, defaultTranslationExpanded = false, onFavoriteMedia, quoteSource, isIMessage, voiceTextVisible = false, onToggleVoiceText }: MessageBubbleProps) {
+export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charName, userName, onSystemMessage, groupSize, onShowDetail, characterId, onMusicPlay, onActionSelect, onMeetingInviteAction, displayContent, defaultTranslationExpanded = false, onFavoriteMedia, quoteSource, voiceTextVisible = false, onToggleVoiceText }: MessageBubbleProps) {
     switch (msg.mediaType) {
         case "listening_invite":
             return <ListeningInviteCard msg={msg} />;
@@ -126,7 +125,7 @@ export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charNa
         case "dice":
             return <DiceBubble msg={msg} />;
         case "quote":
-            return <QuoteBubble msg={msg} displayContent={displayContent} defaultTranslationExpanded={defaultTranslationExpanded} onActionSelect={onActionSelect} quoteSource={quoteSource} isIMessage={isIMessage} />;
+            return <QuoteBubble msg={msg} displayContent={displayContent} defaultTranslationExpanded={defaultTranslationExpanded} onActionSelect={onActionSelect} quoteSource={quoteSource} />;
         case "music_share":
             return <MusicShareBubble msg={msg} onPlay={onMusicPlay} />;
         case "media_file":
@@ -181,7 +180,6 @@ export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charNa
     if (prev.characterId !== next.characterId) return false;
     if (prev.displayContent !== next.displayContent) return false;
     if (prev.defaultTranslationExpanded !== next.defaultTranslationExpanded) return false;
-    if (prev.isIMessage !== next.isIMessage) return false;
     if (prev.quoteSource !== next.quoteSource) return false;
     if (prev.msg.listeningContext !== next.msg.listeningContext) return false;
     if (prev.msg.mediaData?.listeningInvite !== next.msg.mediaData?.listeningInvite) return false;
@@ -736,21 +734,18 @@ function QuoteBubble({
     defaultTranslationExpanded = false,
     onActionSelect,
     quoteSource,
-    isIMessage,
 }: {
     msg: ChatMessage;
     displayContent?: string;
     defaultTranslationExpanded?: boolean;
     onActionSelect?: (text: string) => void;
     quoteSource?: ChatMessage;
-    isIMessage?: boolean;
 }) {
     const rawPreview = quoteSource
         ? getQuotePreview(quoteSource)
         : (msg.mediaData?.quotePreview ? normalizeQuotePreviewText(msg.mediaData.quotePreview) : "");
     const previewText = rawPreview || "消息";
     const quoteMessageId = msg.mediaData?.quoteMessageId || quoteSource?.id;
-    const role = msg.role === "user" ? "user" : "assistant";
 
     const handleJumpToSource = (e: React.SyntheticEvent<HTMLElement>) => {
         e.stopPropagation();
@@ -770,32 +765,6 @@ function QuoteBubble({
             }, 2000);
         }
     };
-
-    if (isIMessage) {
-        return (
-            <div className={`chat-quote-message chat-quote-message-${role}`}>
-                <div className="chat-quote-connector" aria-hidden="true" />
-                <div
-                    className="chat-quote-preview cursor-pointer select-none"
-                    onClick={handleJumpToSource}
-                    onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); handleJumpToSource(event); } }}
-                    role="button"
-                    tabIndex={0}
-                    title="点击定位到原消息"
-                >
-                    {previewText}
-                </div>
-                <div className="chat-quote-reply">
-                    <span className="imessage-bubble-surface" aria-hidden="true" />
-                    <TextBubble
-                        content={displayContent ?? msg.content}
-                        onActionSelect={onActionSelect}
-                        defaultTranslationExpanded={defaultTranslationExpanded}
-                    />
-                </div>
-            </div>
-        );
-    }
 
     return (
         <div className="chat-quote-classic flex flex-col gap-1.5 min-w-0">

@@ -77,9 +77,37 @@ export type Prompt = {
     tags?: string[];
 };
 
+export type CompositePresetSegment = {
+    /** 源预设 id */
+    presetId: string;
+    /** 从该预设取用的条目 identifier（按此顺序拼入） */
+    identifiers: string[];
+    /** 在缝合预设里被手动关闭的条目（只影响 D，不改源预设） */
+    disabledIdentifiers?: string[];
+};
+
+/** 缝合预设定义：D 的条目与生成参数都实时取自源预设，自身不可编辑。 */
+export type CompositePresetDefinition = {
+    segments: CompositePresetSegment[];
+    /** 生成参数（温度、上下文等）跟随的源预设 */
+    parameterPresetId: string;
+};
+
+/** 预设条目分组：仅用于列表展示，不改变条目顺序。 */
+export type PresetPromptGroup = {
+    id: string;
+    name: string;
+};
+
 export type PresetConfig = SettingItemMeta & {
     builtIn?: boolean;
     builtInVersion?: number;
+    /** 有值时表示这是缝合预设：prompts / prompt_order / 生成参数均为派生数据 */
+    composedFrom?: CompositePresetDefinition;
+    /** 条目分组列表（按分组名分组展示） */
+    promptGroups?: PresetPromptGroup[];
+    /** 条目 identifier → 分组 id；没有映射表示未加入分组 */
+    promptGroupMap?: Record<string, string>;
     temperature: number;
     top_p: number;
     top_k: number;

@@ -1263,6 +1263,18 @@
   gap: 24px;
 }
 
+/* 设置首页分组：折叠卡片 */
+.settings-main-menu > .settings-home-section {
+  padding: 14px 16px;
+  background: var(--c-card);
+  border-radius: var(--ui-radius-card);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.025), inset 0 1px 0 rgba(255,255,255,0.2);
+}
+.settings-main-menu > .settings-home-section .settings-menu-section-title {
+  margin: 0;
+  padding: 0;
+}
+
 /* ══════════════════════════════════════════
    Card Grid System (.card-*)
    ══════════════════════════════════════════ */
@@ -2644,6 +2656,33 @@
   display: flex;
   flex-direction: column;
   gap: 24px;
+}
+
+/* 可折叠数据区块：整块做成卡片 */
+.data-management-menu .data-section-collapsible {
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--c-card);
+  border-radius: var(--ui-radius-card);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.025), inset 0 1px 0 rgba(255,255,255,0.2);
+}
+.data-management-menu .data-section-collapsible > [data-section-title] {
+  margin: 0;
+  padding: 0;
+}
+.data-management-menu .data-section-collapsible .settings-menu-section-title {
+  margin: 0;
+  padding: 0;
+}
+.data-management-menu .data-section-collapsible .menu-group {
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* 折叠的数据区块：只保留标题行，其余内容隐藏 */
+.data-management-menu .data-section[data-collapsed="true"] > :not([data-section-title]) {
+  display: none;
 }
 
 .data-management-menu .data-cleanup-section {
@@ -4318,6 +4357,14 @@
   filter: grayscale(0.5);
 }
 
+/* ── 已加入分组的条目：整体加深，和未分组条目区分 ── */
+.ui-entry-card[data-prompt-grouped="true"] {
+  background: color-mix(in srgb, #000 5%, var(--c-card));
+}
+.ui-entry-card[data-prompt-grouped="true"][data-app-match="1"] {
+  background: color-mix(in srgb, var(--c-icon-active) 6%, color-mix(in srgb, #000 5%, var(--c-card)));
+}
+
 /* ── 折叠组：轻量摘要卡 ── */
 .ui-entry-collapsed-group {
   padding: 10px 16px !important;
@@ -4367,24 +4414,22 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 16px;
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  background: #fff;
-  color: #4b4b4b;
+  height: 28px;
+  padding: 0 6px;
+  border: none;
+  background: transparent;
+  color: var(--c-text, #4b4b4b);
   font-size: calc(12px*var(--app-text-scale,1));
   font-weight: 600;
   cursor: pointer;
-  transition: transform 0.12s ease, background 0.2s, opacity 0.2s;
+  transition: opacity 0.2s;
   white-space: nowrap;
 }
-.multi-select-float-bar .msfb-btn:active { transform: scale(0.92); }
-.multi-select-float-bar .msfb-btn:disabled { opacity: 0.4; pointer-events: none; }
-.multi-select-float-bar .msfb-btn:hover { background: #f6f6f6; }
-.multi-select-float-bar .msfb-danger { color: var(--c-danger, #e5484d); border-color: color-mix(in srgb, var(--c-danger, #e5484d) 30%, transparent); }
-.multi-select-float-bar .msfb-done { background: var(--c-icon-active, #111); color: #fff; border-color: transparent; }
-.multi-select-float-bar .msfb-done:hover { background: color-mix(in srgb, var(--c-icon-active, #111) 88%, white); }
+.multi-select-float-bar .msfb-btn:active { opacity: 0.6; }
+.multi-select-float-bar .msfb-btn:disabled { opacity: 0.35; pointer-events: none; }
+.multi-select-float-bar .msfb-btn:hover { opacity: 0.75; }
+.multi-select-float-bar .msfb-danger { color: var(--c-danger, #e5484d); }
+.multi-select-float-bar .msfb-done { color: var(--c-icon-active, #111); font-weight: 700; }
 
 /* ── Entry card 左滑操作（新增/删除） ── */
 .ui-swipe-wrap {

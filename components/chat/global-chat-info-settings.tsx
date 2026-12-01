@@ -143,7 +143,7 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
     const [globalThinkingLength, setGlobalThinkingLength] = useState(() => normalizeChineseThinkingPromptLength(initial.globalChineseThinkingPromptLength));
     const thinkingLengthId = useId();
     const [storyAsOfflineMode, setStoryAsOfflineMode] = useState(initial.storyAsOfflineMode === true);
-    const [globalChatUiStyle, setGlobalChatUiStyle] = useState<"classic" | "imessage" | "qingjiao">(
+    const [, setGlobalChatUiStyle] = useState<"classic" | "imessage" | "qingjiao">(
         () => "qingjiao"
     );
     const [globalBeautyPreset, setGlobalBeautyPreset] = useState<"classic" | "glass">(
@@ -405,21 +405,14 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
                             <span className="menu-desc">青椒暖色磨砂消息界面</span>
                         </div>
                         <div className="menu-right">
-                            <div className="flex items-center gap-1">
-                                {([
-                                    ["qingjiao", "青椒"],
-                                ] as const).map(([value, label]) => (
-                                    <button
-                                        key={value}
-                                        type="button"
-                                        className="ui-btn ui-btn-ghost h-8 px-2.5 text-xs"
-                                        style={globalChatUiStyle === value ? { background: "var(--c-icon-active)", color: "#fff" } : undefined}
-                                        onClick={() => handleSwitchUiStyle(value)}
-                                    >
-                                        {label}
-                                    </button>
-                                ))}
-                            </div>
+                            <button
+                                type="button"
+                                className="menu-desc"
+                                style={{ margin: 0, padding: 0, border: 0, background: "transparent", cursor: "pointer" }}
+                                onClick={() => handleSwitchUiStyle("qingjiao")}
+                            >
+                                青椒
+                            </button>
                         </div>
                     </div>
                     <div className="menu-item">

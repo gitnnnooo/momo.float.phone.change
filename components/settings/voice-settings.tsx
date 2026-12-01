@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback, useContext, type PointerEvent as ReactPointerEvent } from "react";
-import { Plus, Play, Pause, AlertCircle, RefreshCw, FileEdit, Trash2, Copy, X, Check, Upload, List } from "lucide-react";
+import { Plus, Play, Pause, AlertCircle, RefreshCw, FileEdit, Trash2, Copy, X, Check, Upload, Download, List } from "lucide-react";
 import { SettingsContext } from "../phone-settings-app";
 import type { VoiceApiConfig } from "@/lib/settings-types";
 import { loadVoiceConfigs, saveVoiceConfigs } from "@/lib/settings-storage";
@@ -252,7 +252,17 @@ export function VoiceSettings() {
     const [manualModelIds, setManualModelIds] = useState<Record<string, boolean>>({});
     const [manualVoiceIds, setManualVoiceIds] = useState<Record<string, boolean>>({});
     const [isLoaded, setIsLoaded] = useState(false);
+    const [ioNotice, setIoNotice] = useState<{ type: "success" | "danger"; message: string } | null>(null);
+    const [pendingImport, setPendingImport] = useState<VoiceApiConfig[] | null>(null);
+    const [importChecked, setImportChecked] = useState<boolean[]>([]);
+    const importInputRef = useRef<HTMLInputElement>(null);
     const audioRef = useRef<HTMLAudioElement | null>(null);
+
+    useEffect(() => {
+        if (!ioNotice) return;
+        const timer = window.setTimeout(() => setIoNotice(null), 3500);
+        return () => window.clearTimeout(timer);
+    }, [ioNotice]);
 
     // Fetching states for Voices
     const [isFetching, setIsFetching] = useState<Record<string, boolean>>({});
@@ -469,6 +479,66 @@ export function VoiceSettings() {
             setManualModelIds(prev => ({ ...prev, [id]: false }));
             setManualVoiceIds(prev => ({ ...prev, [id]: false }));
         }
+    };
+
+    // ── 配置导入 / 导出 ──
+    const exportConfigs = () => {
+        if (configs.length === 0) {
+            setIoNotice({ type: "danger", message: "没有可导出的语音配置" });
+            return;
+        }
+        const payload = {
+            type: "momo-voice-configs",
+            version: 1,
+            exportedAt: new Date().toISOString(),
+            configs,
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `voice-configs-${new Date().toISOString().slice(0, 10)}.json`;
+        link.click();
+        URL.revokeObjectURL(url);
+        setIoNotice({ type: "success", message: `已导出 ${configs.length} 个语音配置` });
+    };
+
+    const importConfigs = async (file: File) => {
+        try {
+            const parsed = JSON.parse(await file.text());
+            const rawList = Array.isArray(parsed) ? parsed : parsed?.configs;
+            if (!Array.isArray(rawList)) throw new Error("文件格式不正确，缺少配置列表");
+            const stamp = Date.now();
+            const valid = rawList
+                .filter((item: unknown): item is Partial<VoiceApiConfig> => Boolean(item) && typeof item === "object")
+                .filter((item: Partial<VoiceApiConfig>) => item.name || item.provider || item.apiKey || item.defaultVoice)
+                .map((item: Partial<VoiceApiConfig>, index: number): VoiceApiConfig => ({
+                    ...(item as VoiceApiConfig),
+                    id: `voice-${stamp}-${index}`,
+                    name: item.name || "导入语音配置",
+                    provider: item.provider || "Minimax",
+                    apiKey: item.apiKey || "",
+                    defaultVoice: item.defaultVoice || "",
+                    enableSTT: item.enableSTT ?? false,
+                    enableTTS: item.enableTTS ?? true,
+                }));
+            if (valid.length === 0) throw new Error("未找到有效的语音配置");
+            setPendingImport(valid);
+            setImportChecked(valid.map(() => true));
+            setIoNotice(null);
+        } catch (error) {
+            setIoNotice({ type: "danger", message: error instanceof Error ? error.message : "导入失败，请检查文件" });
+        }
+    };
+
+    const confirmImport = () => {
+        if (!pendingImport) return;
+        const selected = pendingImport.filter((_, index) => importChecked[index]);
+        if (selected.length === 0) return;
+        persist([...configs, ...selected]);
+        setIoNotice({ type: "success", message: `已导入 ${selected.length} 个语音配置` });
+        setPendingImport(null);
+        setImportChecked([]);
     };
 
     const removeConfig = (id: string) => {
@@ -728,9 +798,37 @@ export function VoiceSettings() {
 
     return (
         <div className="flex flex-col gap-6">
-            <div className="flex items-center">
+            <div className="flex items-center justify-between">
                 <h2 className="m-0 mx-2 ts-28 font-bold italic leading-none text-black">Voice API</h2>
+                <div className="flex items-center gap-4 pr-1 shrink-0">
+                    <button type="button" className="ui-link-btn" onClick={exportConfigs} title="导出全部语音配置为 JSON">
+                        <Download size={14} />
+                        <span>导出</span>
+                    </button>
+                    <button type="button" className="ui-link-btn" onClick={() => importInputRef.current?.click()} title="从 JSON 文件导入语音配置">
+                        <Upload size={14} />
+                        <span>导入</span>
+                    </button>
+                    <input
+                        ref={importInputRef}
+                        type="file"
+                        accept=".json,application/json"
+                        className="hidden"
+                        onChange={async (event) => {
+                            const file = event.target.files?.[0];
+                            event.target.value = "";
+                            if (file) await importConfigs(file);
+                        }}
+                    />
+                </div>
             </div>
+
+            {ioNotice && (
+                <Alert variant={ioNotice.type}>
+                    <AlertCircle size={16} className="mt-[2px] shrink-0" />
+                    <span>{ioNotice.message}</span>
+                </Alert>
+            )}
 
             {configs.length === 0 ? (
                 <div className="ui-empty">
@@ -1269,6 +1367,64 @@ export function VoiceSettings() {
                     </div>
                 );
             })()}
+
+            {pendingImport && (
+                <div className="modal-overlay" onClick={() => setPendingImport(null)}>
+                    <div
+                        className="modal-dialog"
+                        style={{ width: "86%", maxWidth: 340, padding: 18, gap: 12 }}
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        <span className="modal-header-title">选择要导入的语音配置</span>
+                        <div className="flex w-full items-center justify-between ts-12 text-[var(--c-text)]">
+                            <span>已选 {importChecked.filter(Boolean).length} / {pendingImport.length}</span>
+                            <button
+                                type="button"
+                                className="ui-link-btn"
+                                onClick={() => {
+                                    const all = importChecked.length > 0 && importChecked.every(Boolean);
+                                    setImportChecked(pendingImport.map(() => !all));
+                                }}
+                            >
+                                {importChecked.length > 0 && importChecked.every(Boolean) ? "取消全选" : "全选"}
+                            </button>
+                        </div>
+                        <div className="flex w-full max-h-[46vh] flex-col gap-2 overflow-y-auto">
+                            {pendingImport.map((item, index) => (
+                                <label
+                                    key={item.id}
+                                    className="flex w-full cursor-pointer items-center gap-2 rounded-[8px] p-[8px_10px]"
+                                    style={{ background: "var(--c-input)", border: "1px solid var(--c-input-border)" }}
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={Boolean(importChecked[index])}
+                                        onChange={(event) => {
+                                            const next = [...importChecked];
+                                            next[index] = event.target.checked;
+                                            setImportChecked(next);
+                                        }}
+                                        className="shrink-0 accent-[var(--c-icon-active)]"
+                                    />
+                                    <div className="min-w-0 flex flex-1 flex-col">
+                                        <span className="truncate ts-13 font-medium text-[var(--c-text-title)]">{item.name || item.provider}</span>
+                                        <span className="menu-desc truncate">{item.model || item.defaultVoice || item.provider || "未设置"}</span>
+                                    </div>
+                                </label>
+                            ))}
+                        </div>
+                        <div className="flex w-full gap-3">
+                            <button type="button" className="ui-btn flex-1" onClick={() => setPendingImport(null)}>取消</button>
+                            <button
+                                type="button"
+                                className="ui-btn ui-btn-primary flex-1"
+                                onClick={confirmImport}
+                                disabled={!importChecked.some(Boolean)}
+                            >导入</button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {confirmDeleteId && (
                 <ConfirmDialog

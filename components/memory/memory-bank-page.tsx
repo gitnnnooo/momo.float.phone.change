@@ -810,7 +810,7 @@ export function MemoryBankPage({
                 ) : null}
 
                 {/* Bottom tab bar — floating above bottom */}
-                <div className="chat-tab-bar" style={{ position: "absolute", bottom: 40, left: 40, right: 40, zIndex: 10, borderRadius: 28, borderTop: "none", padding: "10px 0" }}>
+                <div className="chat-tab-bar" style={{ position: "absolute", bottom: 40, left: 40, right: 40, width: "auto", maxWidth: "none", transform: "none", zIndex: 10, borderRadius: 28, borderTop: "none", padding: "10px 0" }}>
                     {([
                         { key: "short" as const, icon: Clock, label: "短期" },
                         { key: "shared" as const, icon: Users, label: "共享事件" },

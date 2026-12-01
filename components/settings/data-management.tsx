@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Archive,
   Brain,
+  ChevronDown,
   Database,
   Download,
   HardDrive,
@@ -125,6 +126,31 @@ const iconStyle = (color: string): CSSProperties => ({
   "--icon-color": color,
 } as CSSProperties);
 
+type CollapsibleSectionKey = "breakdown" | "localProtection" | "mediaCleanup" | "storageSpace" | "exportImport" | "cloudBackup" | "moduleCleanup";
+
+const DATA_SECTIONS_STORAGE_KEY = "ai_phone_data_sections_collapsed_v1";
+const DEFAULT_COLLAPSED_SECTIONS: Record<CollapsibleSectionKey, boolean> = {
+  breakdown: true,
+  localProtection: true,
+  mediaCleanup: true,
+  storageSpace: true,
+  exportImport: true,
+  cloudBackup: true,
+  moduleCleanup: true,
+};
+
+/** 读取上次的折叠状态，默认全部折叠 */
+function loadCollapsedSections(): Record<CollapsibleSectionKey, boolean> {
+  if (typeof window === "undefined") return DEFAULT_COLLAPSED_SECTIONS;
+  try {
+    const raw = window.localStorage.getItem(DATA_SECTIONS_STORAGE_KEY);
+    if (!raw) return DEFAULT_COLLAPSED_SECTIONS;
+    return { ...DEFAULT_COLLAPSED_SECTIONS, ...(JSON.parse(raw) as Partial<Record<CollapsibleSectionKey, boolean>>) };
+  } catch {
+    return DEFAULT_COLLAPSED_SECTIONS;
+  }
+}
+
 function DataSettingsIcon({ icon: Icon, color }: { icon: LucideIcon; color: string }) {
   return (
     <span className="card-icon" style={iconStyle(color)}>
@@ -133,9 +159,23 @@ function DataSettingsIcon({ icon: Icon, color }: { icon: LucideIcon; color: stri
   );
 }
 
-function DataSectionTitle({ children }: { children: string }) {
+function DataSectionTitle({ children, collapsed, onToggle }: { children: string; collapsed?: boolean; onToggle?: () => void }) {
+  if (onToggle) {
+    return (
+      <button
+        type="button"
+        className="flex w-full items-center justify-between gap-3"
+        onClick={onToggle}
+        aria-expanded={!collapsed}
+        data-section-title=""
+      >
+        <p className="settings-menu-section-title">{children}</p>
+        <ChevronDown size={16} className={collapsed ? "-rotate-90" : ""} />
+      </button>
+    );
+  }
   return (
-    <div className="flex justify-between items-center gap-3">
+    <div className="flex justify-between items-center gap-3" data-section-title="">
       <p className="settings-menu-section-title">{children}</p>
     </div>
   );
@@ -285,6 +325,20 @@ function buildRestartMessage(summary: string): string {
 
 export function DataManagement({ onNotice }: DataManagementProps) {
   const [snapshot, setSnapshot] = useState<DataSnapshot | null>(null);
+  // 各区块折叠状态记忆（默认全部折叠），写入 localStorage 供下次进入恢复
+  const [collapsedSections, setCollapsedSections] = useState<Record<CollapsibleSectionKey, boolean>>(loadCollapsedSections);
+
+  const toggleSection = (key: CollapsibleSectionKey) => {
+    setCollapsedSections((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem(DATA_SECTIONS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // 存储不可用时仅保留本次会话状态
+      }
+      return next;
+    });
+  };
   const [selectedExportModules, setSelectedExportModules] = useState<DataModuleId[]>(ALL_MODULE_IDS);
   const [imageSelection, setImageSelection] = useState<ImageBackupSelection>(DEFAULT_IMAGE_SELECTION);
   const [attachImages, setAttachImages] = useState(false);
@@ -625,8 +679,8 @@ export function DataManagement({ onNotice }: DataManagementProps) {
 
   return (
     <div className="page-menu data-management-menu" style={{ padding: 0 }}>
-      <div className="data-section">
-        <DataSectionTitle>Module Breakdown</DataSectionTitle>
+      <div className="data-section data-section-collapsible" data-collapsed={collapsedSections.breakdown ? "true" : undefined}>
+        <DataSectionTitle collapsed={collapsedSections.breakdown} onToggle={() => toggleSection("breakdown")}>Module Breakdown</DataSectionTitle>
         <div className="menu-group">
           {snapshot?.modules.length ? (
             <div className="menu-item data-readonly-item data-pie-item">
@@ -644,8 +698,8 @@ export function DataManagement({ onNotice }: DataManagementProps) {
         </div>
       </div>
 
-      <div className="data-section">
-        <DataSectionTitle>Local Protection</DataSectionTitle>
+      <div className="data-section data-section-collapsible" data-collapsed={collapsedSections.localProtection ? "true" : undefined}>
+        <DataSectionTitle collapsed={collapsedSections.localProtection} onToggle={() => toggleSection("localProtection")}>Local Protection</DataSectionTitle>
         <div className="menu-group">
           <div className="menu-item data-readonly-item">
             <DataSettingsIcon icon={ShieldCheck} color={persisted ? BINDING_ACCENTS.embedding : BINDING_ACCENTS.regex} />
@@ -660,8 +714,8 @@ export function DataManagement({ onNotice }: DataManagementProps) {
         </div>
       </div>
 
-      <div className="data-section">
-        <DataSectionTitle>Media Cleanup</DataSectionTitle>
+      <div className="data-section data-section-collapsible" data-collapsed={collapsedSections.mediaCleanup ? "true" : undefined}>
+        <DataSectionTitle collapsed={collapsedSections.mediaCleanup} onToggle={() => toggleSection("mediaCleanup")}>Media Cleanup</DataSectionTitle>
         <div className="menu-group">
           <div className="menu-item data-readonly-item">
             <DataSettingsIcon icon={Archive} color={CONTENT_APP_ACCENTS.moments} />
@@ -686,26 +740,26 @@ export function DataManagement({ onNotice }: DataManagementProps) {
           <div className="data-menu-actions">
             <button
               type="button"
-              className={`ui-btn ui-btn-primary ${busy === "媒体清理中" ? "is-busy" : ""}`}
+              className={`ui-btn ui-btn-primary whitespace-nowrap px-3 py-1.5 ts-12 ${busy === "媒体清理中" ? "is-busy" : ""}`}
               onClick={() => setConfirmRequest({ type: "media-maintenance" })}
               disabled={Boolean(busy)}
             >
-              {busy === "媒体清理中" ? <><Loader2 size={16} className="animate-spin" /> 执行中…</> : <><Archive size={16} /> 立即执行</>}
+              {busy === "媒体清理中" ? <><Loader2 size={14} className="animate-spin" /> 执行中…</> : <><Archive size={14} /> 立即执行</>}
             </button>
             <button
               type="button"
-              className={`ui-btn ui-btn-outline ${busy === "孤儿素材清理中" ? "is-busy" : ""}`}
+              className={`ui-btn ui-btn-outline whitespace-nowrap px-3 py-1.5 ts-12 ${busy === "孤儿素材清理中" ? "is-busy" : ""}`}
               onClick={() => setConfirmRequest({ type: "orphan-theme" })}
               disabled={Boolean(busy)}
             >
-              {busy === "孤儿素材清理中" ? <><Loader2 size={16} className="animate-spin" /> 清理中…</> : <><Trash2 size={16} /> 清理未引用主题素材</>}
+              {busy === "孤儿素材清理中" ? <><Loader2 size={14} className="animate-spin" /> 清理中…</> : <><Trash2 size={14} /> 清理未引用主题素材</>}
             </button>
           </div>
         </div>
       </div>
 
-      <div className="data-section">
-        <DataSectionTitle>Storage Space</DataSectionTitle>
+      <div className="data-section data-section-collapsible" data-collapsed={collapsedSections.storageSpace ? "true" : undefined}>
+        <DataSectionTitle collapsed={collapsedSections.storageSpace} onToggle={() => toggleSection("storageSpace")}>Storage Space</DataSectionTitle>
         <div className="menu-group">
           <div className="menu-item data-readonly-item">
             <DataSettingsIcon icon={HardDrive} color={BINDING_ACCENTS.api} />
@@ -756,8 +810,8 @@ export function DataManagement({ onNotice }: DataManagementProps) {
         </div>
       </div>
 
-      <div className="data-section">
-        <DataSectionTitle>Export & Import</DataSectionTitle>
+      <div className="data-section data-section-collapsible" data-collapsed={collapsedSections.exportImport ? "true" : undefined}>
+        <DataSectionTitle collapsed={collapsedSections.exportImport} onToggle={() => toggleSection("exportImport")}>Export & Import</DataSectionTitle>
         <div className="menu-group">
           <div className="menu-item data-readonly-item">
             <div className="menu-label-group">
@@ -809,8 +863,8 @@ export function DataManagement({ onNotice }: DataManagementProps) {
         </div>
       </div>
 
-      <div className="data-section">
-        <DataSectionTitle>Cloud Backup</DataSectionTitle>
+      <div className="data-section data-section-collapsible" data-collapsed={collapsedSections.cloudBackup ? "true" : undefined}>
+        <DataSectionTitle collapsed={collapsedSections.cloudBackup} onToggle={() => toggleSection("cloudBackup")}>Cloud Backup</DataSectionTitle>
         <div className="menu-group">
           <div className="menu-item data-readonly-item">
             <DataSettingsIcon icon={CloudUpload} color={BINDING_ACCENTS.api} />
@@ -1087,8 +1141,8 @@ export function DataManagement({ onNotice }: DataManagementProps) {
         </div>
       )}
 
-      <div className="data-section data-cleanup-section">
-        <DataSectionTitle>Module Cleanup</DataSectionTitle>
+      <div className="data-section data-cleanup-section data-section-collapsible" data-collapsed={collapsedSections.moduleCleanup ? "true" : undefined}>
+        <DataSectionTitle collapsed={collapsedSections.moduleCleanup} onToggle={() => toggleSection("moduleCleanup")}>Module Cleanup</DataSectionTitle>
         <div className="data-danger-alert" role="note" aria-label="危险操作提示">
           <span className="data-danger-icon" aria-hidden="true">
             <AlertTriangle size={17} strokeWidth={2.1} />

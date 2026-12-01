@@ -958,6 +958,12 @@ function useAndroidCaretKeyboardLift() {
         return;
       }
 
+      // 聊天输入栏已按 visualViewport 自定位；整机抬升会与其测量竞争并把顶栏推出屏幕。
+      if (element.closest(".chat-composer-entry, .chat-offline-input-bar")) {
+        applyLift(0);
+        return;
+      }
+
       const keyboardTop = viewport.offsetTop + viewport.height;
       const keyboardInset = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
       const targetRect = getKeyboardTargetRect(element);
@@ -3957,6 +3963,54 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     return installEdgeBackGesture(root, () => {
       if (!resolveAndTriggerBack(root)) closeActiveAppFromBackRef.current();
     });
+  }, [activeApp]);
+
+  // ── 浏览器返回接管 ────────────────────────────────
+  // 手机浏览器从侧边滑动（或返回键）先由浏览器处理，直接退回上一页=退出应用。
+  // 应用打开时压入一条同 URL 的哨兵历史记录，把返回消费到应用内部：
+  // 先关弹层/返回子页，再退回桌面；桌面状态下不介入，保持原有退出行为。
+  const historyGuardRef = useRef(false);
+  const ignoreNextPopRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    // 刷新后桌面态残留的哨兵标记：只清标记，避免第一次返回被空吞
+    if (window.history.state?.__phoneShellGuard) {
+      window.history.replaceState({ ...window.history.state, __phoneShellGuard: false }, "");
+    }
+    const handlePopState = () => {
+      if (ignoreNextPopRef.current) {
+        // 应用内主动关闭时我们退回哨兵条目，这次返回不执行任何操作
+        ignoreNextPopRef.current = false;
+        return;
+      }
+      if (!historyGuardRef.current) return;
+      historyGuardRef.current = false;
+      const root = shellRef.current;
+      if (!root || !activeAppRef.current) return;
+      if (resolveAndTriggerBack(root)) {
+        // 只是关了弹层/返回子页，还在应用内：补一条哨兵给下一次返回
+        window.history.pushState({ ...(window.history.state || {}), __phoneShellGuard: true }, "");
+        historyGuardRef.current = true;
+      } else {
+        closeActiveAppFromBackRef.current();
+      }
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (activeApp && !historyGuardRef.current) {
+      window.history.pushState({ ...(window.history.state || {}), __phoneShellGuard: true }, "");
+      historyGuardRef.current = true;
+    } else if (!activeApp && historyGuardRef.current) {
+      // 应用内按钮关闭应用：把哨兵条目退回去，避免下次返回空按一下
+      historyGuardRef.current = false;
+      ignoreNextPopRef.current = true;
+      window.history.back();
+    }
   }, [activeApp]);
 
   function dismissPendingCustomAppUpdate(): void {

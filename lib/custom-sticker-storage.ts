@@ -74,6 +74,22 @@ export function loadStickerPacks(): StickerPack[] {
     return readPacks();
 }
 
+/** 按给定 id 顺序重排图集；未出现在列表里的图集保持原相对顺序排在末尾。 */
+export function saveStickerPackOrder(orderedIds: string[]): void {
+    const packs = readPacks();
+    const byId = new Map(packs.map(pack => [pack.id, pack] as const));
+    const next: StickerPack[] = [];
+    orderedIds.forEach((id) => {
+        const pack = byId.get(id);
+        if (pack) {
+            next.push(pack);
+            byId.delete(id);
+        }
+    });
+    byId.forEach(pack => next.push(pack));
+    writePacks(next);
+}
+
 /** 图集名称/备注的长度上限：两者都会随备份与云同步走，不设限的话一次粘贴就能把整份索引撑大。 */
 export const STICKER_PACK_NAME_MAX = 40;
 export const STICKER_PACK_NOTE_MAX = 500;

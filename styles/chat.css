@@ -80,7 +80,7 @@
   top: 0;
   left: 0;
   right: 0;
-  z-index: 10;
+  z-index: 20;
 }
 
 /* 聊天插件 chat.header 坑位：贴在固定头部与角色日程条下方。
@@ -105,7 +105,7 @@
   right: 0;
   z-index: 10;
   box-sizing: border-box;
-  padding: 2px 12px 6px;
+  padding: 2px 24px 6px;
   pointer-events: auto;
 }
 
@@ -120,7 +120,7 @@
   margin: 0;
   padding: 0 10px;
   border: 1px solid rgba(255, 255, 255, 0.52);
-  border-radius: 14px;
+  border-radius: 8px;
   background: linear-gradient(135deg, rgba(255, 255, 255, 0.58), rgba(255, 255, 255, 0.28));
   box-shadow: 0 6px 22px rgba(25, 28, 32, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.65);
   color: #30343a;
@@ -140,6 +140,14 @@
 .chat-schedule-icon {
   flex: none;
   color: #50565e;
+}
+
+/* 日程条上的日历图标：点击隐藏整条日程 */
+.chat-schedule-hide {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  cursor: pointer;
 }
 
 .chat-schedule-live {
@@ -231,8 +239,8 @@
 .chat-schedule-details {
   position: absolute;
   top: 100%;
-  left: 12px;
-  right: 12px;
+  left: 24px;
+  right: 24px;
   z-index: 2;
   max-height: min(280px, 45vh);
   overflow-y: auto;
@@ -297,8 +305,8 @@
 
 @media (max-width: 360px) {
   .chat-app .chat-room-wrapper .chat-schedule-header {
-    padding-left: 8px;
-    padding-right: 8px;
+    padding-left: 16px;
+    padding-right: 16px;
   }
 
   .chat-schedule-live {
@@ -306,8 +314,8 @@
   }
 
   .chat-schedule-details {
-    left: 8px;
-    right: 8px;
+    left: 16px;
+    right: 16px;
   }
 }
 
@@ -507,6 +515,7 @@
 .chat-folder-section {
   display: flex;
   flex-direction: column;
+  gap: 8px;
   min-width: 0;
 }
 .chat-folder-section + .chat-folder-section {
@@ -516,8 +525,14 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 32px;
-  padding: 8px 4px 4px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--c-panel-border) 55%, #ffffff 45%);
+  background: color-mix(in srgb, var(--c-panel) 58%, transparent);
+  box-shadow: 0 6px 18px rgba(120, 100, 85, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
   color: var(--c-icon);
 }
 .chat-folder-toggle {
@@ -567,6 +582,48 @@
   font-size: calc(11.7px*var(--app-text-scale,1));
   font-weight: 600;
   line-height: 20px;
+}
+/* 分组名原位编辑输入框 */
+.chat-folder-title-input {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--c-panel-border) 70%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--c-input, var(--c-panel)) 70%, transparent);
+  color: var(--c-icon);
+  font-family: inherit;
+  font-size: calc(11.7px*var(--app-text-scale,1));
+  font-weight: 600;
+  line-height: 20px;
+  outline: none;
+}
+/* 分组名编辑态的操作按钮 */
+.chat-folder-title-action {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 3px 9px;
+  border: 1px solid color-mix(in srgb, var(--c-panel-border) 70%, transparent);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--c-icon);
+  font-family: inherit;
+  font-size: calc(11.7px*var(--app-text-scale,1));
+  font-weight: 600;
+  line-height: 16px;
+  cursor: pointer;
+}
+.chat-folder-title-action:active {
+  background: color-mix(in srgb, var(--c-icon) 10%, transparent);
+}
+.chat-folder-title-action-primary {
+  border-color: transparent;
+  background: #8296aa;
+  color: #ffffff;
+}
+.chat-folder-title-action-primary:active {
+  background: color-mix(in srgb, #8296aa 82%, #000000);
 }
 .chat-folder-count {
   margin-left: auto;
@@ -670,6 +727,52 @@
 .minimal-list-item:active {
   background: color-mix(in srgb, var(--c-icon) 8%, transparent);
   transform: scale(0.98);
+}
+/* 列表页（联系人 / 聊天列表）：磨砂玻璃卡片，一行一个 */
+.minimal-list-item.glass-list-card {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--c-panel-border) 55%, #ffffff 45%);
+  background: color-mix(in srgb, var(--c-panel) 58%, transparent);
+  box-shadow: 0 6px 18px rgba(120, 100, 85, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+}
+.minimal-list-item.glass-list-card.chat-pinned {
+  background: color-mix(in srgb, var(--c-panel) 48%, color-mix(in srgb, var(--c-action-blue, #246bfd) 9%, transparent));
+}
+/* ── 聊天列表左滑删除 ── */
+.chat-session-swipe {
+  position: relative;
+  border-radius: 8px;
+}
+.chat-session-swipe > .minimal-list-item {
+  touch-action: pan-y;
+}
+.chat-session-delete {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 8px;
+  background: #fa5151;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 500;
+  transition: opacity 0.15s ease;
+}
+.chat-session-delete:active {
+  background: #e04545;
+}
+.minimal-list-item.glass-list-card:active {
+  background: color-mix(in srgb, var(--c-panel) 78%, transparent);
+  transform: scale(0.985);
 }
 .minimal-avatar-wrapper {
   position: relative;
@@ -1538,6 +1641,12 @@
   margin: -2px -4px;
 }
 
+/* 线下气泡：头像/称呼与正文之间的虚线 */
+.chat-offline-entry .chat-offline-text {
+  border-top: 2px dashed color-mix(in srgb, var(--c-icon) 30%, transparent);
+  padding-top: 8px;
+}
+
 .chat-offline-entry[data-role="assistant"] .chat-offline-text {
   color: var(--c-text-title);
 }
@@ -1845,6 +1954,24 @@
 }
 .feed-post svg { flex-shrink: 0; }
 
+/* 每条动态整体做成一张磨砂卡片 */
+.feed-post.feed-post-card {
+  margin: 0 12px 12px;
+  padding: 16px 16px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--c-panel-border) 50%, #ffffff 50%);
+  background: color-mix(in srgb, var(--c-panel) 52%, transparent);
+  box-shadow: 0 8px 24px rgba(120, 100, 85, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+}
+
+/* 头像行与正文之间的虚线 */
+.feed-post-divider {
+  margin: -4px 0 10px;
+  border-top: 2px dashed color-mix(in srgb, var(--c-icon) 32%, transparent);
+}
+
 .feed-polaroid {
   margin-top: 8px;
   display: inline-block;
@@ -2044,6 +2171,8 @@
   width: 100%;
   position: relative;
   border-radius: 8px;
+  /* 允许左滑引用手势：纵向仍然正常滚动 */
+  touch-action: pan-y;
 }
 .chat-msg-wrapper[data-role="user"] { justify-content: flex-end; }
 .chat-msg-wrapper[data-role="assistant"] { justify-content: flex-start; }
@@ -6313,12 +6442,14 @@
   top: 40px;
   right: 12px;
   z-index: 12;
-  min-width: 132px;
-  padding: 6px;
+  width: max-content;
+  padding: 5px;
   border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--c-card-border) 80%, transparent);
-  background: color-mix(in srgb, var(--c-panel) 96%, var(--c-page-body-bg));
-  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  border: 1px solid color-mix(in srgb, var(--c-card-border) 60%, transparent);
+  background: color-mix(in srgb, var(--c-panel) 86%, transparent);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
 }
 
 .feed-post-action-menu button {
@@ -6330,7 +6461,7 @@
   border: 0;
   border-radius: 9px;
   background: transparent;
-  color: var(--c-text-title);
+  color: var(--c-icon);
   font-size: calc(12px*var(--app-text-scale,1));
   font-weight: 600;
   text-align: left;
@@ -6343,7 +6474,7 @@
 }
 
 .feed-post-action-menu button[data-danger="true"] {
-  color: var(--c-danger, #ef4444);
+  color: color-mix(in srgb, var(--c-danger, #ef4444) 70%, #ffffff 30%);
 }
 
 .feed-comment-reply-btn {
@@ -7309,6 +7440,22 @@
   transition: background 0.3s ease, backdrop-filter 0.3s ease, opacity 0.3s ease;
 }
 
+/* 动态评论区：磨砂玻璃卡片 */
+.feed-comments {
+  padding: 6px 10px 6px 16px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--c-panel-border) 42%, transparent);
+  background: color-mix(in srgb, var(--c-text-title) 5%, color-mix(in srgb, var(--c-panel) 46%, transparent));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+}
+
+/* 评论正文：偏灰但比作者名深，保持层次区分 */
+.feed-comment-body {
+  color: color-mix(in srgb, var(--c-text-title) 62%, var(--c-icon));
+}
+
 /* Moments 页头右侧：批量删除 + 发布两个按钮 */
 .moments-feed-page > .page-header > .page-header-content {
   grid-template-columns: 84px 1fr 84px;
@@ -7333,28 +7480,31 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
-  min-width: 132px;
-  padding: 6px;
-  border-radius: 12px;
-  background: var(--c-card, #fff);
-  border: 0.5px solid var(--c-card-border, rgba(0, 0, 0, 0.12));
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  min-width: 108px;
+  padding: 4px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--c-card, #fff) 75%, transparent);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border: 0.5px solid color-mix(in srgb, var(--c-card-border, rgba(0, 0, 0, 0.12)) 70%, transparent);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.14);
 }
 
 .moments-cleanup-title {
-  padding: 4px 10px 6px;
-  font-size: calc(11px*var(--app-text-scale, 1));
+  padding: 3px 8px 4px;
+  font-size: calc(10.5px*var(--app-text-scale, 1));
   color: var(--c-icon);
+  text-align: center;
 }
 
 .moments-cleanup-menu button {
   border: 0;
   background: transparent;
-  padding: 9px 10px;
-  border-radius: 8px;
-  color: var(--c-text-title);
-  font-size: calc(14px*var(--app-text-scale, 1));
-  text-align: left;
+  padding: 6px 8px;
+  border-radius: 7px;
+  color: var(--c-icon);
+  font-size: calc(12.5px*var(--app-text-scale, 1));
+  text-align: center;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -8316,10 +8466,10 @@
   display: flex;
   gap: 4px;
   padding: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.72);
+  border: 0.5px solid rgba(255, 255, 255, 0.55);
   border-radius: 16px;
-  background: rgba(255, 252, 248, 0.92);
-  box-shadow: 0 14px 32px rgba(120, 90, 70, 0.18);
+  background: rgba(255, 255, 255, 0.38);
+  box-shadow: 0 6px 16px rgba(80, 60, 40, 0.12);
   backdrop-filter: blur(22px) saturate(160%);
   -webkit-backdrop-filter: blur(22px) saturate(160%);
 }
@@ -8513,6 +8663,22 @@
   transform: none;
 }
 .chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-input-actions > button > svg { display: block; width: 21px; height: 21px; }
+/* 图片入口是 label 而非 button：单独对齐表情图标的颜色、透明度和尺寸 */
+.chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-input-actions > .chat-plus-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 33px;
+  height: 33px;
+  min-width: 33px;
+  min-height: 33px;
+  margin: 0;
+  padding: 6px;
+  color: #7a5c48;
+  opacity: 0.6;
+}
+.chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-input-actions > .chat-plus-toggle > svg { display: block; width: 21px; height: 21px; }
 .chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-input-actions > button:disabled { opacity: 0.35; }
 .chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-send-btn {
   color: #cc8f70;
@@ -8533,6 +8699,8 @@
   z-index: 1;
 }
 .chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-send-btn { right: 44px; }
+/* 生成中：AI 回复按钮隐藏，停止按钮移到输入框最右侧 */
+.chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-send-btn[data-generating] { right: 8px; }
 /* 定位/线下入口固定在输入框同一行的左侧 */
 .chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-offline-toggle {
   position: absolute;
@@ -8684,7 +8852,7 @@
 .chat-app .chat-room-wrapper[data-qingjiao] > .chat-offline-input-bar {
   left: 8px;
   right: 8px;
-  bottom: calc(22px + min(env(safe-area-inset-bottom, 0px), 14px));
+  bottom: calc(var(--chat-composer-bottom, 0px) + 22px + min(env(safe-area-inset-bottom, 0px), 14px));
   display: flex;
   align-items: center;
   gap: 6px;

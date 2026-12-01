@@ -1,7 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import { Camera, Check, Link, User, X } from "lucide-react";
 import { Input } from "@/components/ui/form";
+import { AvatarCropDialog } from "@/components/ui/avatar-crop-dialog";
 
 export type UserIdentity = {
     id: string;
@@ -26,24 +28,10 @@ export function createEmptyUserIdentity(): UserIdentity {
     };
 }
 
-function fileToDataUrl(file: File, maxSize = 400, quality = 0.8): Promise<string> {
+function readFileAsDataUrl(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = () => {
-            const img = new Image();
-            img.onload = () => {
-                const canvas = document.createElement("canvas");
-                const scale = Math.min(maxSize / img.width, maxSize / img.height, 1);
-                canvas.width = Math.max(1, Math.round(img.width * scale));
-                canvas.height = Math.max(1, Math.round(img.height * scale));
-                const ctx = canvas.getContext("2d");
-                if (!ctx) return reject(new Error("无法处理头像"));
-                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                resolve(canvas.toDataURL("image/webp", quality));
-            };
-            img.onerror = reject;
-            img.src = reader.result as string;
-        };
+        reader.onload = () => resolve(reader.result as string);
         reader.onerror = reject;
         reader.readAsDataURL(file);
     });
@@ -62,7 +50,10 @@ export function UserIdentityEditorSheet({
     onCancel: () => void;
     onConfirm: () => void;
 }) {
+    const [cropSrc, setCropSrc] = useState<string | null>(null);
+
     return (
+        <>
         <div className="modal-overlay modal-overlay-bottom">
             <div className="modal-sheet" data-ui="modal-sheet">
                 <div className="modal-header" data-ui="modal-header">
@@ -87,7 +78,7 @@ export function UserIdentityEditorSheet({
                                     const file = input.files?.[0];
                                     if (!file) return;
                                     try {
-                                        onChange({ avatarUrl: await fileToDataUrl(file) });
+                                        setCropSrc(await readFileAsDataUrl(file));
                                     } catch { /* 保留原头像 */ }
                                 };
                                 input.click();
@@ -166,5 +157,17 @@ export function UserIdentityEditorSheet({
                 </div>
             </div>
         </div>
+
+        {cropSrc && (
+            <AvatarCropDialog
+                src={cropSrc}
+                onCancel={() => setCropSrc(null)}
+                onConfirm={(dataUrl) => {
+                    onChange({ avatarUrl: dataUrl });
+                    setCropSrc(null);
+                }}
+            />
+        )}
+        </>
     );
 }

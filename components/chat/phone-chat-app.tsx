@@ -93,10 +93,6 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
         window.addEventListener(CHAT_APP_SETTINGS_UPDATED_EVENT, onSettings);
         return () => window.removeEventListener(CHAT_APP_SETTINGS_UPDATED_EVENT, onSettings);
     }, []);
-    const isIMessage = useMemo(
-        () => !inspectionControl && resolveChatUiStyle() === "imessage",
-        [inspectionControl, chatAppSettingsRev]
-    );
     // Cache all visited sessions so their ChatRoom stays mounted (hidden)
     const [visitedSessions, setVisitedSessions] = useState<Map<string, ChatSession>>(new Map());
     const [dbReady, setDbReady] = useState(false);
@@ -412,7 +408,7 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
             )}
             {/* The Main Content Area */}
             <div className="chat-main-content relative flex-1 flex flex-col overflow-hidden" {...(activeSession || activeMascot ? { "data-covered-by-room": "" } : {})}>
-                {activeTab === "messages" && <ChatMessageList defaultAppearance={Boolean(inspectionControl)} inspection={inspectionList} onCloseApp={onClose} activeSession={activeSession} onSelectSession={(session) => { setActiveMascot(false); setActiveSession(session); }} onSelectMascot={handleSelectMascot} />}
+                {activeTab === "messages" && <ChatMessageList inspection={inspectionList} onCloseApp={onClose} activeSession={activeSession} onSelectSession={(session) => { setActiveMascot(false); setActiveSession(session); }} onSelectMascot={handleSelectMascot} />}
                 {activeTab === "contacts" && (
                     <ChatContactsList
                         onCloseApp={onClose}
@@ -442,7 +438,7 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
             </div>
 
             {/* Bottom Navigation Bar — hide when inside a chat room */}
-            <nav className={`chat-tab-bar ${isIMessage ? "chat-bottom-glass-bar" : ""}`} data-ui="nav" style={{ display: activeSession || activeMascot || hideTabBar || contactProfileOpen ? "none" : undefined }}>
+            <nav className="chat-tab-bar" data-ui="nav" style={{ display: activeSession || activeMascot || hideTabBar || contactProfileOpen ? "none" : undefined }}>
                 <button
                     className={`chat-tab ${activeTab === "messages" ? "chat-tab-active" : ""}`}
                     onClick={() => setActiveTab("messages")}

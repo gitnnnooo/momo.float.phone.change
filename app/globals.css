@@ -183,7 +183,6 @@
 .worldbook-folder-toggle span { min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; display: grid; place-items: center; color: var(--c-icon, #788394); background: var(--c-input, #eef1f4); font-size: calc(9px*var(--app-text-scale,1)); }
 .worldbook-folder-section > .grid { margin-top: 8px; }
 .worldbook-folder-section > p { margin: 8px 4px 3px; color: var(--c-icon, #8791a0); font-size: calc(10px*var(--app-text-scale,1)); }
-.worldbook-folder-select { width: 100%; min-width: 0; height: 27px; padding: 0 6px; border: 1px solid var(--c-card-border, rgba(20,30,45,.08)); border-radius: 8px; outline: 0; color: var(--c-text, #475569); background: var(--c-input, rgba(245,247,250,.9)); font-size: calc(9px*var(--app-text-scale,1)); }
 
 .story-row[data-selected="1"] .story-bubble {
   outline: 2px solid color-mix(in srgb, var(--c-story-accent, #ad8241) 70%, transparent);

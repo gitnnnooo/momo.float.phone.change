@@ -15,6 +15,7 @@ import {
     loadMomentPosts,
     saveMomentPosts,
     loadMomentComments,
+    deleteMomentComment,
     getOrCreateSchedule,
     updateScheduleAfterPost,
     loadAIMomentSchedule,
@@ -455,15 +456,15 @@ async function callLLM(
 async function generateNPCReactionsViaLLM(
     post: MomentPost,
     character: Character,
-): Promise<void> {
+): Promise<boolean> {
     const result = await buildNPCReactionMessages(post, character);
-    if (!result) return;
+    if (!result) return false;
 
     const { messages, apiConfig, preset, regexes, appTags, userName } = result;
-    if (!apiConfig) return;
+    if (!apiConfig) return false;
 
     const responseText = await callLLM(apiConfig, preset, messages, `NPC-for-${character.name}`, regexes, appTags, userName);
-    if (!responseText) return;
+    if (!responseText) return false;
 
     const chars = loadCharacters();
     const userDisplayName = getUserName(character.id);
@@ -696,6 +697,44 @@ async function generateNPCReactionsViaLLM(
     if (npcCommentsCreated.length > 0) {
         triggerCharacterReplyIfNeeded(post, npcCommentsCreated);
     }
+
+    return true;
+}
+
+/** Manually regenerate likes & comments for one post (used when the automatic run failed). */
+export async function regenerateMomentReactions(postId: string): Promise<boolean> {
+    const post = loadMomentPosts().find(p => p.id === postId);
+    if (!post) return false;
+    const chars = loadCharacters();
+    const character = (post.authorType === "character" ? chars.find(c => c.id === post.authorId) : undefined) ?? chars[0];
+    if (!character) return false;
+
+    // 先清掉旧的 NPC 互动，避免重复堆叠：保留用户与真实角色自己发的赞和评论
+    const posts = loadMomentPosts();
+    const target = posts.find(p => p.id === postId);
+    if (target) {
+        target.likes = target.likes.filter(like => like.authorType !== "npc");
+        saveMomentPosts(posts);
+    }
+    const comments = loadMomentComments(postId);
+    const deleteIds = new Set(comments.filter(c => c.authorType === "npc").map(c => c.id));
+    // 针对被删 NPC 评论的回复一并删除，避免留下悬空回复
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (const comment of comments) {
+            if (comment.replyToCommentId && deleteIds.has(comment.replyToCommentId) && !deleteIds.has(comment.id)) {
+                deleteIds.add(comment.id);
+                changed = true;
+            }
+        }
+    }
+    deleteIds.forEach(id => deleteMomentComment(id));
+    if (deleteIds.size) dispatchMomentsUpdated();
+
+    const freshPost = loadMomentPosts().find(p => p.id === postId);
+    if (!freshPost) return false;
+    return generateNPCReactionsViaLLM(freshPost, character);
 }
 
 // ── AI Reactions (for user posts) ──

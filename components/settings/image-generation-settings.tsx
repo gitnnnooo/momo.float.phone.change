@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { AlertCircle, Camera, ChevronDown, Image, Info, Plus, Power, RefreshCw, ScanFace, Sparkles, Trash2, Upload, UserRound } from "lucide-react";
+import { AlertCircle, Camera, ChevronDown, Download, Image, Info, Plus, Power, RefreshCw, ScanFace, Sparkles, Trash2, Upload, UserRound } from "lucide-react";
 import type { ImageGenerationSettings as ImageGenerationSettingsType, NovelAiPreset, OpenAiImagePreset } from "@/lib/settings-types";
 import {
     DEFAULT_IMAGE_GENERATION_SETTINGS,
@@ -102,6 +102,18 @@ export function ImageGenerationSettings() {
     const [testPreviewUrl, setTestPreviewUrl] = useState<string | null>(null);
     const [pendingDeletePresetId, setPendingDeletePresetId] = useState<string | null>(null);
     const [pendingDeleteOpenAiPresetId, setPendingDeleteOpenAiPresetId] = useState<string | null>(null);
+    const [ioNotice, setIoNotice] = useState<Status | null>(null);
+    const [pendingImport, setPendingImport] = useState<
+        { key: string; kind: "openai" | "novelai"; name: string; detail: string; payload: OpenAiImagePreset | NovelAiPreset }[] | null
+    >(null);
+    const [importChecked, setImportChecked] = useState<boolean[]>([]);
+    const importInputRef = useRef<HTMLInputElement>(null);
+
+    useEffect(() => {
+        if (!ioNotice) return;
+        const timer = window.setTimeout(() => setIoNotice(null), 3500);
+        return () => window.clearTimeout(timer);
+    }, [ioNotice]);
     const openaiPresets = useMemo<OpenAiImagePreset[]>(() => (
         settings.openaiPresets?.length ? settings.openaiPresets : [{
             id: "preset_openai_default",
@@ -283,6 +295,121 @@ export function ImageGenerationSettings() {
         if (!active) return;
         persist({ ...settings, activeOpenAiPresetId: id, requestMode: active.requestMode, apiKey: active.apiKey, baseUrl: active.baseUrl, model: active.model, size: active.size, quality: active.quality, extraPrompt: active.extraPrompt });
     }, [openaiPresets, persist, settings]);
+
+    // ── 生图配置导入 / 导出 ──
+    const exportImagePresets = () => {
+        const naiPresets = settings.novelai?.presets?.length ? settings.novelai.presets : [DEFAULT_NOVELAI_PRESET];
+        const payload = {
+            type: "momo-image-generation-configs",
+            version: 1,
+            exportedAt: new Date().toISOString(),
+            openaiPresets,
+            novelaiPresets: naiPresets,
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `image-generation-configs-${new Date().toISOString().slice(0, 10)}.json`;
+        link.click();
+        URL.revokeObjectURL(url);
+        setIoNotice({ success: true, message: `已导出 ${openaiPresets.length + naiPresets.length} 个预设` });
+    };
+
+    const importImagePresets = async (file: File) => {
+        try {
+            const parsed = JSON.parse(await file.text());
+            const stamp = Date.now();
+            const entries: { key: string; kind: "openai" | "novelai"; name: string; detail: string; payload: OpenAiImagePreset | NovelAiPreset }[] = [];
+
+            const openaiList = Array.isArray(parsed) ? [] : parsed?.openaiPresets;
+            if (Array.isArray(openaiList)) {
+                openaiList.filter((p: unknown): p is Partial<OpenAiImagePreset> => Boolean(p) && typeof p === "object").forEach((p: Partial<OpenAiImagePreset>, index: number) => {
+                    entries.push({
+                        key: `openai-${stamp}-${index}`,
+                        kind: "openai",
+                        name: p.name?.trim() || "未命名预设",
+                        detail: [p.model, p.baseUrl].filter(Boolean).join(" · ") || "OpenAI 兼容生图预设",
+                        payload: {
+                            id: `preset_openai_${stamp}_${index}`,
+                            name: p.name?.trim() || "导入预设",
+                            requestMode: p.requestMode === "server" ? "server" : "direct",
+                            apiKey: p.apiKey || "",
+                            baseUrl: p.baseUrl || "",
+                            model: p.model || "",
+                            size: p.size || "auto",
+                            quality: p.quality || "auto",
+                            extraPrompt: p.extraPrompt || "",
+                        },
+                    });
+                });
+            }
+
+            const naiList = Array.isArray(parsed) ? [] : parsed?.novelaiPresets;
+            if (Array.isArray(naiList)) {
+                naiList.filter((p: unknown): p is Partial<NovelAiPreset> => Boolean(p) && typeof p === "object").forEach((p: Partial<NovelAiPreset>, index: number) => {
+                    entries.push({
+                        key: `novelai-${stamp}-${index}`,
+                        kind: "novelai",
+                        name: p.name?.trim() || "未命名预设",
+                        detail: [p.model, p.resolution].filter(Boolean).join(" · ") || "NovelAI 预设",
+                        payload: {
+                            id: `preset_nai_${stamp}_${index}`,
+                            name: p.name?.trim() || "导入预设",
+                            model: p.model || DEFAULT_NOVELAI_PRESET.model,
+                            resolution: p.resolution || DEFAULT_NOVELAI_PRESET.resolution,
+                            steps: typeof p.steps === "number" ? p.steps : DEFAULT_NOVELAI_PRESET.steps,
+                            scale: typeof p.scale === "number" ? p.scale : DEFAULT_NOVELAI_PRESET.scale,
+                            sampler: p.sampler || DEFAULT_NOVELAI_PRESET.sampler,
+                            noiseSchedule: p.noiseSchedule,
+                            positivePrompt: p.positivePrompt || "",
+                            negativePrompt: p.negativePrompt || "",
+                            qualityToggle: p.qualityToggle ?? true,
+                            smea: p.smea === true,
+                            smeaDyn: p.smeaDyn === true,
+                        },
+                    });
+                });
+            }
+
+            if (entries.length === 0) throw new Error("未找到有效的生图预设");
+            setPendingImport(entries);
+            setImportChecked(entries.map(() => true));
+            setIoNotice(null);
+        } catch (error) {
+            setIoNotice({ success: false, message: error instanceof Error ? error.message : "导入失败，请检查文件" });
+        }
+    };
+
+    const confirmImport = () => {
+        if (!pendingImport) return;
+        const selected = pendingImport.filter((_, index) => importChecked[index]);
+        if (selected.length === 0) return;
+
+        const nextOpenAi = selected.filter(item => item.kind === "openai").map(item => item.payload as OpenAiImagePreset);
+        const nextNai = selected.filter(item => item.kind === "novelai").map(item => item.payload as NovelAiPreset);
+        const currentNai = settings.novelai;
+        const currentNaiPresets = currentNai?.presets?.length ? currentNai.presets : [DEFAULT_NOVELAI_PRESET];
+        const mergedNaiPresets = [...currentNaiPresets, ...nextNai];
+
+        persist({
+            ...settings,
+            openaiPresets: nextOpenAi.length > 0 ? [...openaiPresets, ...nextOpenAi] : settings.openaiPresets,
+            novelai: nextNai.length > 0
+                ? {
+                    apiKey: currentNai?.apiKey || "",
+                    requestMode: currentNai?.requestMode ?? settings.requestMode,
+                    customUrlEnabled: currentNai?.customUrlEnabled === true,
+                    customUrl: currentNai?.customUrl || "",
+                    activePresetId: currentNai?.activePresetId || mergedNaiPresets[0].id,
+                    presets: mergedNaiPresets,
+                }
+                : settings.novelai,
+        });
+        setIoNotice({ success: true, message: `已导入 ${selected.length} 个预设` });
+        setPendingImport(null);
+        setImportChecked([]);
+    };
 
     // NovelAI 预设管理与状态
     const naiSettings = useMemo(() => {
@@ -637,9 +764,37 @@ export function ImageGenerationSettings() {
 
     return (
         <div className="flex flex-col gap-6 pb-8">
-            <div className="flex items-center">
+            <div className="flex items-center justify-between">
                 <h2 className="m-0 mx-2 ts-28 font-bold italic leading-none text-black">Image Generation</h2>
+                <div className="flex items-center gap-4 pr-1 shrink-0">
+                    <button type="button" className="ui-link-btn" onClick={exportImagePresets} title="导出全部生图预设为 JSON">
+                        <Download size={14} />
+                        <span>导出</span>
+                    </button>
+                    <button type="button" className="ui-link-btn" onClick={() => importInputRef.current?.click()} title="从 JSON 文件导入生图预设">
+                        <Upload size={14} />
+                        <span>导入</span>
+                    </button>
+                    <input
+                        ref={importInputRef}
+                        type="file"
+                        accept=".json,application/json"
+                        className="hidden"
+                        onChange={async (event) => {
+                            const file = event.target.files?.[0];
+                            event.target.value = "";
+                            if (file) await importImagePresets(file);
+                        }}
+                    />
+                </div>
             </div>
+
+            {ioNotice && (
+                <Alert variant={ioNotice.success ? "success" : "danger"}>
+                    <AlertCircle size={16} className="mt-[2px] shrink-0" />
+                    <span>{ioNotice.message}</span>
+                </Alert>
+            )}
 
             <div className="menu-group">
                 <div className="menu-item">
@@ -1656,6 +1811,66 @@ export function ImageGenerationSettings() {
                     }}
                     onCancel={() => setPendingDeleteOpenAiPresetId(null)}
                 />
+            )}
+            {pendingImport && (
+                <div className="modal-overlay" onClick={() => setPendingImport(null)}>
+                    <div
+                        className="modal-dialog"
+                        style={{ width: "86%", maxWidth: 340, padding: 18, gap: 12 }}
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        <span className="modal-header-title">选择要导入的生图预设</span>
+                        <div className="flex w-full items-center justify-between ts-12 text-[var(--c-text)]">
+                            <span>已选 {importChecked.filter(Boolean).length} / {pendingImport.length}</span>
+                            <button
+                                type="button"
+                                className="ui-link-btn"
+                                onClick={() => {
+                                    const all = importChecked.length > 0 && importChecked.every(Boolean);
+                                    setImportChecked(pendingImport.map(() => !all));
+                                }}
+                            >
+                                {importChecked.length > 0 && importChecked.every(Boolean) ? "取消全选" : "全选"}
+                            </button>
+                        </div>
+                        <div className="flex w-full max-h-[46vh] flex-col gap-2 overflow-y-auto">
+                            {pendingImport.map((item, index) => (
+                                <label
+                                    key={item.key}
+                                    className="flex w-full cursor-pointer items-center gap-2 rounded-[8px] p-[8px_10px]"
+                                    style={{ background: "var(--c-input)", border: "1px solid var(--c-input-border)" }}
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={Boolean(importChecked[index])}
+                                        onChange={(event) => {
+                                            const next = [...importChecked];
+                                            next[index] = event.target.checked;
+                                            setImportChecked(next);
+                                        }}
+                                        className="shrink-0 accent-[var(--c-icon-active)]"
+                                    />
+                                    <div className="min-w-0 flex flex-1 flex-col">
+                                        <span className="truncate ts-13 font-medium text-[var(--c-text-title)]">
+                                            {item.name}
+                                            <span className="menu-desc ml-1">{item.kind === "novelai" ? "NovelAI" : "OpenAI"}</span>
+                                        </span>
+                                        <span className="menu-desc truncate">{item.detail}</span>
+                                    </div>
+                                </label>
+                            ))}
+                        </div>
+                        <div className="flex w-full gap-3">
+                            <button type="button" className="ui-btn flex-1" onClick={() => setPendingImport(null)}>取消</button>
+                            <button
+                                type="button"
+                                className="ui-btn ui-btn-primary flex-1"
+                                onClick={confirmImport}
+                                disabled={!importChecked.some(Boolean)}
+                            >导入</button>
+                        </div>
+                    </div>
+                </div>
             )}
 
         </div>

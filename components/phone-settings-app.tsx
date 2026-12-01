@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, createContext, type CSSProperties, type ReactNode } from "react";
-import { Activity, Check, ChevronRight, Clock, Database, FileText, Fingerprint, Globe, HardDrive, Image, Info, KeyRound, Laptop, Layers, LayoutGrid, Link2, Loader2, LogOut, MessagesSquare, MessageSquare, Mic, SlidersHorizontal, UserCircle, Wrench, X, CloudUpload } from "lucide-react";
+import { Activity, Check, ChevronDown, ChevronRight, Clock, Database, FileText, Fingerprint, Globe, HardDrive, Image, Info, KeyRound, Laptop, Layers, LayoutGrid, Link2, Loader2, LogOut, MessagesSquare, MessageSquare, Mic, SlidersHorizontal, UserCircle, Wrench, X, CloudUpload } from "lucide-react";
 import { ConfirmDialog } from "./ui/modal";
 import { useAccount } from "@/lib/account-context";
 import { isSelfHostedModeEnabled } from "@/lib/self-hosting";
@@ -76,6 +76,71 @@ const SETTINGS_MENU = [
     { id: "about", icon: Info, label: "关于与声明", desc: "版本与协议", iconColor: BINDING_ACCENTS.memory , glass: "about" },
 ] as const;
 
+// ── 设置首页分组折叠：默认全部折叠，状态写入 localStorage 供下次进入恢复 ──
+type HomeSectionKey = "apiConfig" | "dataRules" | "imageGeneration" | "connections" | "runtime" | "moderation" | "tools" | "user";
+
+const HOME_SECTIONS_STORAGE_KEY = "ai_phone_settings_home_sections_collapsed_v1";
+const DEFAULT_HOME_SECTIONS: Record<HomeSectionKey, boolean> = {
+    apiConfig: true,
+    dataRules: true,
+    imageGeneration: true,
+    connections: true,
+    runtime: true,
+    moderation: true,
+    tools: true,
+    user: true,
+};
+
+function loadHomeSections(): Record<HomeSectionKey, boolean> {
+    if (typeof window === "undefined") return DEFAULT_HOME_SECTIONS;
+    try {
+        const raw = window.localStorage.getItem(HOME_SECTIONS_STORAGE_KEY);
+        if (!raw) return DEFAULT_HOME_SECTIONS;
+        return { ...DEFAULT_HOME_SECTIONS, ...(JSON.parse(raw) as Partial<Record<HomeSectionKey, boolean>>) };
+    } catch {
+        return DEFAULT_HOME_SECTIONS;
+    }
+}
+
+function CollapsibleHomeSection({
+    title,
+    collapsed,
+    onToggle,
+    className,
+    extra,
+    children,
+}: {
+    title: string;
+    collapsed: boolean;
+    onToggle: () => void;
+    className?: string;
+    extra?: ReactNode;
+    children: ReactNode;
+}) {
+    return (
+        <div className={`settings-home-section${className ? ` ${className}` : ""}`}>
+            <div
+                className="flex w-full cursor-pointer items-center gap-2"
+                role="button"
+                tabIndex={0}
+                aria-expanded={!collapsed}
+                onClick={onToggle}
+                onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onToggle();
+                    }
+                }}
+            >
+                <h3 className="settings-menu-section-title min-w-0">{title}</h3>
+                {extra ? <span onClick={(event) => event.stopPropagation()}>{extra}</span> : null}
+                <ChevronDown size={16} className={`ml-auto shrink-0 ${collapsed ? "-rotate-90" : ""}`} />
+            </div>
+            {!collapsed && children}
+        </div>
+    );
+}
+
 const realtimeIconStyle = {
     "--icon-color": CONTENT_APP_ACCENTS.calendar,
 } as CSSProperties;
@@ -117,6 +182,19 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
     const [floatingDockEnabled, setFloatingDockEnabled] = useState(false);
     const [floatingDockSheetOpen, setFloatingDockSheetOpen] = useState(false);
     const [keepAlive, setKeepAlive] = useState(false);
+    // 设置首页各分组的折叠状态（默认折叠并记忆）
+    const [homeSections, setHomeSections] = useState<Record<HomeSectionKey, boolean>>(loadHomeSections);
+    const toggleHomeSection = (key: HomeSectionKey) => {
+        setHomeSections((prev) => {
+            const next = { ...prev, [key]: !prev[key] };
+            try {
+                window.localStorage.setItem(HOME_SECTIONS_STORAGE_KEY, JSON.stringify(next));
+            } catch {
+                // 存储不可用时仅保留本次会话状态
+            }
+            return next;
+        });
+    };
     // 角色电脑：施工中弹窗（返回 / 仍要看看）
     const pageBodyRef = useRef<HTMLDivElement | null>(null);
 
@@ -398,28 +476,35 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                 <ChevronRight size={18} className="settings-account-chevron" />
                             </button>
                         )}
-                        <CardGrid
-                            label="API Config"
-                            labelClassName="settings-menu-section-title"
-                            items={SETTINGS_MENU.filter(item => ["api", "voice"].includes(item.id)).map(makeCardItem)}
-                        />
-                        <div className="settings-data-rules-section">
-                            <h3 className="settings-menu-section-title">Data & Rules</h3>
+                        <CollapsibleHomeSection title="API Config" collapsed={homeSections.apiConfig} onToggle={() => toggleHomeSection("apiConfig")}>
+                            <div className="mt-[10px]">
+                                <CardGrid items={SETTINGS_MENU.filter(item => ["api", "voice"].includes(item.id)).map(makeCardItem)} />
+                            </div>
+                        </CollapsibleHomeSection>
+                        <CollapsibleHomeSection
+                            title="Data & Rules"
+                            className="settings-data-rules-section"
+                            collapsed={homeSections.dataRules}
+                            onToggle={() => toggleHomeSection("dataRules")}
+                        >
                             <div className="mt-[10px] flex flex-col gap-3">
                                 <CardGrid
                                     items={SETTINGS_MENU.filter(item => ["presets", "worldbook", "regex", "data"].includes(item.id)).map(makeCardItem)}
                                 />
                                 <FeaturedCard item={bindingFeaturedItem} />
                             </div>
-                        </div>
-                        <div className="settings-image-generation-section">
-                            <h3 className="settings-menu-section-title">Image Generation</h3>
+                        </CollapsibleHomeSection>
+                        <CollapsibleHomeSection
+                            title="Image Generation"
+                            className="settings-image-generation-section"
+                            collapsed={homeSections.imageGeneration}
+                            onToggle={() => toggleHomeSection("imageGeneration")}
+                        >
                             <div className="mt-[10px]">
                                 <FeaturedCard item={imageGenerationFeaturedItem} />
                             </div>
-                        </div>
-                        <div>
-                            <h3 className="settings-menu-section-title">Connections</h3>
+                        </CollapsibleHomeSection>
+                        <CollapsibleHomeSection title="Connections" collapsed={homeSections.connections} onToggle={() => toggleHomeSection("connections")}>
                             <div className="mt-[10px]">
                                 <FeaturedCard item={cloudFeaturedItem} />
                             </div>
@@ -431,9 +516,13 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                             <div className="mt-[10px]">
                                 <FeaturedCard item={agentComputerFeaturedItem} />
                             </div>
-                        </div>
-                        <div className="settings-realtime-section">
-                            <h3 className="settings-menu-section-title">Runtime</h3>
+                        </CollapsibleHomeSection>
+                        <CollapsibleHomeSection
+                            title="Runtime"
+                            className="settings-realtime-section"
+                            collapsed={homeSections.runtime}
+                            onToggle={() => toggleHomeSection("runtime")}
+                        >
                             <div className="app-card card-featured settings-toggle-card">
                                 <span className="card-icon card-icon-glass">
                                     <GlassIcon name="time-aware" />
@@ -454,10 +543,14 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                 </div>
                                 <Toggle checked={keepAlive} onChange={handleKeepAliveChange} className="settings-toggle-control" />
                             </div>
-                        </div>
+                        </CollapsibleHomeSection>
                         {isAdmin ? (
-                            <div className="settings-moderation-section">
-                                <h3 className="settings-menu-section-title">Moderation</h3>
+                            <CollapsibleHomeSection
+                                title="Moderation"
+                                className="settings-moderation-section"
+                                collapsed={homeSections.moderation}
+                                onToggle={() => toggleHomeSection("moderation")}
+                            >
                                 <div className="app-card card-featured settings-toggle-card" role="button" tabIndex={0} style={{ cursor: "pointer" }} onClick={() => setCurrentPage("moderation")}>
                                     <span className="card-icon card-icon-glass">
                                         <GlassIcon name="moderation" />
@@ -468,27 +561,29 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                     </div>
                                     <ChevronRight size={18} className="settings-account-chevron" />
                                 </div>
-                            </div>
+                            </CollapsibleHomeSection>
                         ) : null}
-                        <div className="settings-tools-section">
-                            <div className="settings-tools-header">
-                                <div className="settings-tools-title-wrap">
-                                    <h3 className="settings-menu-section-title">Tools</h3>
-                                    <button
-                                        type="button"
-                                        className="settings-tools-info-btn"
-                                        onClick={() => setFloatingDockSheetOpen(true)}
-                                        aria-label="悬浮球偏好设置"
-                                        title="悬浮球偏好设置"
-                                    >
-                                        <span className="settings-tools-info-circle">
-                                            <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                                                <path d="M15.32 18.27L15.10 19.19Q14.09 19.58 13.49 19.79Q12.89 20 12.10 20Q10.88 20 10.21 19.41Q9.53 18.81 9.53 17.90Q9.53 17.54 9.58 17.17Q9.63 16.80 9.74 16.33L10.58 13.37Q10.69 12.94 10.77 12.56Q10.84 12.18 10.84 11.86Q10.84 11.29 10.61 11.07Q10.37 10.85 9.71 10.85Q9.39 10.85 9.05 10.95Q8.71 11.05 8.46 11.14L8.69 10.23Q9.51 9.89 10.26 9.65Q11.01 9.41 11.69 9.41Q12.89 9.41 13.55 10Q14.20 10.58 14.20 11.52Q14.20 11.71 14.16 12.20Q14.11 12.69 13.99 13.09L13.16 16.05Q13.06 16.40 12.98 16.86Q12.89 17.32 12.89 17.55Q12.89 18.14 13.16 18.35Q13.42 18.57 14.07 18.57Q14.38 18.57 14.76 18.46Q15.15 18.35 15.32 18.27M15.54 5.87Q15.54 6.64 14.95 7.18Q14.37 7.73 13.54 7.73Q12.72 7.73 12.13 7.18Q11.54 6.64 11.54 5.87Q11.54 5.10 12.13 4.55Q12.72 4 13.54 4Q14.37 4 14.95 4.55Q15.54 5.10 15.54 5.87" />
-                                            </svg>
-                                        </span>
-                                    </button>
-                                </div>
-                            </div>
+                        <CollapsibleHomeSection
+                            title="Tools"
+                            className="settings-tools-section"
+                            collapsed={homeSections.tools}
+                            onToggle={() => toggleHomeSection("tools")}
+                            extra={
+                                <button
+                                    type="button"
+                                    className="settings-tools-info-btn"
+                                    onClick={() => setFloatingDockSheetOpen(true)}
+                                    aria-label="悬浮球偏好设置"
+                                    title="悬浮球偏好设置"
+                                >
+                                    <span className="settings-tools-info-circle">
+                                        <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                            <path d="M15.32 18.27L15.10 19.19Q14.09 19.58 13.49 19.79Q12.89 20 12.10 20Q10.88 20 10.21 19.41Q9.53 18.81 9.53 17.90Q9.53 17.54 9.58 17.17Q9.63 16.80 9.74 16.33L10.58 13.37Q10.69 12.94 10.77 12.56Q10.84 12.18 10.84 11.86Q10.84 11.29 10.61 11.07Q10.37 10.85 9.71 10.85Q9.39 10.85 9.05 10.95Q8.71 11.05 8.46 11.14L8.69 10.23Q9.51 9.89 10.26 9.65Q11.01 9.41 11.69 9.41Q12.89 9.41 13.55 10Q14.20 10.58 14.20 11.52Q14.20 11.71 14.16 12.20Q14.11 12.69 13.99 13.09L13.16 16.05Q13.06 16.40 12.98 16.86Q12.89 17.32 12.89 17.55Q12.89 18.14 13.16 18.35Q13.42 18.57 14.07 18.57Q14.38 18.57 14.76 18.46Q15.15 18.35 15.32 18.27M15.54 5.87Q15.54 6.64 14.95 7.18Q14.37 7.73 13.54 7.73Q12.72 7.73 12.13 7.18Q11.54 6.64 11.54 5.87Q11.54 5.10 12.13 4.55Q12.72 4 13.54 4Q14.37 4 14.95 4.55Q15.54 5.10 15.54 5.87" />
+                                        </svg>
+                                    </span>
+                                </button>
+                            }
+                        >
                             <div className="menu-group settings-tools-menu">
                                 <div className="menu-item settings-tools-menu-item">
                                     <span className="card-icon card-icon-glass">
@@ -541,21 +636,30 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                     </span>
                                 </div>
                             </div>
-                        </div>
-                        <CardGrid
-                            label="User"
-                            labelClassName="settings-menu-section-title"
-                            items={SETTINGS_MENU.filter(item => ["identity", "about"].includes(item.id)).map(makeCardItem)}
-                        />
+                        </CollapsibleHomeSection>
+                        <CollapsibleHomeSection title="User" collapsed={homeSections.user} onToggle={() => toggleHomeSection("user")}>
+                            <div className="mt-[10px]">
+                                <CardGrid items={SETTINGS_MENU.filter(item => ["identity", "about"].includes(item.id)).map(makeCardItem)} />
+                            </div>
+                        </CollapsibleHomeSection>
                         {floatingDockSheetOpen && (
-                            <div className="modal-overlay modal-overlay-bottom" data-ui="modal" onClick={() => setFloatingDockSheetOpen(false)}>
-                                <div className="modal-sheet" data-ui="modal-sheet" onClick={event => event.stopPropagation()}>
-                                    <div className="modal-header" data-ui="modal-header">
-                                        <span style={{ width: 44 }} />
+                            <div className="modal-overlay" data-ui="modal" onClick={() => setFloatingDockSheetOpen(false)}>
+                                <div
+                                    className="modal-dialog"
+                                    data-ui="modal-dialog"
+                                    style={{ width: "min(92%, 400px)", maxWidth: 400, maxHeight: "82vh", padding: 0, display: "flex", flexDirection: "column" }}
+                                    onClick={(event) => event.stopPropagation()}
+                                >
+                                    <div
+                                        className="modal-header"
+                                        data-ui="modal-header"
+                                        style={{ flexDirection: "row", justifyContent: "space-between", padding: "14px 16px", borderBottom: "0.5px solid var(--c-panel-border)" }}
+                                    >
+                                        <button type="button" className="modal-header-btn modal-header-btn-muted" onClick={() => setFloatingDockSheetOpen(false)} aria-label="关闭"><X size={18} /></button>
                                         <h3 className="modal-title">悬浮球设置</h3>
-                                        <button className="modal-header-btn modal-header-btn-muted" onClick={() => setFloatingDockSheetOpen(false)} aria-label="关闭"><X size={18} /></button>
+                                        <span style={{ width: 28 }} />
                                     </div>
-                                    <div className="modal-body modal-body-tight" data-ui="modal-body">
+                                    <div className="modal-body" data-ui="modal-body" style={{ padding: "16px", overflowY: "auto" }}>
                                         <div className="menu-group">
                                             <div className="menu-item settings-tools-menu-item">
                                                 <span className="card-icon card-icon-glass">

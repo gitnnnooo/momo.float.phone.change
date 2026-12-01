@@ -20,7 +20,7 @@ const cardIconStyle = (color: string): CSSProperties => ({
   "--icon-color": color,
 } as CSSProperties);
 
-/* ── 2-column card grid ── */
+/* ── 单列扁平卡片列表 ── */
 export function CardGrid({
   items,
   label,
@@ -33,13 +33,13 @@ export function CardGrid({
   return (
     <div>
       {label && <h3 className={labelClassName ?? "card-section-label"}>{label}</h3>}
-      <div className="card-grid" style={label ? { marginTop: 10 } : undefined}>
+      <div className="flex flex-col gap-3" style={label ? { marginTop: 10 } : undefined}>
         {items.map((item) => {
           const Icon = item.icon;
           return (
             <button
               key={item.id}
-              className="app-card card-card"
+              className="app-card card-featured"
               type="button"
               onClick={item.onClick}
             >
@@ -49,11 +49,11 @@ export function CardGrid({
               >
                 {item.glassIcon ? <GlassIcon name={item.glassIcon} /> : <Icon size={22} strokeWidth={1.75} />}
               </span>
-              <span className="card-card-body">
-                <span className="card-label">{item.label}</span>
-                {item.desc && <span className="card-desc">{item.desc}</span>}
-              </span>
-              <ChevronRight size={16} strokeWidth={1.5} className="card-card-chevron" aria-hidden="true" />
+              <div className="card-featured-body">
+                <div className="card-featured-label">{item.label}</div>
+                {item.desc && <div className="card-featured-desc">{item.desc}</div>}
+              </div>
+              <ChevronRight size={18} className="card-featured-chevron" aria-hidden="true" />
             </button>
           );
         })}

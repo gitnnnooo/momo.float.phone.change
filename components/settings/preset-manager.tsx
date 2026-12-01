@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useContext, useCallback, useMemo } from "react";
-import { Plus, Upload, Download, Trash2, RotateCcw, ChevronLeft, ChevronDown, GripVertical, MessageSquare, AlertCircle, Maximize2, Copy, Replace, CheckSquare, Check, Combine, Filter, MoreHorizontal } from "lucide-react";
+import { Plus, Upload, Download, Trash2, RotateCcw, ChevronLeft, ChevronDown, GripVertical, MessageSquare, AlertCircle, Maximize2, Copy, Replace, CheckSquare, Check, Combine, Filter, MoreHorizontal, FolderPlus, X } from "lucide-react";
 import {
     loadPresets,
     savePresets,
@@ -10,7 +10,7 @@ import {
     resetBuiltinPreset,
     UNSUPPORTED_IMPORT_FORMAT,
 } from "@/lib/settings-storage";
-import type { GenerationParameterKey, PresetConfig, Prompt, PromptOrderEntry } from "@/lib/settings-types";
+import type { CompositePresetSegment, GenerationParameterKey, PresetConfig, Prompt, PromptOrderEntry } from "@/lib/settings-types";
 import {
     GENERATION_PARAMETER_KEYS,
     resolveEnabledGenerationParameters,
@@ -28,6 +28,9 @@ import { CUSTOM_APPS_UPDATED_EVENT, loadInstalledCustomApps } from "@/lib/custom
 import type { InstalledCustomApp } from "@/lib/custom-app-types";
 import { SettingsContext } from "../phone-settings-app";
 import { BottomSheet, ConfirmDialog, TextExpandModal } from "@/components/ui/modal";
+import { Alert } from "@/components/ui/feedback";
+import { isCompositePreset, resolveCompositePresets } from "@/lib/composite-preset";
+import { PresetComposer } from "./preset-composer";
 import { SwipeActionRow, useSwipeActions } from "@/components/ui/swipe-actions";
 import { notifyMascotPageContext } from "@/lib/mascot-events";
 import { useTouchSort } from "@/lib/use-touch-sort";
@@ -139,7 +142,8 @@ const GENERATION_PARAMETER_OPTIONS: Array<{ key: GenerationParameterKey; label: 
 type PromptRenderItem =
     | { type: "item"; prompt: Prompt }
     | { type: "collapsed"; prompts: Prompt[]; groupKey: string; label: string }
-    | { type: "collapse-header"; groupKey: string; label: string; count: number };
+    | { type: "collapse-header"; groupKey: string; label: string; count: number }
+    | { type: "prompt-group-header"; groupKey: string; label: string; count: number; prompts: Prompt[] };
 
 /**
  * 拖拽落点是「折叠行」或「展开组标题」时，换算成完整顺序里的目标下标。
@@ -158,7 +162,7 @@ function resolveGroupRowDropIndex(
 ): number {
     const target = renderItems[toRenderIndex];
     if (!target || target.type === "item") return -1;
-    const members = target.type === "collapsed"
+    const members = target.type === "collapsed" || target.type === "prompt-group-header"
         ? target.prompts
         : renderItems
             .slice(toRenderIndex + 1, toRenderIndex + 1 + target.count)
@@ -168,7 +172,7 @@ function resolveGroupRowDropIndex(
         .map(prompt => displayed.findIndex(entry => entry.identifier === prompt.identifier))
         .filter(index => index >= 0);
     if (memberIndices.length === 0) return -1;
-    if (target.type === "collapsed" && toRenderIndex > fromRenderIndex) {
+    if ((target.type === "collapsed" || target.type === "prompt-group-header") && toRenderIndex > fromRenderIndex) {
         const last = Math.max(...memberIndices);
         return last > fromIndex ? last : last + 1;
     }
@@ -283,6 +287,56 @@ function buildPromptRenderItems(
     return result;
 }
 
+/**
+ * 按预设自定义分组展示：保持条目原有顺序，连续且同组的条目收在一个组标题下。
+ * 分组默认折叠，展开状态由 expandedGroupIds 控制；未分组的条目原样展示。
+ */
+function applyPromptGroups(preset: PresetConfig, items: PromptRenderItem[], expandedGroupIds: Set<string>): PromptRenderItem[] {
+    const groups = preset.promptGroups;
+    const mapping = preset.promptGroupMap;
+    if (!groups?.length || !mapping) return items;
+    const groupById = new Map(groups.map(group => [group.id, group]));
+    const out: PromptRenderItem[] = [];
+    let runGroupId: string | null = null;
+    let runPrompts: Prompt[] = [];
+
+    const flushRun = () => {
+        if (!runGroupId || runPrompts.length === 0) return;
+        const group = groupById.get(runGroupId);
+        if (!group) {
+            runPrompts.forEach(prompt => out.push({ type: "item", prompt }));
+        } else {
+            out.push({ type: "prompt-group-header", groupKey: runGroupId, label: group.name, count: runPrompts.length, prompts: runPrompts });
+            if (expandedGroupIds.has(runGroupId)) {
+                runPrompts.forEach(prompt => out.push({ type: "item", prompt }));
+            }
+        }
+        runGroupId = null;
+        runPrompts = [];
+    };
+
+    for (const item of items) {
+        if (item.type !== "item") {
+            flushRun();
+            out.push(item);
+            continue;
+        }
+        const groupId = mapping[item.prompt.identifier];
+        if (!groupId || !groupById.has(groupId)) {
+            flushRun();
+            out.push(item);
+            continue;
+        }
+        if (groupId !== runGroupId) {
+            flushRun();
+            runGroupId = groupId;
+        }
+        runPrompts.push(item.prompt);
+    }
+    flushRun();
+    return out;
+}
+
 const MASCOT_PRESET_STORAGE_TOOL_NAMES = new Set([
     "创建剧情预设",
     "克隆内置预设",
@@ -335,6 +389,9 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const [selectionPresetId, setSelectionPresetId] = useState<string | null>(null);
     const [confirmDeleteSelected, setConfirmDeleteSelected] = useState(false);
+    // ── 条目分组（仅展示用） ──
+    const [expandedPromptGroups, setExpandedPromptGroups] = useState<Set<string>>(new Set());
+    const [promptGroupPickerOpen, setPromptGroupPickerOpen] = useState(false);
     const [stitchOpen, setStitchOpen] = useState(false);
     const [stitchSourcePresetId, setStitchSourcePresetId] = useState("");
     const [stitchSelectedIds, setStitchSelectedIds] = useState<Set<string>>(new Set());
@@ -392,12 +449,12 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         () => presets.find(preset => preset.id === editingId) ?? null,
         [editingId, presets],
     );
-    const promptRenderItems = useMemo(
-        () => activePreset
-            ? buildPromptRenderItems(activePreset, tagGroups, appFilterMode, appFilterTags, expandedCollapseGroups)
-            : [],
-        [activePreset, appFilterMode, appFilterTags, expandedCollapseGroups, tagGroups],
-    );
+    const promptRenderItems = useMemo(() => {
+        if (!activePreset) return [];
+        const items = buildPromptRenderItems(activePreset, tagGroups, appFilterMode, appFilterTags, expandedCollapseGroups);
+        // 缝合预设是派生数据，不套用源预设的分组展示
+        return isCompositePreset(activePreset) ? items : applyPromptGroups(activePreset, items, expandedPromptGroups);
+    }, [activePreset, appFilterMode, appFilterTags, expandedCollapseGroups, expandedPromptGroups, tagGroups]);
     const visiblePromptIds = useMemo(
         () => new Set(
             promptRenderItems
@@ -417,6 +474,8 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         setSelectionPresetId(null);
         setConfirmDeleteSelected(false);
         setParameterPickerOpen(false);
+        setExpandedPromptGroups(new Set());
+        setPromptGroupPickerOpen(false);
     }, [editingId, viewMode]);
 
     useEffect(() => {
@@ -658,8 +717,10 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
     }, []);
 
     const persist = useCallback((newPresets: PresetConfig[]) => {
-        setPresets(newPresets);
-        savePresets(newPresets);
+        // 缝合预设是派生数据：每次保存都按源预设重新解析，保证 D 始终跟随 A/B/C
+        const resolved = resolveCompositePresets(newPresets);
+        setPresets(resolved);
+        savePresets(resolved);
     }, []);
 
     const addPreset = useCallback(() => {
@@ -668,6 +729,117 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         setEditingId(newPreset.id);
         setViewMode("detail");
     }, [persist, presets]);
+
+    // ── 缝合预设 ──
+    const [composeOpen, setComposeOpen] = useState(false);
+    const [composeEditingId, setComposeEditingId] = useState<string | null>(null);
+    const [infoCollapsed, setInfoCollapsed] = useState(true);
+
+    const autoSaveComposedIdRef = useRef<string | null>(null);
+
+    /** 拼接内容一变就落库：新建时立即生成 D，后续追加/删减/排序直接更新同一条 */
+    const autoSaveCompositePreset = useCallback((name: string, segments: CompositePresetSegment[], parameterPresetId: string) => {
+        if (segments.length === 0) return;
+        const finalName = name.trim() || "缝合预设";
+        const composedFrom = { segments, parameterPresetId };
+        if (composeEditingId) {
+            persist(presets.map((preset) => (preset.id === composeEditingId
+                ? { ...preset, name: finalName, composedFrom, updatedAt: Date.now() }
+                : preset)));
+            return;
+        }
+        const createdId = autoSaveComposedIdRef.current;
+        if (createdId) {
+            if (!presets.some((preset) => preset.id === createdId)) return;
+            persist(presets.map((preset) => (preset.id === createdId
+                ? { ...preset, name: finalName, composedFrom, updatedAt: Date.now() }
+                : preset)));
+            return;
+        }
+        const base = createPreset(finalName);
+        const sourceNames = segments
+            .map((segment) => presets.find((preset) => preset.id === segment.presetId)?.name)
+            .filter((sourceName): sourceName is string => Boolean(sourceName));
+        const composite: PresetConfig = {
+            ...base,
+            description: `缝合预设：${sourceNames.join(" + ")}`,
+            composedFrom,
+        };
+        autoSaveComposedIdRef.current = composite.id;
+        persist([composite, ...presets]);
+    }, [composeEditingId, persist, presets]);
+
+    // ── 全部预设导入 / 导出 ──
+    const [ioNotice, setIoNotice] = useState<{ success: boolean; message: string } | null>(null);
+    const [pendingPresetImport, setPendingPresetImport] = useState<PresetConfig[] | null>(null);
+    const [presetImportChecked, setPresetImportChecked] = useState<boolean[]>([]);
+    const bulkPresetInputRef = useRef<HTMLInputElement>(null);
+
+    useEffect(() => {
+        if (!ioNotice) return;
+        const timer = window.setTimeout(() => setIoNotice(null), 3500);
+        return () => window.clearTimeout(timer);
+    }, [ioNotice]);
+
+    const handleExportAllPresets = async () => {
+        if (presets.length === 0) {
+            setIoNotice({ success: false, message: "没有可导出的预设" });
+            return;
+        }
+        try {
+            const { downloadFile } = await import("@/lib/download-utils");
+            const payload = {
+                type: "momo-presets",
+                version: 1,
+                exportedAt: new Date().toISOString(),
+                presets,
+            };
+            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+            await downloadFile(blob, `presets-${new Date().toISOString().slice(0, 10)}.json`);
+            setIoNotice({ success: true, message: `已导出 ${presets.length} 个预设` });
+        } catch (error) {
+            setIoNotice({ success: false, message: error instanceof Error ? error.message : "导出失败，请重试" });
+        }
+    };
+
+    const handleBulkPresetImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (bulkPresetInputRef.current) bulkPresetInputRef.current.value = "";
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (event) => {
+            try {
+                const parsed = JSON.parse(String(event.target?.result || ""));
+                const rawPresets = Array.isArray(parsed) ? parsed : parsed?.presets;
+                if (!Array.isArray(rawPresets)) throw new Error("文件里没有预设列表");
+                const imported = rawPresets
+                    .map((item: unknown) => {
+                        try {
+                            return parsePresetFromJson(JSON.stringify(item));
+                        } catch {
+                            return null;
+                        }
+                    })
+                    .filter((item): item is PresetConfig => !!item);
+                if (imported.length === 0) throw new Error("未找到可导入的预设");
+                setPendingPresetImport(imported);
+                setPresetImportChecked(imported.map(() => true));
+            } catch (error) {
+                window.alert(error instanceof Error ? error.message : "无法解析预设文件，格式不正确。");
+            }
+        };
+        reader.readAsText(file);
+    };
+
+    const confirmBulkPresetImport = () => {
+        if (!pendingPresetImport) return;
+        const selected = pendingPresetImport.filter((_, index) => presetImportChecked[index]);
+        if (selected.length === 0) return;
+        persist([...selected, ...presets]);
+        setIoNotice({ success: true, message: `已导入 ${selected.length} 个预设` });
+        setPendingPresetImport(null);
+        setPresetImportChecked([]);
+    };
 
     const duplicatePreset = useCallback((preset: PresetConfig) => {
         const now = Date.now();
@@ -813,6 +985,24 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
             prompt.identifier === promptId ? updater(prompt) : prompt,
         );
         updatePreset(preset.id, { ...updates, prompts: newPrompts });
+    };
+
+    /** 缝合预设：只允许在 D 里开关条目，不改内容；关闭状态记录在分段定义上 */
+    const toggleCompositePrompt = (preset: PresetConfig, identifier: string, enabled: boolean) => {
+        if (!preset.composedFrom) return;
+        const segments = preset.composedFrom.segments.map((segment) => {
+            if (!segment.identifiers.includes(identifier)) return segment;
+            const disabled = new Set(segment.disabledIdentifiers ?? []);
+            if (enabled) disabled.delete(identifier);
+            else disabled.add(identifier);
+            return {
+                ...segment,
+                disabledIdentifiers: disabled.size > 0 ? Array.from(disabled) : undefined,
+            };
+        });
+        persist(presets.map((item) => (item.id === preset.id
+            ? { ...item, composedFrom: { ...preset.composedFrom!, segments }, updatedAt: Date.now() }
+            : item)));
     };
 
     // ── Prompt reorder (shared by HTML5 drag & touch sort) ──
@@ -977,6 +1167,37 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         setConfirmDeleteSelected(false);
         setSelectMode(false);
     }, [actionableSelectedIds, presets, editingId, editingPromptId]);
+
+    // ── 把选中的条目放入指定分组；groupId 为 null 表示移出分组 ──
+    const assignSelectedToGroup = useCallback((groupId: string | null) => {
+        const preset = presets.find(p => p.id === editingId);
+        if (!preset || actionableSelectedIds.size === 0) return;
+        const nextMap = { ...(preset.promptGroupMap ?? {}) };
+        actionableSelectedIds.forEach(identifier => {
+            if (groupId) nextMap[identifier] = groupId;
+            else delete nextMap[identifier];
+        });
+        updatePreset(preset.id, { promptGroupMap: nextMap });
+        setPromptGroupPickerOpen(false);
+        swipe.close();
+    }, [actionableSelectedIds, presets, editingId, swipe]);
+
+    // ── 新建分组并把选中的条目放进去 ──
+    const createGroupFromSelection = useCallback(() => {
+        const preset = presets.find(p => p.id === editingId);
+        if (!preset || actionableSelectedIds.size === 0) return;
+        const name = window.prompt("新建条目分组名称", `分组 ${(preset.promptGroups?.length ?? 0) + 1}`)?.trim();
+        if (!name) return;
+        const groupId = `prompt-group-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const nextMap = { ...(preset.promptGroupMap ?? {}) };
+        actionableSelectedIds.forEach(identifier => { nextMap[identifier] = groupId; });
+        updatePreset(preset.id, {
+            promptGroups: [...(preset.promptGroups ?? []), { id: groupId, name }],
+            promptGroupMap: nextMap,
+        });
+        setPromptGroupPickerOpen(false);
+        swipe.close();
+    }, [actionableSelectedIds, presets, editingId, swipe]);
 
     const insertPromptAfter = (preset: PresetConfig, afterIdentifier: string) => {
         const newPrompt = {
@@ -1192,10 +1413,43 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         <div ref={containerRef} className="flex flex-col gap-[24px] h-full">
             <input type="file" accept=".json" className="hidden" ref={fileInputRef} onChange={handleImport} />
             <input type="file" accept=".json" className="hidden" ref={entryFileInputRef} onChange={handleEntryImportFile} />
+            <input type="file" accept=".json" className="hidden" ref={bulkPresetInputRef} onChange={handleBulkPresetImportFile} />
+            {ioNotice && (
+                <div className={`mx-2 rounded-xl border px-3 py-2 ts-12 ${ioNotice.success ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-red-200 bg-red-50 text-red-600"}`}>
+                    {ioNotice.message}
+                </div>
+            )}
             {viewMode === "list" ? (
                 <>
                     <div className="flex items-center">
                         <h2 className="m-0 mx-2 ts-28 font-bold italic leading-none text-black">Presets</h2>
+                        <div className="ml-auto flex items-center justify-end gap-3">
+                        <button
+                            type="button"
+                            onClick={() => { setComposeEditingId(null); autoSaveComposedIdRef.current = null; setComposeOpen(true); }}
+                            disabled={!presets.some((preset) => !isCompositePreset(preset))}
+                            className="inline-flex items-center justify-center gap-1 whitespace-nowrap ts-11 font-bold text-gray-500 transition-opacity active:opacity-60 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                            <Combine size={12} strokeWidth={1.8} />
+                            <span>缝合预设</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => void handleExportAllPresets()}
+                            className="inline-flex items-center justify-center gap-1 whitespace-nowrap ts-11 font-bold text-gray-500 transition-opacity active:opacity-60"
+                        >
+                            <Download size={12} strokeWidth={1.8} />
+                            <span>导出全部</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => bulkPresetInputRef.current?.click()}
+                            className="inline-flex items-center justify-center gap-1 whitespace-nowrap ts-11 font-bold text-gray-500 transition-opacity active:opacity-60"
+                        >
+                            <Upload size={12} strokeWidth={1.8} />
+                            <span>导入全部</span>
+                        </button>
+                        </div>
                     </div>
 
                     {presets.length === 0 ? (
@@ -1239,12 +1493,11 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                             {preset.builtIn && (
                                                 <span className="ui-badge shrink-0" data-variant="success">内置</span>
                                             )}
+                                            {isCompositePreset(preset) && (
+                                                <span className="ui-badge shrink-0" data-variant="action">缝合</span>
+                                            )}
                                         </div>
                                         <span className="menu-desc truncate">{preset.description || `包含 ${preset.prompts?.length || 0} 个设定条目`}</span>
-                                    </div>
-                                    <div className="flex items-center justify-between gap-2">
-                                        <span className="menu-desc ts-12">条目 {preset.prompts?.length || 0}</span>
-                                        <ChevronLeft size={16} style={{ transform: "rotate(180deg)", opacity: 0.4 }} />
                                     </div>
                                 </div>
                             ))}
@@ -1256,22 +1509,35 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                     {presets.map(preset => {
                         if (preset.id !== editingId) return null;
                         const enabledGenerationParameters = resolveEnabledGenerationParameters(preset);
+                        // 缝合预设：identifier → 来源预设名称，用于条目上标注来源
+                        const compositeSourceMap = new Map<string, string>();
+                        if (preset.composedFrom) {
+                            for (const segment of preset.composedFrom.segments) {
+                                const sourceName = presets.find((item) => item.id === segment.presetId)?.name;
+                                if (!sourceName) continue;
+                                for (const identifier of segment.identifiers) {
+                                    if (!compositeSourceMap.has(identifier)) compositeSourceMap.set(identifier, sourceName);
+                                }
+                            }
+                        }
                         return (
                             <div key={preset.id} className="flex flex-col gap-4 pb-[24px]">
                                 <div className="flex flex-nowrap justify-center gap-1.5">
-                                    <button
-                                        type="button"
-                                        onClick={() => openStitching(preset.id)}
-                                        disabled={presets.length < 2}
-                                        className="inline-flex h-8 flex-1 min-w-0 items-center justify-center gap-1 rounded-[20px] border border-black/10 bg-white px-2 text-[11px] font-bold text-gray-800 shadow-sm transition-all hover:bg-gray-50 hover:shadow-md active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-                                    >
-                                        <Combine size={12} strokeWidth={1.8} />
-                                        <span>缝合预设</span>
-                                    </button>
+                                    {!isCompositePreset(preset) && (
+                                        <button
+                                            type="button"
+                                            onClick={() => openStitching(preset.id)}
+                                            disabled={presets.length < 2}
+                                            className="inline-flex h-6 flex-1 min-w-0 items-center justify-center gap-1 px-1 text-[11px] font-normal text-gray-600 transition-opacity active:opacity-60 disabled:cursor-not-allowed disabled:opacity-40"
+                                        >
+                                            <Combine size={12} strokeWidth={1.8} />
+                                            <span>缝合预设</span>
+                                        </button>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={() => duplicatePreset(preset)}
-                                        className="inline-flex h-8 flex-1 min-w-0 items-center justify-center gap-1 rounded-[20px] border border-black/10 bg-white px-2 text-[11px] font-bold text-gray-800 shadow-sm transition-all hover:bg-gray-50 hover:shadow-md active:scale-95"
+                                        className="inline-flex h-6 flex-1 min-w-0 items-center justify-center gap-1 px-1 text-[11px] font-normal text-gray-600 transition-opacity active:opacity-60"
                                     >
                                         <Copy size={12} strokeWidth={1.8} />
                                         <span>复制预设</span>
@@ -1279,7 +1545,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                     <button
                                         type="button"
                                         onClick={() => setConfirmExportId(preset.id)}
-                                        className="inline-flex h-8 flex-1 min-w-0 items-center justify-center gap-1 rounded-[20px] bg-black px-2 text-[11px] font-bold text-white shadow-sm transition-all hover:bg-gray-800 hover:shadow-md active:scale-95"
+                                        className="inline-flex h-6 flex-1 min-w-0 items-center justify-center gap-1 px-1 text-[11px] font-normal text-gray-600 transition-opacity active:opacity-60"
                                     >
                                         <Download size={12} strokeWidth={1.8} />
                                         <span>导出预设</span>
@@ -1288,26 +1554,40 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                         <button
                                             type="button"
                                             onClick={() => setConfirmResetId(preset.id)}
-                                            className="inline-flex h-8 flex-1 min-w-0 items-center justify-center gap-1 rounded-[20px] border border-black/10 bg-white px-2 text-[11px] font-bold text-gray-800 shadow-sm transition-all hover:bg-gray-50 hover:shadow-md active:scale-95"
+                                            className="inline-flex h-6 flex-1 min-w-0 items-center justify-center gap-1 px-1 text-[11px] font-normal text-gray-600 transition-opacity active:opacity-60"
                                             title="重置为默认"
                                         >
                                             <RotateCcw size={12} strokeWidth={1.8} />
                                             <span>重置默认</span>
                                         </button>
                                     ) : (
-                                        <>
-                                            <button
-                                                type="button"
-                                                onClick={() => setConfirmDeleteId(preset.id)}
-                                                className="inline-flex h-8 flex-1 min-w-0 items-center justify-center gap-1 rounded-[20px] border border-black/10 bg-white px-2 text-[11px] font-bold text-[var(--c-danger)] shadow-sm transition-all hover:bg-gray-50 hover:shadow-md active:scale-95"
-                                            >
-                                                <Trash2 size={12} strokeWidth={1.8} />
-                                                <span>删除预设</span>
-                                            </button>
-                                        </>
+                                        <button
+                                            type="button"
+                                            onClick={() => setConfirmDeleteId(preset.id)}
+                                            className="inline-flex h-6 flex-1 min-w-0 items-center justify-center gap-1 px-1 text-[11px] font-normal text-[var(--c-danger)] transition-opacity active:opacity-60"
+                                        >
+                                            <Trash2 size={12} strokeWidth={1.8} />
+                                            <span>删除预设</span>
+                                        </button>
                                     )}
                                 </div>
-                                <h2 className="mx-2 mb-0 mt-2 ts-20 font-bold leading-none text-black">Preset Info</h2>
+                                {isCompositePreset(preset) && (
+                                    <Alert variant="info">
+                                        <Combine size={16} />
+                                        <span>这是缝合预设：条目与生成参数实时跟随源预设。如需增减条目，点下方「添加条目（缝合）」重新选择源预设。</span>
+                                    </Alert>
+                                )}
+                                <div
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={() => setInfoCollapsed((value) => !value)}
+                                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") setInfoCollapsed((value) => !value); }}
+                                    className="mx-2 mb-0 mt-2 flex w-fit cursor-pointer items-center gap-1"
+                                >
+                                    <h2 className="m-0 ts-20 font-bold leading-none text-black">Preset Info</h2>
+                                    <ChevronDown size={16} className={`transition-transform ${infoCollapsed ? "-rotate-90" : ""}`} />
+                                </div>
+                                {!infoCollapsed && (
                                 <div className="ui-entry-card" style={{ cursor: "default" }}>
                                         <div className="flex flex-col gap-2">
                                             <div className="flex justify-between items-center">
@@ -1358,7 +1638,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                 </div>
                                             </div>
                                             {paramsOpen && (
-                                                <div className="p-[14px]">
+                                                <div className="p-[14px]" style={isCompositePreset(preset) ? { pointerEvents: "none", opacity: 0.6 } : undefined}>
                                                     <div className="grid grid-cols-2 gap-3">
                                                         <div className="generation-parameter-control flex flex-col gap-1" data-disabled={enabledGenerationParameters.has("temperature") ? undefined : ""}>
                                                             <div className="flex justify-between">
@@ -1553,31 +1833,32 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                             )}
                                         </div>
                                 </div>
+                                )}
 
                                 {/* Prompts Section */}
                                 <div className="flex flex-col gap-4 mt-3">
-                                    <div className="mx-2 mb-0 mt-2 flex items-center justify-between">
-                                        <div className="flex items-center gap-2">
-                                            <h2 className="ts-20 font-bold leading-none text-black">Prompt Entries ({preset.prompts?.length || 0})</h2>
+                                    <div className="mx-2 mb-0 mt-2 flex items-center justify-between gap-2">
+                                        <h2 className="ts-20 font-bold leading-none text-black">Prompt Entries ({preset.prompts?.length || 0})</h2>
+                                        <div className="flex shrink-0 items-center gap-3">
                                             <button
                                                 type="button"
                                                 onClick={() => setAppFilterOpen(true)}
-                                                className={`inline-flex h-8 items-center justify-center gap-1 rounded-full border px-3 text-xs font-bold shadow-sm transition-all active:scale-95 ${appFilterTags.size > 0 || appFilterMode !== "highlight" ? "border-[var(--c-icon-active)] bg-[var(--c-icon-active)] text-white" : "border-black/10 bg-white text-gray-800 hover:bg-gray-50"}`}
+                                                className={`inline-flex items-center justify-center gap-1 whitespace-nowrap text-xs font-bold transition-opacity active:opacity-60 ${appFilterTags.size > 0 || appFilterMode !== "highlight" ? "text-[var(--c-icon-active)]" : "text-gray-500"}`}
                                             >
                                                 <Filter size={14} strokeWidth={1.8} />
                                                 <span>按 App{appFilterTags.size > 0 ? ` · ${appFilterTags.size} 个` : ""}</span>
                                             </button>
+                                            {!selectMode && (
+                                                <button
+                                                    type="button"
+                                                    onClick={enterSelectMode}
+                                                    className="inline-flex items-center justify-center gap-1 whitespace-nowrap text-xs font-bold text-gray-500 transition-opacity active:opacity-60"
+                                                >
+                                                    <CheckSquare size={14} strokeWidth={1.8} />
+                                                    <span>多选</span>
+                                                </button>
+                                            )}
                                         </div>
-                                        {!selectMode && (
-                                            <button
-                                                type="button"
-                                                onClick={enterSelectMode}
-                                                className="inline-flex h-8 items-center justify-center gap-1 rounded-full border border-black/10 bg-white px-3 text-xs font-bold text-gray-800 shadow-sm transition-all hover:bg-gray-50 active:scale-95"
-                                            >
-                                                <CheckSquare size={14} strokeWidth={1.8} />
-                                                <span>多选</span>
-                                            </button>
-                                        )}
                                     </div>
 
                                     {selectMode && (
@@ -1587,6 +1868,10 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                 <button type="button" className="msfb-btn" onClick={selectAllPrompts}>
                                                     <CheckSquare size={15} strokeWidth={1.8} />
                                                     <span>全选可见</span>
+                                                </button>
+                                                <button type="button" className="msfb-btn" onClick={() => setPromptGroupPickerOpen(true)} disabled={actionableSelectedIds.size === 0}>
+                                                    <FolderPlus size={15} strokeWidth={1.8} />
+                                                    <span>分组</span>
                                                 </button>
                                                 <button type="button" className="msfb-btn" onClick={() => bulkSetEnabled(true)} disabled={actionableSelectedIds.size === 0}>
                                                     <Check size={15} strokeWidth={2} />
@@ -1615,6 +1900,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                     )}
 
                                     <div ref={promptListRef} className="flex flex-col gap-2"
+                                        style={isCompositePreset(preset) ? { pointerEvents: "none" } : undefined}
                                         onTouchMove={onPromptTouchMove}
                                         onTouchEnd={onPromptTouchEnd}
                                         onTouchCancel={onPromptTouchEnd}
@@ -1658,6 +1944,31 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                     </div>,
                                                 ];
                                             }
+                                            if (renderItem.type === "prompt-group-header") {
+                                                const groupExpanded = expandedPromptGroups.has(renderItem.groupKey);
+                                                return [
+                                                    <div
+                                                        key={`prompt-group-${renderItem.groupKey}-${_flatIndex}`}
+                                                        className="ui-entry-card ui-entry-collapsed-group"
+                                                        data-app-match="1"
+                                                        onClick={() => setExpandedPromptGroups(prev => {
+                                                            const next = new Set(prev);
+                                                            if (next.has(renderItem.groupKey)) next.delete(renderItem.groupKey);
+                                                            else next.add(renderItem.groupKey);
+                                                            return next;
+                                                        })}
+                                                    >
+                                                        <div className="flex items-center justify-between cursor-pointer">
+                                                            <div className="flex items-center gap-2">
+                                                                <ChevronDown size={16} style={groupExpanded ? undefined : { transform: "rotate(-90deg)" }} />
+                                                                <span className="text-xs font-bold text-gray-800">{renderItem.label}</span>
+                                                                <span className="menu-desc ts-11">· {renderItem.count} 个条目</span>
+                                                            </div>
+                                                            <span className="menu-desc ts-11">{groupExpanded ? "点击收起" : "点击展开"}</span>
+                                                        </div>
+                                                    </div>,
+                                                ];
+                                            }
                                             const prompt = renderItem.prompt;
                                             const isEditing = editingPromptId === prompt.identifier;
                                             const isPromptSelected = selectionPresetId === editingId && selectedIds.has(prompt.identifier);
@@ -1665,6 +1976,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                             const effectiveEnabled = preset.prompt_order
                                                 ? (preset.prompt_order.find(e => e.identifier === prompt.identifier)?.enabled ?? prompt.enabled)
                                                 : prompt.enabled;
+                                            const isGrouped = Boolean(preset.promptGroupMap?.[prompt.identifier]);
                                             const promptTags = getPromptTags(prompt);
                                             const matchedTagGroup = findTagGroupForTags(tagGroups, promptTags);
                                             const isCustomPromptTags = promptTags.length > 0 && !matchedTagGroup;
@@ -1733,10 +2045,11 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                     }
                                                 >
                                                     <div
-                                                    className="ui-entry-card"
+                                                    className="ui-entry-card relative"
                                                     data-active={isEditing}
                                                     data-selected={selectMode && isPromptSelected ? "true" : undefined}
                                                     data-disabled={!effectiveEnabled}
+                                                    data-prompt-grouped={isGrouped ? "true" : undefined}
                                                     data-app-match={(() => {
                                                         if (appFilterTags.size === 0) return undefined;
                                                         if (appFilterMode === "only-show") return undefined;
@@ -1746,6 +2059,8 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                         gap: isEditing ? "12px" : "0px",
                                                         userSelect: isEditing ? undefined : "none",
                                                         WebkitUserSelect: isEditing ? undefined : "none",
+                                                        // 缝合预设的条目需要给右下角来源标签留出位置，避免和深度标签重叠
+                                                        paddingBottom: !isEditing && compositeSourceMap.get(prompt.identifier) ? 32 : undefined,
                                                     }}
                                                 >
                                                     {/* Summary Row */}
@@ -1814,11 +2129,30 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                                                 深度: {prompt.injection_depth}
                                                                             </span>
                                                                         )}
+                                                                        {compositeSourceMap.get(prompt.identifier) && (
+                                                                            <span
+                                                                                className="ui-status-tag"
+                                                                                data-variant="action"
+                                                                                style={{
+                                                                                    position: "absolute",
+                                                                                    right: 12,
+                                                                                    bottom: 8,
+                                                                                    maxWidth: "55%",
+                                                                                    overflow: "hidden",
+                                                                                    textOverflow: "ellipsis",
+                                                                                    whiteSpace: "nowrap",
+                                                                                    pointerEvents: "none",
+                                                                                }}
+                                                                                title={`来源：${compositeSourceMap.get(prompt.identifier)}`}
+                                                                            >
+                                                                                {compositeSourceMap.get(prompt.identifier)}
+                                                                            </span>
+                                                                        )}
                                                                     </div>
                                                                 )}
                                                             </div>
                                                         </div>
-                                                        <div className="flex items-center gap-3 shrink-0 mt-[2px]">
+                                                        <div className="flex items-center gap-3 shrink-0 mt-[2px]" style={isCompositePreset(preset) ? { pointerEvents: "auto" } : undefined}>
                                                             {/* Custom iOS-style Switch */}
                                                             <label
                                                                 className="ui-mini-toggle"
@@ -1829,6 +2163,11 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                                     checked={effectiveEnabled}
                                                                     onChange={(e) => {
                                                                         const checked = e.target.checked;
+                                                                        // 缝合预设：只允许开关，写入分段的 disabledIdentifiers
+                                                                        if (isCompositePreset(preset)) {
+                                                                            toggleCompositePrompt(preset, prompt.identifier, checked);
+                                                                            return;
+                                                                        }
                                                                         let newOrder = preset.prompt_order;
                                                                         if (newOrder) {
                                                                             newOrder = newOrder.map(entry =>
@@ -2045,11 +2384,20 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
 
                                     <button
                                         type="button"
-                                        onClick={() => setAddEntryMenuOpen(true)}
+                                        onClick={() => {
+                                            if (isCompositePreset(preset)) {
+                                                // 缝合预设：再次打开缝合面板，继续从其他预设追加条目
+                                                autoSaveComposedIdRef.current = null;
+                                                setComposeEditingId(preset.id);
+                                                setComposeOpen(true);
+                                            } else {
+                                                setAddEntryMenuOpen(true);
+                                            }
+                                        }}
                                         className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[20px] bg-black px-4 text-xs font-bold text-white shadow-sm transition-all hover:bg-gray-800 hover:shadow-md active:scale-95 focus:outline-none"
                                     >
                                         <Plus size={15} strokeWidth={1.8} />
-                                        添加条目
+                                        {isCompositePreset(preset) ? "添加条目（缝合）" : "添加条目"}
                                     </button>
                                 </div>
                             </div>
@@ -2222,6 +2570,138 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                 </BottomSheet>
             )}
 
+            {promptGroupPickerOpen && activePreset && !isCompositePreset(activePreset) && (
+                <div
+                    className="fixed inset-0 z-[80] flex items-center justify-center bg-black/30 px-6"
+                    onClick={() => setPromptGroupPickerOpen(false)}
+                >
+                    <div
+                        className="flex w-full max-w-[300px] flex-col gap-2 rounded-2xl bg-white p-4 shadow-xl"
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="ts-15 font-bold text-gray-800">放入分组</span>
+                            <span className="ts-12 text-gray-400">已选 {actionableSelectedIds.size} 项</span>
+                        </div>
+                        <div className="flex max-h-[45vh] flex-col gap-1.5 overflow-y-auto">
+                            <button
+                                type="button"
+                                onClick={() => assignSelectedToGroup(null)}
+                                className="flex items-center gap-2 rounded-xl border border-black/10 px-3 py-2 text-left"
+                            >
+                                <span className="min-w-0 flex-1 truncate ts-13 text-gray-700">移出分组</span>
+                                <span className="shrink-0 ts-11 text-gray-400">不放入组</span>
+                            </button>
+                            {(activePreset.promptGroups ?? []).map(group => {
+                                const count = activePreset.prompts.filter(prompt => activePreset.promptGroupMap?.[prompt.identifier] === group.id).length;
+                                return (
+                                    <button
+                                        key={group.id}
+                                        type="button"
+                                        onClick={() => assignSelectedToGroup(group.id)}
+                                        className="flex items-center gap-2 rounded-xl border border-black/10 px-3 py-2 text-left"
+                                    >
+                                        <span className="min-w-0 flex-1 truncate ts-13 text-gray-700">{group.name}</span>
+                                        <span className="shrink-0 ts-11 text-gray-400">{count} 条</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        <div className="mt-1 flex justify-end gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setPromptGroupPickerOpen(false)}
+                                className="rounded-lg px-3 py-1.5 ts-13 text-gray-500"
+                            >
+                                取消
+                            </button>
+                            <button
+                                type="button"
+                                onClick={createGroupFromSelection}
+                                className="rounded-lg bg-[#8296aa] px-3 py-1.5 ts-13 font-bold text-white"
+                            >
+                                新建分组
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {pendingPresetImport && (
+                <div
+                    className="fixed inset-0 z-[80] flex items-center justify-center bg-black/30 px-6"
+                    onClick={() => setPendingPresetImport(null)}
+                >
+                    <div
+                        className="flex w-full max-w-[320px] flex-col gap-2 rounded-2xl bg-white p-4 shadow-xl"
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="ts-15 font-bold text-gray-800">选择要导入的预设</span>
+                            <span className="ts-12 text-gray-400">已选 {presetImportChecked.filter(Boolean).length}/{pendingPresetImport.length}</span>
+                        </div>
+                        <button
+                            type="button"
+                            className="self-start ts-12 font-bold text-[#8296aa]"
+                            onClick={() => {
+                                const allChecked = presetImportChecked.every(Boolean);
+                                setPresetImportChecked(pendingPresetImport.map(() => !allChecked));
+                            }}
+                        >
+                            {presetImportChecked.every(Boolean) ? "取消全选" : "全选"}
+                        </button>
+                        <div className="flex max-h-[45vh] flex-col gap-1.5 overflow-y-auto">
+                            {pendingPresetImport.map((item, index) => (
+                                <button
+                                    key={`${item.id}-${index}`}
+                                    type="button"
+                                    onClick={() => setPresetImportChecked((prev) => prev.map((value, i) => (i === index ? !value : value)))}
+                                    className="flex items-center gap-2 rounded-xl border border-black/10 px-3 py-2 text-left"
+                                >
+                                    <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border ${presetImportChecked[index] ? "border-[#8296aa] bg-[#8296aa] text-white" : "border-gray-300 text-transparent"}`}>
+                                        <Check size={11} strokeWidth={3} />
+                                    </span>
+                                    <span className="min-w-0 flex-1 truncate ts-13 text-gray-700">{item.name}</span>
+                                    <span className="shrink-0 ts-11 text-gray-400">{item.prompts.length} 条</span>
+                                </button>
+                            ))}
+                        </div>
+                        <div className="mt-1 flex justify-end gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setPendingPresetImport(null)}
+                                className="rounded-lg px-3 py-1.5 ts-13 text-gray-500"
+                            >
+                                取消
+                            </button>
+                            <button
+                                type="button"
+                                onClick={confirmBulkPresetImport}
+                                disabled={!presetImportChecked.some(Boolean)}
+                                className="rounded-lg bg-[#8296aa] px-3 py-1.5 ts-13 font-bold text-white disabled:opacity-40"
+                            >
+                                导入
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {composeOpen && (() => {
+                const editing = composeEditingId ? presets.find((preset) => preset.id === composeEditingId) : null;
+                const initial = editing?.composedFrom
+                    ? { name: editing.name, segments: editing.composedFrom.segments, parameterPresetId: editing.composedFrom.parameterPresetId }
+                    : undefined;
+                return (
+                    <PresetComposer
+                        presets={presets}
+                        initial={initial}
+                        onClose={() => { setComposeOpen(false); setComposeEditingId(null); autoSaveComposedIdRef.current = null; }}
+                        onAutoSave={autoSaveCompositePreset}
+                    />
+                );
+            })()}
+
             {stitchOpen && editingId && (() => {
                 const target = presets.find((preset) => preset.id === editingId);
                 const sourceChoices = presets.filter((preset) => preset.id !== editingId);
@@ -2309,7 +2789,25 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
             {/* ── 按 App 筛选弹窗 ── */}
             {appFilterOpen && editingId && (() => {
                 return (
-                    <BottomSheet title="按 App 筛选条目" onClose={() => setAppFilterOpen(false)}>
+                    <div className="modal-overlay" data-ui="modal" onClick={() => setAppFilterOpen(false)}>
+                        <div
+                            className="modal-dialog"
+                            data-ui="modal-dialog"
+                            style={{ width: "min(92%, 420px)", maxWidth: 420, maxHeight: "82vh", padding: 0, display: "flex", flexDirection: "column" }}
+                            onClick={(event) => event.stopPropagation()}
+                        >
+                            <div
+                                className="modal-header"
+                                data-ui="modal-header"
+                                style={{ flexDirection: "row", justifyContent: "space-between", padding: "14px 16px", borderBottom: "0.5px solid var(--c-panel-border)" }}
+                            >
+                                <button type="button" className="modal-header-btn modal-header-btn-muted" onClick={() => setAppFilterOpen(false)} aria-label="关闭">
+                                    <X size={18} />
+                                </button>
+                                <h3 className="modal-title">按 App 筛选条目</h3>
+                                <span style={{ width: 28 }} />
+                            </div>
+                            <div className="modal-body" data-ui="modal-body" style={{ padding: 16, textAlign: "left" }}>
                         <div className="flex flex-col gap-4">
                             {/* 选择 App 大类（可多选，不细分 minor / 起效范围） */}
                             <div>
@@ -2380,7 +2878,9 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                 </button>
                             )}
                         </div>
-                    </BottomSheet>
+                            </div>
+                        </div>
+                    </div>
                 );
             })()}
         </div>

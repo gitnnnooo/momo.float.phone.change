@@ -16,6 +16,7 @@ import { loadCharacters } from "@/lib/character-storage";
 import type { WorldBookConfig, WorldBookEntry, WorldBookFolder } from "@/lib/settings-types";
 import { SettingsContext } from "../phone-settings-app";
 import { BottomSheet, ConfirmDialog, TextExpandModal } from "@/components/ui/modal";
+import { Alert } from "@/components/ui/feedback";
 import { SwipeActionRow, useSwipeActions } from "@/components/ui/swipe-actions";
 import { notifyMascotPageContext } from "@/lib/mascot-events";
 
@@ -30,6 +31,17 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
     const [isLoaded, setIsLoaded] = useState(false);
     const [expandUid, setExpandUid] = useState<string | null>(null);
     const [importError, setImportError] = useState<string | null>(null);
+    // ── 全部世界书导入 / 导出 ──
+    const [ioNotice, setIoNotice] = useState<{ success: boolean; message: string } | null>(null);
+    const [pendingImport, setPendingImport] = useState<{ books: WorldBookConfig[]; folders: WorldBookFolder[] } | null>(null);
+    const [importChecked, setImportChecked] = useState<boolean[]>([]);
+    const bulkImportInputRef = useRef<HTMLInputElement>(null);
+
+    useEffect(() => {
+        if (!ioNotice) return;
+        const timer = window.setTimeout(() => setIoNotice(null), 3500);
+        return () => window.clearTimeout(timer);
+    }, [ioNotice]);
 
     const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -38,7 +50,10 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
     // Initial load
     useEffect(() => {
         const loaded = loadWorldBooks();
-        setFolders(loadWorldBookFolders());
+        const loadedFolders = loadWorldBookFolders();
+        setFolders(loadedFolders);
+        // 分组默认折叠
+        setCollapsedFolderIds(new Set(loadedFolders.map((folder) => folder.id)));
         if (loaded.length > 0) {
             setBooks(loaded);
             setActiveBookId(loaded[0]?.id || "");
@@ -286,11 +301,20 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
         persist(books.map(b => b.id === id ? { ...b, ...updates, updatedAt: Date.now() } : b));
     };
 
-    const addFolder = () => {
+    /** 长按菜单里新建分组：建好后直接把当前世界书移进去，并展开该分组 */
+    const createFolderAndAssign = (bookId: string) => {
         const name = window.prompt("新建世界书分组名称", `世界分组 ${folders.length + 1}`)?.trim();
         if (!name) return;
         const now = Date.now();
-        persistFolders([...folders, { id: `worldbook-folder-${now}-${Math.random().toString(36).slice(2, 6)}`, name, order: folders.length, createdAt: now, updatedAt: now }]);
+        const id = `worldbook-folder-${now}-${Math.random().toString(36).slice(2, 6)}`;
+        persistFolders([...folders, { id, name, order: folders.length, createdAt: now, updatedAt: now }]);
+        updateBook(bookId, { folderId: id });
+        setCollapsedFolderIds((previous) => {
+            const next = new Set(previous);
+            next.delete(id);
+            return next;
+        });
+        setFolderPickerBookId(null);
     };
 
     const renameFolder = (folder: WorldBookFolder) => {
@@ -495,6 +519,114 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
         reader.readAsText(file);
     };
 
+    // ── 全部世界书导入 / 导出 ──
+    const handleExportAll = async () => {
+        if (books.length === 0) {
+            setIoNotice({ success: false, message: "没有可导出的世界书" });
+            return;
+        }
+        try {
+            const { downloadFile } = await import("@/lib/download-utils");
+            const payload = {
+                type: "momo-worldbooks",
+                version: 1,
+                exportedAt: new Date().toISOString(),
+                folders: folders.map((folder) => ({ id: folder.id, name: folder.name })),
+                books,
+            };
+            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+            await downloadFile(blob, `worldbooks-${new Date().toISOString().slice(0, 10)}.json`);
+            setIoNotice({ success: true, message: `已导出 ${books.length} 本世界书` });
+        } catch (error) {
+            setIoNotice({ success: false, message: error instanceof Error ? error.message : "导出失败，请重试" });
+        }
+    };
+
+    const buildImportedBooks = (rawList: unknown[]): WorldBookConfig[] =>
+        rawList
+            .map((raw) => {
+                if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+                const obj = raw as Record<string, unknown>;
+                const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : "导入的世界书";
+                const book = createWorldBook(name);
+                if (typeof obj.description === "string") book.description = obj.description;
+                const rawEntries = Array.isArray(obj.entries)
+                    ? obj.entries
+                    : obj.entries && typeof obj.entries === "object"
+                        ? Object.values(obj.entries as Record<string, unknown>)
+                        : [];
+                book.entries = rawEntries
+                    .map((entry, index) => sanitizeEntryImport(entry, `${book.id}-import-${index}`))
+                    .filter((entry): entry is WorldBookEntry => !!entry);
+                if (typeof obj.folderId === "string") book.folderId = obj.folderId;
+                return book;
+            })
+            .filter((book): book is WorldBookConfig => !!book);
+
+    const handleBulkImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (bulkImportInputRef.current) bulkImportInputRef.current.value = "";
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (event) => {
+            try {
+                const parsed = JSON.parse(event.target?.result as string);
+                const rawBooks = Array.isArray(parsed) ? parsed : parsed?.books;
+                if (!Array.isArray(rawBooks)) throw new Error("文件里没有世界书列表");
+                const importedBooks = buildImportedBooks(rawBooks);
+                if (importedBooks.length === 0) throw new Error("未找到可导入的世界书");
+                const rawFolders: unknown[] = Array.isArray(parsed?.folders) ? parsed.folders : [];
+                const importedFolders: WorldBookFolder[] = rawFolders
+                    .filter((folder: unknown): folder is Record<string, unknown> => !!folder && typeof folder === "object")
+                    .map((folder) => {
+                        const now = Date.now();
+                        return {
+                            id: String(folder.id ?? ""),
+                            name: String(folder.name ?? "未命名分组"),
+                            order: 0,
+                            createdAt: now,
+                            updatedAt: now,
+                        };
+                    })
+                    .filter((folder) => folder.id !== "" && folder.name.trim() !== "");
+                setPendingImport({ books: importedBooks, folders: importedFolders });
+                setImportChecked(importedBooks.map(() => true));
+            } catch (error) {
+                setImportError(error instanceof Error ? error.message : "无法解析世界书文件，格式不正确。");
+            }
+        };
+        reader.readAsText(file);
+    };
+
+    const confirmBulkImport = () => {
+        if (!pendingImport) return;
+        const selected = pendingImport.books.filter((_, index) => importChecked[index]);
+        if (selected.length === 0) return;
+        // 分组按名称复用，找不到就新建；再把旧 folderId 映射到新 id
+        const folderMap = new Map<string, string>();
+        const nextFolders = [...folders];
+        pendingImport.folders.forEach((folder) => {
+            const existing = nextFolders.find((item) => item.name === folder.name);
+            if (existing) {
+                folderMap.set(folder.id, existing.id);
+                return;
+            }
+            const now = Date.now();
+            const id = `worldbook-folder-${now}-${Math.random().toString(36).slice(2, 6)}`;
+            nextFolders.push({ id, name: folder.name, order: nextFolders.length, createdAt: now, updatedAt: now });
+            folderMap.set(folder.id, id);
+        });
+        const imported = selected.map((book) => ({
+            ...book,
+            folderId: book.folderId ? folderMap.get(book.folderId) : undefined,
+        }));
+        persistFolders(nextFolders);
+        persist([...imported, ...books]);
+        setIoNotice({ success: true, message: `已导入 ${imported.length} 本世界书` });
+        setPendingImport(null);
+        setImportChecked([]);
+    };
+
     const updateEntry = (uid: string, updates: Partial<WorldBookEntry>) => {
         if (!activeBook) return;
         const newEntries = activeBook.entries.map(e => e.uid === uid ? { ...e, ...updates } : e);
@@ -507,43 +639,82 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
         if (editingUid === uid) setEditingUid(null);
     };
 
-    const renderBookCard = (book: WorldBookConfig) => (
-        <div
-            key={book.id}
-            className="ui-config-card min-w-0 cursor-pointer"
-            style={{ aspectRatio: "3 / 2", padding: "12px", justifyContent: "space-between" }}
-            role="button"
-            tabIndex={0}
-            aria-label={`编辑 ${book.name || "世界书"}`}
-            onClick={() => { setActiveBookId(book.id); setViewMode("detail"); }}
-            onKeyDown={(event) => {
-                if (event.target !== event.currentTarget) return;
-                if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
+    // ── 长按世界书卡片：选择分组 ──
+    const [folderPickerBookId, setFolderPickerBookId] = useState<string | null>(null);
+    const bookPressTimerRef = useRef<number | null>(null);
+    const bookPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+    const suppressBookClickRef = useRef(false);
+
+    const clearBookLongPress = () => {
+        if (bookPressTimerRef.current !== null) {
+            window.clearTimeout(bookPressTimerRef.current);
+            bookPressTimerRef.current = null;
+        }
+        bookPressOriginRef.current = null;
+    };
+
+    useEffect(() => () => clearBookLongPress(), []);
+
+    const startBookLongPress = (event: React.PointerEvent<HTMLDivElement>, bookId: string) => {
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+        clearBookLongPress();
+        suppressBookClickRef.current = false;
+        bookPressOriginRef.current = { x: event.clientX, y: event.clientY };
+        bookPressTimerRef.current = window.setTimeout(() => {
+            bookPressTimerRef.current = null;
+            suppressBookClickRef.current = true;
+            setFolderPickerBookId(bookId);
+            if (typeof navigator !== "undefined" && "vibrate" in navigator) navigator.vibrate?.(10);
+        }, 500);
+    };
+
+    const handleBookPressMove = (event: React.PointerEvent<HTMLDivElement>) => {
+        const origin = bookPressOriginRef.current;
+        if (!origin) return;
+        const dx = event.clientX - origin.x;
+        const dy = event.clientY - origin.y;
+        if (dx * dx + dy * dy > 64) clearBookLongPress();
+    };
+
+    const renderBookCard = (book: WorldBookConfig) => {
+        return (
+            <div
+                key={book.id}
+                className="ui-config-card min-w-0 cursor-pointer"
+                style={{ padding: "10px 12px" }}
+                role="button"
+                tabIndex={0}
+                aria-label={`编辑 ${book.name || "世界书"}`}
+                onPointerDown={(event) => startBookLongPress(event, book.id)}
+                onPointerMove={handleBookPressMove}
+                onPointerUp={clearBookLongPress}
+                onPointerCancel={clearBookLongPress}
+                onClick={() => {
+                    if (suppressBookClickRef.current) {
+                        suppressBookClickRef.current = false;
+                        return;
+                    }
                     setActiveBookId(book.id);
                     setViewMode("detail");
-                }
-            }}
-        >
+                }}
+                onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
+                    if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        setActiveBookId(book.id);
+                        setViewMode("detail");
+                    }
+                }}
+            >
             <div className="min-w-0 flex flex-col gap-1.5">
                 <div className="min-w-0 flex items-center gap-[6px]">
-                    <BookOpen size={16} className="shrink-0" />
-                    <span className="truncate text-[calc(14.4px*var(--app-text-scale,1))] font-bold leading-tight text-[var(--c-text-title)]">{book.name}</span>
+                    <span className="truncate text-[calc(14.4px*var(--app-text-scale,1))] leading-tight text-[var(--c-text-title)]">{book.name}</span>
                 </div>
                 <span className="menu-desc truncate">{book.description || `${book.entries?.length || 0} 个条目`}</span>
             </div>
-            <div className="flex items-end justify-between gap-2">
-                <label className="min-w-0 flex-1" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
-                    <span className="sr-only">移动到分组</span>
-                    <select className="worldbook-folder-select" value={folders.some((folder) => folder.id === book.folderId) ? book.folderId : ""} onChange={(event) => updateBook(book.id, { folderId: event.target.value || undefined })}>
-                        <option value="">未分组</option>
-                        {folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
-                    </select>
-                </label>
-                <ChevronLeft size={16} className="shrink-0 opacity-40" style={{ transform: "rotate(180deg)" }} />
-            </div>
         </div>
-    );
+        );
+    };
 
     if (!isLoaded) return null;
 
@@ -551,11 +722,21 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
         <div ref={wbContainerRef} className="flex flex-col gap-5 h-full">
             <input type="file" accept=".json" className="hidden" ref={fileInputRef} onChange={handleImport} />
             <input type="file" accept=".json" className="hidden" ref={entryFileInputRef} onChange={handleEntryImportFile} />
+            <input type="file" accept=".json" className="hidden" ref={bulkImportInputRef} onChange={handleBulkImportFile} />
+            {ioNotice && (
+                <Alert variant={ioNotice.success ? "success" : "danger"}>
+                    <AlertCircle size={16} />
+                    <span>{ioNotice.message}</span>
+                </Alert>
+            )}
             {viewMode === "list" ? (
                 <>
                     <div className="flex items-center">
                         <h2 className="m-0 mx-2 ts-28 font-bold italic leading-none text-black">Worldbooks</h2>
-                        <button type="button" className="worldbook-add-folder" onClick={addFolder}><FolderPlus size={15} />新建分组</button>
+                        <div className="flex items-center gap-2 ml-auto">
+                            <button type="button" className="worldbook-add-folder" style={{ marginLeft: 0 }} onClick={handleExportAll}><Download size={15} />导出全部</button>
+                            <button type="button" className="worldbook-add-folder" style={{ marginLeft: 0 }} onClick={() => bulkImportInputRef.current?.click()}><Upload size={15} />导入全部</button>
+                        </div>
                     </div>
 
                     {books.length === 0 ? (
@@ -574,7 +755,7 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
                     ) : (
                         <div className="worldbook-folder-list">
                             {folders.map((folder) => {
-                                const folderBooks = books.filter((book) => book.folderId === folder.id);
+                                const folderBooks = books.filter((book) => book.folderId === folder.id).sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
                                 const collapsed = collapsedFolderIds.has(folder.id);
                                 return (
                                     <section className="worldbook-folder-section" key={folder.id}>
@@ -585,24 +766,15 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
                                             <button type="button" onClick={() => renameFolder(folder)} aria-label={`重命名${folder.name}`}><Pencil size={13} /></button>
                                             <button type="button" onClick={() => removeFolder(folder)} aria-label={`删除${folder.name}`}><Trash2 size={13} /></button>
                                         </header>
-                                        {!collapsed && (folderBooks.length ? <div className="grid grid-cols-2 gap-3">{folderBooks.map(renderBookCard)}</div> : <p>这个分组还是空的，可在世界书卡片底部选择移入。</p>)}
+                                        {!collapsed && (folderBooks.length ? <div className="grid grid-cols-2 gap-3">{folderBooks.map(renderBookCard)}</div> : <p>这个分组还是空的，长按世界书卡片可移入。</p>)}
                                     </section>
                                 );
                             })}
                             {(() => {
                                 const knownIds = new Set(folders.map((folder) => folder.id));
-                                const ungrouped = books.filter((book) => !book.folderId || !knownIds.has(book.folderId));
-                                const collapsed = collapsedFolderIds.has("__ungrouped__");
-                                return (
-                                    <section className="worldbook-folder-section">
-                                        <header>
-                                            <button type="button" className="worldbook-folder-toggle" onClick={() => toggleFolder("__ungrouped__")}>
-                                                {collapsed ? <ChevronLeft size={15} /> : <ChevronDown size={15} />}<BookOpen size={16} /><strong>未分组</strong><span>{ungrouped.length}</span>
-                                            </button>
-                                        </header>
-                                        {!collapsed && (ungrouped.length ? <div className="grid grid-cols-2 gap-3">{ungrouped.map(renderBookCard)}</div> : <p>所有世界书都已经整理进分组。</p>)}
-                                    </section>
-                                );
+                                const ungrouped = books.filter((book) => !book.folderId || !knownIds.has(book.folderId)).sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+                                if (ungrouped.length === 0) return null;
+                                return <div className="grid grid-cols-2 gap-3">{ungrouped.map(renderBookCard)}</div>;
                             })()}
                         </div>
                     )}
@@ -992,6 +1164,95 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
                     </div>
                 </BottomSheet>
             )}
+
+            {pendingImport && (
+                <div className="modal-overlay" data-ui="modal" onClick={() => setPendingImport(null)}>
+                    <div className="modal-dialog" data-ui="modal-dialog" style={{ maxWidth: 340 }} onClick={(event) => event.stopPropagation()}>
+                        <div className="modal-header" data-ui="modal-header">
+                            <h3 className="modal-title">选择要导入的世界书</h3>
+                        </div>
+                        <div className="modal-body" data-ui="modal-body" style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: "50vh", overflowY: "auto", textAlign: "left" }}>
+                            <div className="flex items-center justify-between">
+                                <span className="menu-desc !mt-0">已选 {importChecked.filter(Boolean).length}/{pendingImport.books.length}</span>
+                                <button
+                                    type="button"
+                                    className="ui-link-btn"
+                                    onClick={() => {
+                                        const allSelected = importChecked.every(Boolean);
+                                        setImportChecked(pendingImport.books.map(() => !allSelected));
+                                    }}
+                                >
+                                    {importChecked.length > 0 && importChecked.every(Boolean) ? "取消全选" : "全选"}
+                                </button>
+                            </div>
+                            {pendingImport.books.map((book, index) => (
+                                <label key={index} className="flex items-center gap-2 cursor-pointer ts-13">
+                                    <input
+                                        type="checkbox"
+                                        checked={importChecked[index] ?? false}
+                                        onChange={(event) => setImportChecked((prev) => prev.map((value, i) => (i === index ? event.target.checked : value)))}
+                                    />
+                                    <span className="truncate flex-1">{book.name}</span>
+                                    <span className="menu-desc shrink-0 !mt-0">{book.entries.length} 条</span>
+                                </label>
+                            ))}
+                        </div>
+                        <div className="modal-footer" data-ui="modal-footer">
+                            <button className="ui-btn ui-btn-outline" onClick={() => setPendingImport(null)}>取消</button>
+                            <button className="ui-btn ui-btn-primary" onClick={confirmBulkImport}>导入</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {folderPickerBookId && (() => {
+                const book = books.find((b) => b.id === folderPickerBookId);
+                if (!book) return null;
+                return (
+                    <div className="modal-overlay" data-ui="modal" onClick={() => setFolderPickerBookId(null)}>
+                        <div className="modal-dialog" data-ui="modal-dialog" style={{ width: "fit-content", minWidth: 168, maxWidth: "75%", padding: "16px 18px" }} onClick={(event) => event.stopPropagation()}>
+                            <div className="modal-header" data-ui="modal-header">
+                                <h3 className="modal-title">移动到分组</h3>
+                            </div>
+                            <div className="modal-body" data-ui="modal-body" style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: "50vh", overflowY: "auto" }}>
+                                <button
+                                    type="button"
+                                    className="ui-btn ui-btn-outline w-full"
+                                    onClick={() => {
+                                        updateBook(book.id, { folderId: undefined });
+                                        setFolderPickerBookId(null);
+                                    }}
+                                >
+                                    未分组
+                                </button>
+                                {folders.map((folder) => (
+                                    <button
+                                        key={folder.id}
+                                        type="button"
+                                        className="ui-btn ui-btn-outline w-full"
+                                        onClick={() => {
+                                            updateBook(book.id, { folderId: folder.id });
+                                            setFolderPickerBookId(null);
+                                        }}
+                                    >
+                                        {folder.name}
+                                    </button>
+                                ))}
+                                <button
+                                    type="button"
+                                    className="ui-btn ui-btn-primary w-full"
+                                    onClick={() => createFolderAndAssign(book.id)}
+                                >
+                                    <FolderPlus size={16} /> 新建分组
+                                </button>
+                            </div>
+                            <div className="modal-footer" data-ui="modal-footer">
+                                <button className="ui-btn ui-btn-outline" onClick={() => setFolderPickerBookId(null)}>取消</button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
 
             {expandUid && (() => {
                 const entry = activeBook?.entries?.find(e => e.uid === expandUid);

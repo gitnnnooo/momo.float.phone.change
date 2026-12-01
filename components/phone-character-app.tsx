@@ -38,6 +38,7 @@ import {
   type CharacterWorldGroup,
 } from "@/lib/character-world-storage";
 import { WorldTabStrip, WorldCaseSheet, NewWorldSheet } from "@/components/character/world-tabs";
+import { AvatarCropDialog } from "@/components/ui/avatar-crop-dialog";
 import { RelationLinkDialog, RelationPairSheet } from "@/components/character/relation-dialogs";
 import { loadMomentsConfig, saveMomentsConfig } from "@/lib/moments-storage";
 import type { CanvasBgItem } from "@/lib/character-types";
@@ -2256,6 +2257,7 @@ function CharArchiveView({
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [urlInput, setUrlInput] = useState("");
   const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarCropSrc, setAvatarCropSrc] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   // Ctrl+滚轮缩放：React 把 wheel 注册成被动监听，onWheel 里 preventDefault 不生效，
@@ -2611,8 +2613,14 @@ function CharArchiveView({
               disabled={avatarBusy}
               onChange={async (e) => {
                 const file = e.target.files?.[0];
-                if (file) await handleAvatarFile(file);
                 e.target.value = "";
+                if (!file) return;
+                try {
+                  setAvatarCropSrc(await readFileAsDataUrl(file));
+                } catch (error) {
+                  console.error("Failed to read character avatar", error);
+                  onNotice("读取图片失败，请更换图片");
+                }
               }}
             />
             {isEditing && (
@@ -2771,6 +2779,16 @@ function CharArchiveView({
                       {label}
                     </button>
                   ))}
+                </div>
+              </div>
+              <div>
+                <div className="char-wall-settings-label">CHAT AVATAR</div>
+                <div className="char-wall-circle-avatar">
+                  {avatar ? (
+                    <img src={avatar} alt="聊天头像效果" draggable={false} />
+                  ) : (
+                    <CharAvatarFallback name={name || char.name} size="100%" />
+                  )}
                 </div>
               </div>
             </div>
@@ -2966,6 +2984,27 @@ function CharArchiveView({
       ) : undefined}
     >
       {archiveFrame}
+
+      {avatarCropSrc && (
+        <AvatarCropDialog
+          src={avatarCropSrc}
+          title="调整角色头像"
+          aspectRatio={3 / 4}
+          shape="rect"
+          outputSize={480}
+          showCirclePreview
+          onCancel={() => setAvatarCropSrc(null)}
+          onConfirm={async (dataUrl) => {
+            setAvatarCropSrc(null);
+            try {
+              await handleAvatarFile(await dataUrlToFile(dataUrl));
+            } catch (error) {
+              console.error("Failed to apply cropped avatar", error);
+              onNotice(error instanceof Error ? error.message : "图片处理失败，请更换图片");
+            }
+          }}
+        />
+      )}
 
       {showSaveVersionConfirm && (
         <div className="fixed inset-0 z-[10020] flex items-center justify-center bg-black/45 px-5" role="dialog" aria-modal="true" aria-label="保存角色卡">
@@ -3277,6 +3316,11 @@ function readFileAsDataUrl(file: File): Promise<string> {
     reader.onerror = () => reject(reader.error || new Error("读取图片失败"));
     reader.readAsDataURL(file);
   });
+}
+
+async function dataUrlToFile(dataUrl: string): Promise<File> {
+  const blob = await (await fetch(dataUrl)).blob();
+  return new File([blob], "avatar.webp", { type: blob.type || "image/webp" });
 }
 
 function loadDataUrlImage(dataUrl: string): Promise<HTMLImageElement> {

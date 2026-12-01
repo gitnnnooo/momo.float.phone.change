@@ -32,8 +32,8 @@ export function ImageBackupPanel({ selection, onChange, attached, onAttach, disa
   return <div className="image-backup-panel">
     <button type="button" className="menu-item" disabled={blocked} onClick={()=>file.current?.click()}><Upload size={18}/><span className="menu-label-group"><span className="menu-label">图片专项数据导入</span><span className="menu-desc">选择文件，自动匹配并补回原位置；换设备时先导入常规备份</span></span></button>
     <input ref={file} type="file" accept=".zip,application/zip" hidden aria-label="选择图片专项备份文件" onChange={event=>{const selected=event.currentTarget.files?.[0];event.currentTarget.value="";void importFile(selected);}}/>
-    <div className="image-backup-body">
-      <h3>图片专项备份</h3>
+    <details className="image-backup-body">
+      <summary className="image-backup-summary"><h3>图片专项备份</h3></summary>
       <fieldset disabled={blocked}><legend>图片模块</legend><div className="image-backup-modules">{Object.entries(IMAGE_BACKUP_MODULES).map(([id,label])=><label key={id}><input type="checkbox" checked={selection.modules.includes(id as keyof typeof IMAGE_BACKUP_MODULES)} onChange={event=>change({...selection,modules:event.target.checked?[...selection.modules,id as keyof typeof IMAGE_BACKUP_MODULES]:selection.modules.filter(value=>value!==id)})}/>{label}</label>)}</div></fieldset>
       <fieldset disabled={blocked||!selection.modules.includes("chat")}><legend>聊天模块图片范围</legend>
         <div className="image-backup-modules"><label><input type="checkbox" checked={selection.chat} onChange={event=>change({...selection,chat:event.target.checked})}/>聊天图片</label><label><input type="checkbox" checked={selection.moments} onChange={event=>change({...selection,moments:event.target.checked})}/>朋友圈图片</label></div>
@@ -52,6 +52,6 @@ export function ImageBackupPanel({ selection, onChange, attached, onAttach, disa
       <p className="menu-desc">勾选后，下方“导出备份”会加入这里选择的图片，文件会增大。</p>
       {status&&<p role="status">{status}</p>}{error&&<p className="image-backup-error" role="alert">{error}</p>}
       {ready&&<button type="button" className="ui-btn ui-btn-primary" disabled={blocked} onClick={()=>void downloadFile(ready.blob,ready.name).catch(cause=>setError(cause instanceof Error?cause.message:"保存失败，请重试。"))}>保存图片备份文件（{formatBytes(ready.blob.size)}）</button>}
-    </div>
+    </details>
   </div>;
 }

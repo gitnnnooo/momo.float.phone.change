@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useRef, useMemo, useDeferredValue, useSyncExternalStore } from "react";
-import { loadChatContacts, ChatContact, createOrGetSession, ChatSession, addChatContact, pushChatMessage, loadChatMessages, resolveChatCharacterAvatar } from "@/lib/chat-storage";
+import { loadChatContacts, ChatContact, createOrGetSession, ChatSession, addChatContact, pushChatMessage, loadChatMessages, resolveChatCharacterAvatar, removeChatContact } from "@/lib/chat-storage";
 import {
     CHAT_SCOPE_UPDATED_EVENT,
     characterMatchesChatScope,
@@ -27,7 +27,7 @@ import { kvSet } from "@/lib/kv-db";
 import { scrollElementWithinContainer } from "@/lib/dom-scroll";
 import { ChatFallbackAvatar } from "./chat-fallback-avatar";
 import { ContactProfilePage } from "./contact-profile-page";
-import { addChatAltAccountFriend, findChatAltAccount } from "@/lib/chat-alt-account-storage";
+import { addChatAltAccountFriend, findChatAltAccount, removeChatAltAccountFriend } from "@/lib/chat-alt-account-storage";
 import {
     DEFAULT_MASCOT_AVATAR,
     getMascotSettingsSnapshot,
@@ -35,6 +35,102 @@ import {
     subscribeMascotSettings,
     updateMascotSettings,
 } from "@/lib/mascot-settings";
+
+/** 联系人卡片：左滑露出「删除」按钮 */
+function SwipeContactCard({ onOpen, onDelete, children }: { onOpen: () => void; onDelete: () => void; children: React.ReactNode }) {
+    const DELETE_WIDTH = 72;
+    const [offset, setOffset] = useState(0);
+    const [dragging, setDragging] = useState(false);
+    const offsetRef = useRef(0);
+    const swipeRef = useRef<{ startX: number; startY: number; axis: "x" | "y" | null; openOffset: number } | null>(null);
+    const suppressClickRef = useRef(false);
+
+    const applyOffset = (value: number) => {
+        offsetRef.current = value;
+        setOffset(value);
+    };
+
+    const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+        if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+        suppressClickRef.current = false;
+        swipeRef.current = { startX: event.clientX, startY: event.clientY, axis: null, openOffset: offsetRef.current };
+        try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+    };
+
+    const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+        const swipe = swipeRef.current;
+        if (!swipe) return;
+        const dx = event.clientX - swipe.startX;
+        const dy = event.clientY - swipe.startY;
+        if (!swipe.axis) {
+            if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+                swipe.axis = "x";
+                setDragging(true);
+            } else if (Math.abs(dy) > 8) {
+                swipe.axis = "y";
+            }
+        }
+        if (swipe.axis !== "x") return;
+        applyOffset(Math.min(0, Math.max(-DELETE_WIDTH, swipe.openOffset + dx)));
+    };
+
+    const handlePointerUp = () => {
+        const swipe = swipeRef.current;
+        swipeRef.current = null;
+        if (swipe?.axis !== "x") return;
+        setDragging(false);
+        applyOffset(offsetRef.current <= -DELETE_WIDTH / 2 ? -DELETE_WIDTH : 0);
+        // 左滑松手后浏览器还会补发一次 click，拦掉避免误进资料页
+        suppressClickRef.current = true;
+        window.setTimeout(() => { suppressClickRef.current = false; }, 300);
+    };
+
+    return (
+        <div className="chat-session-swipe" style={{ overflow: offset !== 0 || dragging ? "hidden" : "visible" }}>
+            <button
+                type="button"
+                className="chat-session-delete"
+                aria-label="删除该联系人"
+                style={{
+                    opacity: offset < 0 || dragging ? 1 : 0,
+                    pointerEvents: offset < 0 ? "auto" : "none",
+                }}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    onDelete();
+                }}
+            >
+                删除
+            </button>
+            <div
+                className="minimal-list-item glass-list-card"
+                style={{
+                    position: "relative",
+                    zIndex: 1,
+                    transform: `translateX(${offset}px)`,
+                    transition: dragging ? "none" : "transform 0.2s ease",
+                }}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerCancel={() => { swipeRef.current = null; setDragging(false); suppressClickRef.current = false; }}
+                onClick={() => {
+                    if (suppressClickRef.current) {
+                        suppressClickRef.current = false;
+                        return;
+                    }
+                    if (offsetRef.current !== 0) {
+                        applyOffset(0);
+                        return;
+                    }
+                    onOpen();
+                }}
+            >
+                {children}
+            </div>
+        </div>
+    );
+}
 
 type ChatContactsListProps = {
     onCloseApp: () => void;
@@ -220,6 +316,14 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
     const getCharForRequest = (req: FriendRequest) =>
         chars.find(c => c.id === req.characterId);
 
+    /** 删除联系人：只移出通讯录，聊天记录保留 */
+    const handleDeleteContact = (contact: ChatContact) => {
+        const altAccount = findChatAltAccount(chatScope.chatAccountId);
+        if (altAccount) removeChatAltAccountFriend(altAccount.id, contact.characterId);
+        else removeChatContact(contact.characterId);
+        refresh();
+    };
+
     const profileCharacter = contacts.find(contact => contact.characterId === profileCharacterId)?.char;
     if (profileCharacter) return <ContactProfilePage key={profileCharacter.id} character={profileCharacter}
         onBack={() => setProfileCharacterId(null)}
@@ -297,10 +401,10 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
                 {/* New Friends entry */}
                 <div className="mb-3 mt-2">
                     <div
-                        className="minimal-list-item"
+                        className="minimal-list-item glass-list-card"
                         onClick={() => pendingRequests.length > 0 && setShowRequestList(true)}
                     >
-                        <div className="w-[48px] h-[48px] rounded-full bg-[var(--c-icon,#8a8a8e)] flex items-center justify-center shrink-0">
+                        <div className="w-[42px] h-[42px] rounded-full bg-[var(--c-icon,#8a8a8e)] flex items-center justify-center shrink-0">
                             <svg width={24} height={24} viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
                                 <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
                                 <circle cx="9" cy="7" r="4" />
@@ -308,7 +412,7 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
                                 <line x1="22" y1="11" x2="16" y2="11" />
                             </svg>
                         </div>
-                        <div className="flex-1 overflow-hidden h-[48px] flex flex-col justify-center">
+                        <div className="flex-1 overflow-hidden h-[40px] flex flex-col justify-center">
                             <div className="ts-16 font-medium text-[var(--c-text-title)]">新的朋友</div>
                         </div>
                         {pendingRequests.length > 0 && (
@@ -319,12 +423,11 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
 
                 {mascotSettings.chatEnabled && (
                     <div className="mb-3">
-                        <div className="minimal-list-item" onClick={onSelectMascot}>
-                            <div className="minimal-avatar-wrapper bg-white">
+                        <div className="minimal-list-item glass-list-card" onClick={onSelectMascot}>
+                            <div className="minimal-avatar-wrapper chat-list-avatar bg-white">
                                 <img src={mascotAvatarUrl} className="w-full h-full object-contain rounded-full p-[2px]" alt="" />
-                                <span className="minimal-online-dot" />
                             </div>
-                            <div className="flex-1 overflow-hidden h-[48px] flex flex-col justify-center gap-1">
+                            <div className="flex-1 overflow-hidden h-[40px] flex flex-col justify-center gap-1">
                                 <div className="ts-16 font-medium text-[var(--c-text-title)] truncate">{mascotSettings.nickname || "AI助手"}</div>
                                 <div className="ts-13 text-[var(--c-text)] opacity-80 truncate font-normal">内置创作助手</div>
                             </div>
@@ -338,29 +441,29 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
                         <span className="menu-desc">暂无联系人，去消息页右上角添加吧</span>
                     </div>
                 ) : (
-                    <div className="flex flex-col gap-1">
+                    <div className="flex flex-col gap-3">
                         {indexLetters.map(letter => (
-                            <div key={letter} ref={el => { sectionRefs.current[letter] = el; }} className="flex flex-col gap-0">
+                            <div key={letter} ref={el => { sectionRefs.current[letter] = el; }} className="flex flex-col gap-2">
                                 <div className="contact-letter-header text-[var(--c-icon)] py-2 ts-13 pl-1 font-semibold">{letter}</div>
                                 {grouped[letter].map(c => {
                                     const char = c.char!;
                                     return (
-                                        <div
+                                        <SwipeContactCard
                                             key={c.id}
-                                            onClick={() => {
+                                            onOpen={() => {
                                                 if (selectForShare) onSelectSession(createOrGetSession(char.id));
                                                 else setProfileCharacterId(char.id);
                                             }}
-                                            className="minimal-list-item"
+                                            onDelete={() => handleDeleteContact(c)}
                                         >
-                                            <div className="minimal-avatar-wrapper">
+                                            <div className="minimal-avatar-wrapper chat-list-avatar">
                                                 {resolveChatCharacterAvatar(char) ? (
                                                     <img src={resolveChatCharacterAvatar(char)} className="w-full h-full object-cover rounded-full" alt="" />
                                                 ) : (
                                                     <ChatFallbackAvatar className="rounded-full" />
                                                 )}
                                             </div>
-                                            <div className="flex-1 overflow-hidden h-[48px] flex flex-col justify-center gap-1">
+                                            <div className="flex-1 overflow-hidden h-[40px] flex flex-col justify-center gap-1">
                                                 <div className="ts-16 font-medium text-[var(--c-text-title)] truncate">
                                                     {char.name || "UNNAMED"}
                                                 </div>
@@ -368,7 +471,7 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
                                                     {latestPost[char.id] || "暂无动态"}
                                                 </div>
                                             </div>
-                                        </div>
+                                        </SwipeContactCard>
                                     );
                                 })}
                             </div>
