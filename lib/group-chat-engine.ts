@@ -1169,7 +1169,7 @@ export type GroupOfflineChatCompletionResult = ParsedOfflineResponse & {
 export async function generateGroupOfflineChatCompletion(
     session: ChatSession,
     history: ChatMessage[],
-    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void },
+    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void; continuationHint?: string },
 ): Promise<GroupOfflineChatCompletionResult> {
     const { llmMessages, config, preset, regexes } = await buildGroupChatPromptMessages(
         session,
@@ -1180,6 +1180,10 @@ export async function generateGroupOfflineChatCompletion(
             disableTools: true,
         },
     );
+    // 「继续生成」（空输入）：补充当前时间、距上一轮线下的间隔与最近线上聊天
+    if (options?.continuationHint?.trim()) {
+        llmMessages.push({ role: "user", content: options.continuationHint.trim() });
+    }
     const summaryTag = preset?.story_summary_tag?.trim() || "summary";
     const thinkingTag = preset?.thinking_tag?.trim() || "thinking";
     const offlineTagEnabled = preset?.offline_thinking_enabled === true;

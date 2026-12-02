@@ -2175,7 +2175,7 @@ export type OfflineChatCompletionResult = ParsedOfflineResponse & {
 export async function generateOfflineChatCompletion(
     session: ChatSession,
     history: ChatMessage[],
-    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void },
+    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void; continuationHint?: string },
 ): Promise<OfflineChatCompletionResult> {
     const { llmMessages, character, config, preset, regexes, userIdentity } = await buildChatPromptMessages(
         session,
@@ -2185,6 +2185,11 @@ export async function generateOfflineChatCompletion(
             excludeOfflineSessionId: session.id,
         },
     );
+    // 「继续生成」（空输入）：补充当前时间、距上一轮线下的间隔与最近线上聊天，
+    // 避免只续接最后一段线下内容。以 user 角色发送，模型才会真正据此开启新场景。
+    if (options?.continuationHint?.trim()) {
+        llmMessages.push({ role: "user", content: options.continuationHint.trim() });
+    }
     const summaryTag = preset?.story_summary_tag?.trim() || "summary";
     const thinkingTag = preset?.thinking_tag?.trim() || "thinking";
     const offlineTagEnabled = preset?.offline_thinking_enabled === true;

@@ -61,6 +61,29 @@ function resolveOne(preset: PresetConfig, byId: Map<string, PresetConfig>, seen:
         }
     }
 
+    // 保留在缝合预设里手动拖出的顺序：已保存的 prompt_order 优先，新出现的条目按段顺序追加
+    if (preset.prompt_order?.length) {
+        const savedOrder = new Map<string, number>();
+        preset.prompt_order.forEach((entry, index) => {
+            if (!savedOrder.has(entry.identifier)) savedOrder.set(entry.identifier, index);
+        });
+        const ordered = prompts.map((prompt, index) => ({ prompt, entry: promptOrder[index], index }));
+        ordered.sort((a, b) => {
+            const ai = savedOrder.get(a.prompt.identifier);
+            const bi = savedOrder.get(b.prompt.identifier);
+            if (ai !== undefined && bi !== undefined) return ai - bi;
+            if (ai !== undefined) return -1;
+            if (bi !== undefined) return 1;
+            return a.index - b.index;
+        });
+        prompts.length = 0;
+        promptOrder.length = 0;
+        ordered.forEach(({ prompt, entry }) => {
+            prompts.push(prompt);
+            promptOrder.push(entry);
+        });
+    }
+
     // 生成参数跟随指定源预设（找不到时退回第一个源预设）
     const parameterSourceRaw = byId.get(definition.parameterPresetId)
         ?? byId.get(definition.segments[0]?.presetId ?? "");

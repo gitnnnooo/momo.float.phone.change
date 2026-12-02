@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback, useContext, type PointerEvent as ReactPointerEvent } from "react";
-import { Plus, Play, Pause, AlertCircle, RefreshCw, FileEdit, Trash2, Copy, X, Check, Upload, Download, List } from "lucide-react";
+import { Plus, Play, Pause, AlertCircle, RefreshCw, Trash2, Copy, X, Check, Upload, Download, List } from "lucide-react";
 import { SettingsContext } from "../phone-settings-app";
 import type { VoiceApiConfig } from "@/lib/settings-types";
 import { loadVoiceConfigs, saveVoiceConfigs } from "@/lib/settings-storage";
@@ -890,16 +890,6 @@ export function VoiceSettings() {
                                     className="ui-link-btn"
                                 >
                                     <Copy size={13} />
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={(event) => {
-                                        event.stopPropagation();
-                                        setEditingId(config.id);
-                                    }}
-                                    className="ui-link-btn"
-                                >
-                                    <FileEdit size={13} />
                                 </button>
                                 <button
                                     type="button"

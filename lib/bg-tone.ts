@@ -162,6 +162,36 @@ async function detectElementColor(el: HTMLElement): Promise<RgbColor | null> {
   return null;
 }
 
+/**
+ * 检测元素真正的「铺底」颜色，用于系统状态栏背景。
+ * 与 detectElementColor 的区别：后者取渐变色首色（页面顶部的亮部），适合判断图标对比度；
+ * 这里优先取实际铺满页面的底色（背景图取样 > 纯色底 > 渐变色），
+ * 让状态栏与当前页面整体背景保持一致。
+ */
+async function detectElementSurfaceColor(el: HTMLElement): Promise<RgbColor | null> {
+  const style = getComputedStyle(el);
+  const bgImage = style.backgroundImage;
+
+  const imageUrl = firstBackgroundImageUrl(bgImage);
+  if (imageUrl) {
+    const sampled = await sampleImageColor(imageUrl);
+    if (sampled) {
+      const overlay = firstGradientColor(bgImage);
+      return overlay ? composite(overlay, sampled) : sampled;
+    }
+  }
+
+  const backgroundColor = parseCssColor(style.backgroundColor);
+  if (backgroundColor && backgroundColor.a > 0) {
+    return composite(backgroundColor, { r: 255, g: 255, b: 255 });
+  }
+
+  const gradient = firstGradientColor(bgImage);
+  if (gradient) return composite(gradient, { r: 255, g: 255, b: 255 });
+
+  return null;
+}
+
 /** 检测任意 DOM 元素的视觉背景亮度。 */
 export async function detectElementTone(el: HTMLElement): Promise<"light" | "dark"> {
   const color = await detectElementColor(el);
@@ -192,12 +222,20 @@ function findBgElements(shell: HTMLElement, activeApp: string | null): HTMLEleme
   ];
 
   const found: HTMLElement[] = [];
+  // 被上层遮挡的元素取到的是看不见的颜色（如左滑删除按钮的红色底），需要排除
+  const isCovered = (el: HTMLElement): boolean => {
+    const rect = el.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + Math.min(rect.height / 2, 24);
+    const hit = document.elementFromPoint(x, y);
+    return !!hit && hit !== el && !el.contains(hit);
+  };
   for (const sel of selectors) {
     const elements = Array.from(shell.querySelectorAll(sel)) as HTMLElement[];
     for (const el of elements) {
       const style = getComputedStyle(el);
       const visible = style.display !== "none" && style.visibility !== "hidden" && el.getClientRects().length > 0;
-      if (visible && !found.includes(el)) found.push(el);
+      if (visible && !isCovered(el) && !found.includes(el)) found.push(el);
     }
   }
   return found;
@@ -217,6 +255,12 @@ export async function updateStatusBarTone(shell: HTMLElement, activeApp: string 
     color = await detectElementColor(el);
     if (color || updateId !== latestToneUpdate) break;
   }
+  // 状态栏底色单独取页面铺底颜色（不受顶部渐变高光影响）
+  let surfaceColor: RgbColor | null = null;
+  for (const el of elements) {
+    surfaceColor = await detectElementSurfaceColor(el);
+    if (surfaceColor || updateId !== latestToneUpdate) break;
+  }
   color ||= parseCssColor(getComputedStyle(document.documentElement).getPropertyValue("--c-page-body-bg"));
   if (updateId !== latestToneUpdate) return;
   const resolvedColor = color || { r: 248, g: 247, b: 242 };
@@ -229,6 +273,7 @@ export async function updateStatusBarTone(shell: HTMLElement, activeApp: string 
 
   // Drive the browser/PWA status-bar background to follow the actual page color.
   // Chrome/Edge use this meta tag for the Android status bar in standalone/minimal-ui.
+  // 用铺底色而不是顶部高光色，状态栏才能和页面背景保持一体。
   if (typeof document !== "undefined") {
     let meta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
     if (!meta) {
@@ -236,6 +281,6 @@ export async function updateStatusBarTone(shell: HTMLElement, activeApp: string 
       meta.name = "theme-color";
       document.head.appendChild(meta);
     }
-    meta.content = toHex(resolvedColor);
+    meta.content = toHex(surfaceColor || resolvedColor);
   }
 }

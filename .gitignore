@@ -34,3 +34,7 @@ tools/weixin-local-assistant/config.txt
 *.ts.net.crt
 *.ts.net.key
 /public/models/world-builder/
+
+# 本地 APK 打包与签名产物（含签名密钥，禁止提交）
+apk-build/
+*.keystore

@@ -661,11 +661,14 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
         // 始终使用未变换的纯净布局坐标：优先使用 state 中的位置，若初始未拖拽则取 offsetLeft / offsetTop（不受 CSS transform 影响）
         const left = currentPos ? currentPos.left : button.offsetLeft;
         const top = currentPos ? currentPos.top : button.offsetTop;
+        // 悬浮键已改成窄长条，边界按真实尺寸计算
+        const width = button.offsetWidth || 56;
+        const height = button.offsetHeight || 56;
         return {
             left,
             top,
-            maxLeft: Math.max(12, parentRect.width - 56 - 12),
-            maxTop: Math.max(12, parentRect.height - 56 - 12),
+            maxLeft: Math.max(12, parentRect.width - width - 12),
+            maxTop: Math.max(12, parentRect.height - height - 12),
             parentWidth: parentRect.width,
             parentHeight: parentRect.height,
         };
@@ -729,7 +732,8 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                 const currentX = drag.left + (event.clientX - drag.startClientX);
                 const currentTop = drag.top + (event.clientY - drag.startClientY);
                 const isLeft = currentX < midX;
-                const snappedLeft = isLeft ? 18 : Math.max(18, bounds.parentWidth - 56 - 18);
+                const barWidth = event.currentTarget.offsetWidth || 15;
+                const snappedLeft = isLeft ? 0 : Math.max(0, bounds.parentWidth - barWidth);
                 const snappedTop = clampFloatingPosition(currentTop, bounds.maxTop);
                 const newPos = { left: snappedLeft, top: snappedTop };
                 setFloatingPosition(newPos);

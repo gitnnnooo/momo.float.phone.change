@@ -2,7 +2,7 @@
 
 import { OPEN_FLOATING_TOOL } from "@/lib/roleplay-discussion";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type CSSProperties } from "react";
-import { BookOpen, Check, ChevronDown, Code2, FlaskConical, ImageIcon, Loader2, RefreshCw, SlidersHorizontal, UserRound, X } from "lucide-react";
+import { Check, ChevronDown, FlaskConical, Loader2, RefreshCw, SlidersHorizontal, UserRound, X } from "lucide-react";
 import { CHAT_APP_SETTINGS_UPDATED_EVENT, loadChatAppSettings } from "@/lib/chat-storage";
 import {
     getFloatingDockState,
@@ -64,6 +64,27 @@ function getStatusSafeTop(element: HTMLElement): number {
     return Math.max(72, (Number.isFinite(safeAreaTop) ? safeAreaTop : 48) + 18);
 }
 
+const QUICK_ACTION_SECTIONS_KEY = "ai_phone_quick_action_sections_v1";
+type QuickSectionId = "textApi" | "imageApi" | "worldBook";
+type QuickSectionState = Record<QuickSectionId, boolean>;
+
+function loadQuickSectionState(): QuickSectionState {
+    const fallback: QuickSectionState = { textApi: false, imageApi: false, worldBook: false };
+    if (typeof window === "undefined") return fallback;
+    try {
+        const raw = window.localStorage.getItem(QUICK_ACTION_SECTIONS_KEY);
+        if (!raw) return fallback;
+        const parsed = JSON.parse(raw) as Partial<QuickSectionState>;
+        return {
+            textApi: !!parsed.textApi,
+            imageApi: !!parsed.imageApi,
+            worldBook: !!parsed.worldBook,
+        };
+    } catch {
+        return fallback;
+    }
+}
+
 export function QuickActionFloat({ combined = false }: { combined?: boolean } = {}) {
     const [enabled, setEnabled] = useState(false);
     const [open, setOpen] = useState(false);
@@ -87,6 +108,7 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
     const [draggingFloatingButton, setDraggingFloatingButton] = useState(false);
     const [floatingDockEnabled, setFloatingDockEnabled] = useState(false);
     const [promptViewerEnabled, setPromptViewerEnabled] = useState(false);
+    const [sectionOpen, setSectionOpen] = useState<QuickSectionState>(loadQuickSectionState);
     const dockState = useSyncExternalStore(subscribeFloatingDockState, getFloatingDockState, getFloatingDockState);
     const layerRef = useRef<HTMLDivElement | null>(null);
     const floatingButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -99,6 +121,20 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
             collapseFloatingDock();
         }
     }, [floatingDockEnabled]);
+
+    /** 记住各区块的折叠/展开状态，关闭面板再打开仍保持一致 */
+    const handleSectionToggle = useCallback((id: QuickSectionId, nextOpen: boolean) => {
+        setSectionOpen(prev => {
+            if (prev[id] === nextOpen) return prev;
+            const next = { ...prev, [id]: nextOpen };
+            try {
+                window.localStorage.setItem(QUICK_ACTION_SECTIONS_KEY, JSON.stringify(next));
+            } catch {
+                // 忽略存储失败
+            }
+            return next;
+        });
+    }, []);
 
     const reloadData = useCallback(() => {
         const nextCharacters = loadCharacters();
@@ -180,7 +216,8 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
         if (!layer) return;
         const apply = () => {
             const rect = layer.getBoundingClientRect();
-            clampFloatingDockAnchor(rect.width, rect.height);
+            // 两个悬浮键都是 15px 宽的贴边条，按长条尺寸重新吸附
+            clampFloatingDockAnchor(rect.width, rect.height, { size: 15, edge: 0 });
         };
         apply();
         window.addEventListener("resize", apply);
@@ -432,11 +469,14 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
         // 始终使用未变换的纯净布局坐标：优先使用 state 中的位置，若初始未拖拽则取 offsetLeft / offsetTop（不受 CSS transform 影响）
         const left = currentPos ? currentPos.left : button.offsetLeft;
         const top = currentPos ? currentPos.top : button.offsetTop;
+        // 悬浮键已改成窄长条，边界按真实尺寸计算，贴边时才不会被当成 56px 的圆球
+        const width = button.offsetWidth || 56;
+        const height = button.offsetHeight || 56;
         return {
             left,
             top,
-            maxLeft: Math.max(12, parentRect.width - 56 - 12),
-            maxTop: Math.max(12, parentRect.height - 56 - 12),
+            maxLeft: Math.max(12, parentRect.width - width - 12),
+            maxTop: Math.max(12, parentRect.height - height - 12),
             parentWidth: parentRect.width,
             parentHeight: parentRect.height,
         };
@@ -501,7 +541,8 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
                 const currentX = drag.left + (event.clientX - drag.startClientX);
                 const currentTop = drag.top + (event.clientY - drag.startClientY);
                 const isLeft = currentX < midX;
-                const snappedLeft = isLeft ? 18 : Math.max(18, bounds.parentWidth - 56 - 18);
+                const barWidth = event.currentTarget.offsetWidth || 15;
+                const snappedLeft = isLeft ? 0 : Math.max(0, bounds.parentWidth - barWidth);
                 const snappedTop = clampFloatingPosition(currentTop, bounds.maxTop);
                 const newPos = { left: snappedLeft, top: snappedTop };
                 setFloatingPosition(newPos);
@@ -697,68 +738,101 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
                             </label>
                         ) : null}
 
-                        <section className="quick-action-section" data-disabled={characterDisabled ? "" : undefined}>
-                            <div className="quick-action-section-heading">
-                                <span><Code2 size={16} />文字 API</span>
+                        <details className="quick-action-section quick-action-collapsible" open={sectionOpen.textApi} onToggle={event => handleSectionToggle("textApi", event.currentTarget.open)} data-disabled={characterDisabled ? "" : undefined}>
+                            <summary className="quick-action-section-heading">
+                                <span>文字 API</span>
                                 {currentSlot.apiConfigId ? <small>{itemName(apiConfigs, currentSlot.apiConfigId)}</small> : <small>{scope === "global" ? "未设置" : "继承"}</small>}
-                            </div>
-                            <details>
-                                <summary className="quick-action-option" aria-label="选择文字 API 预设" style={{ cursor: "pointer", listStyle: "none" }}>
-                                    <span>{activeApiConfig?.name || activeApiConfig?.defaultModel || inheritApiLabel}</span>
-                                    <ChevronDown size={15} />
-                                </summary>
-                            <div className="quick-action-option-list">
-                                <button
-                                    type="button"
-                                    className="quick-action-option"
-                                    data-selected={!currentSlot.apiConfigId}
-                                    disabled={characterDisabled || modelBusy !== null}
-                                    onClick={event => { updateApiConfig(undefined); event.currentTarget.closest("details")?.removeAttribute("open"); }}
-                                >
-                                    <span>{inheritApiLabel}</span>
-                                    {!currentSlot.apiConfigId ? <Check size={15} /> : null}
-                                </button>
-                                {apiConfigs.length === 0 ? (
-                                    <div className="quick-action-empty">暂无 API 配置</div>
-                                ) : apiConfigs.map(api => (
-                                    <button
-                                        type="button"
-                                        key={api.id}
-                                        className="quick-action-option"
-                                        data-selected={currentSlot.apiConfigId === api.id}
-                                        disabled={characterDisabled || modelBusy !== null}
-                                        onClick={event => { updateApiConfig(api.id); event.currentTarget.closest("details")?.removeAttribute("open"); }}
-                                    >
-                                        <span>{api.name || api.defaultModel || api.provider}</span>
-                                        {currentSlot.apiConfigId === api.id ? <Check size={15} /> : null}
-                                    </button>
-                                ))}
-                            </div>
-                            </details>
-                            <div className="quick-action-model-tools" data-disabled={!activeApiConfig ? "" : undefined}>
-                                <label className="quick-action-model-select">
-                                    <span>模型</span>
-                                    <div className="quick-action-select-shell">
-                                        <select
-                                            value={activeApiConfig?.defaultModel || ""}
-                                            disabled={!activeApiConfig || modelBusy !== null}
-                                            onChange={event => updateApiModel(event.target.value)}
-                                        >
+                                <ChevronDown size={15} className="quick-action-collapsible-chevron" />
+                            </summary>
+                            <div className="quick-action-section-body">
+                            <div className="quick-action-config-row">
+                                <div className="quick-action-config-cell">
+                                    <span className="quick-action-config-label">API</span>
+                                    <details>
+                                        <summary className="quick-action-option" aria-label="选择文字 API 预设" style={{ cursor: "pointer", listStyle: "none" }}>
+                                            <span>{activeApiConfig?.name || activeApiConfig?.defaultModel || inheritApiLabel}</span>
+                                            <ChevronDown size={15} />
+                                        </summary>
+                                        <div className="quick-action-option-list">
+                                            <button
+                                                type="button"
+                                                className="quick-action-option"
+                                                data-selected={!currentSlot.apiConfigId}
+                                                disabled={characterDisabled || modelBusy !== null}
+                                                onClick={event => { updateApiConfig(undefined); event.currentTarget.closest("details")?.removeAttribute("open"); }}
+                                            >
+                                                <span>{inheritApiLabel}</span>
+                                                {!currentSlot.apiConfigId ? <Check size={15} /> : null}
+                                            </button>
+                                            {apiConfigs.length === 0 ? (
+                                                <div className="quick-action-empty">暂无 API 配置</div>
+                                            ) : apiConfigs.map(api => (
+                                                <button
+                                                    type="button"
+                                                    key={api.id}
+                                                    className="quick-action-option"
+                                                    data-selected={currentSlot.apiConfigId === api.id}
+                                                    disabled={characterDisabled || modelBusy !== null}
+                                                    onClick={event => { updateApiConfig(api.id); event.currentTarget.closest("details")?.removeAttribute("open"); }}
+                                                >
+                                                    <span>{api.name || api.defaultModel || api.provider}</span>
+                                                    {currentSlot.apiConfigId === api.id ? <Check size={15} /> : null}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </details>
+                                </div>
+                                <div className="quick-action-config-cell">
+                                    <span className="quick-action-config-label">模型</span>
+                                    <details className="quick-action-model-picker">
+                                        <summary className="quick-action-option" aria-label="选择文字模型" style={{ cursor: "pointer", listStyle: "none" }}>
+                                            <span>
+                                                {!activeApiConfig
+                                                    ? "先选择 API"
+                                                    : activeApiConfig.defaultModel || "请选择模型"}
+                                            </span>
+                                            <ChevronDown size={15} />
+                                        </summary>
+                                        <div className="quick-action-option-list quick-action-model-option-list">
                                             {!activeApiConfig ? (
-                                                <option value="">先选择 API</option>
+                                                <div className="quick-action-empty">先选择 API</div>
                                             ) : (
                                                 <>
-                                                    {!activeApiConfig.defaultModel && <option value="">请选择模型</option>}
                                                     {activeApiConfig.defaultModel && !activeFetchedModels.includes(activeApiConfig.defaultModel) ? (
-                                                        <option value={activeApiConfig.defaultModel}>{activeApiConfig.defaultModel}</option>
+                                                        <button
+                                                            type="button"
+                                                            className="quick-action-option"
+                                                            data-selected
+                                                            disabled={modelBusy !== null}
+                                                            onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); }}
+                                                        >
+                                                            <span>{activeApiConfig.defaultModel}</span>
+                                                            <Check size={15} />
+                                                        </button>
                                                     ) : null}
-                                                    {activeFetchedModels.map(model => <option key={model} value={model}>{model}</option>)}
+                                                    {activeFetchedModels.map(model => (
+                                                        <button
+                                                            type="button"
+                                                            key={model}
+                                                            className="quick-action-option"
+                                                            data-selected={activeApiConfig.defaultModel === model}
+                                                            disabled={modelBusy !== null}
+                                                            onClick={event => { updateApiModel(model); event.currentTarget.closest("details")?.removeAttribute("open"); }}
+                                                        >
+                                                            <span>{model}</span>
+                                                            {activeApiConfig.defaultModel === model ? <Check size={15} /> : null}
+                                                        </button>
+                                                    ))}
+                                                    {activeFetchedModels.length === 0 && !activeApiConfig.defaultModel ? (
+                                                        <div className="quick-action-empty">暂无模型，请先拉取</div>
+                                                    ) : null}
                                                 </>
                                             )}
-                                        </select>
-                                        <ChevronDown size={15} />
-                                    </div>
-                                </label>
+                                        </div>
+                                    </details>
+                                </div>
+                            </div>
+                            <div className="quick-action-model-tools" data-disabled={!activeApiConfig ? "" : undefined}>
                                 <div className="quick-action-model-buttons">
                                     <button type="button" disabled={!activeApiConfig || modelBusy !== null} onClick={() => void fetchApiModels()}>
                                         {modelBusy === "fetch" ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}
@@ -773,45 +847,75 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
                                     <p className="quick-action-model-status" data-success={modelStatus.success ? "" : undefined}>{modelStatus.message}</p>
                                 ) : null}
                             </div>
-                        </section>
-
-                        <section className="quick-action-section" data-disabled={characterDisabled ? "" : undefined}>
-                            <div className="quick-action-section-heading">
-                                <span><ImageIcon size={16} />生图 API</span>
-                                <small>{currentSlot.imageConfigId ? "已绑定" : "继承默认"}</small>
                             </div>
-                            <details>
-                                <summary className="quick-action-option" aria-label="选择生图 API 预设" style={{ cursor: "pointer", listStyle: "none" }}>
-                                    <span>{activeImageName}</span><ChevronDown size={15} />
-                                </summary>
-                                <div className="quick-action-option-list">
-                                    <button type="button" className="quick-action-option" data-selected={!currentSlot.imageConfigId}
-                                        disabled={characterDisabled || imageBusy !== null}
-                                        onClick={event => { updateImageBinding(); event.currentTarget.closest("details")?.removeAttribute("open"); }}>
-                                        <span>{scope === "global" ? "跟随生图设置" : "继承全局"}</span>{!currentSlot.imageConfigId && <Check size={15} />}
-                                    </button>
-                                    {imageOptions.length === 0 && <div className="quick-action-empty">请先在设置中添加生图 API 预设</div>}
-                                    {imageOptions.map(option => (
-                                        <button type="button" key={option.id} className="quick-action-option" data-selected={currentSlot.imageConfigId === option.id}
-                                            disabled={characterDisabled || imageBusy !== null}
-                                            onClick={event => { updateImageBinding(option.id); event.currentTarget.closest("details")?.removeAttribute("open"); }}>
-                                            <span>{option.name}</span>{currentSlot.imageConfigId === option.id && <Check size={15} />}
-                                        </button>
-                                    ))}
+                        </details>
+
+                        <details className="quick-action-section quick-action-collapsible" open={sectionOpen.imageApi} onToggle={event => handleSectionToggle("imageApi", event.currentTarget.open)} data-disabled={characterDisabled ? "" : undefined}>
+                            <summary className="quick-action-section-heading">
+                                <span>生图 API</span>
+                                <small>{activeImageName}</small>
+                                <ChevronDown size={15} className="quick-action-collapsible-chevron" />
+                            </summary>
+                            <div className="quick-action-section-body">
+                            <div className="quick-action-config-row">
+                                <div className="quick-action-config-cell">
+                                    <span className="quick-action-config-label">API</span>
+                                    <details>
+                                        <summary className="quick-action-option" aria-label="选择生图 API 预设" style={{ cursor: "pointer", listStyle: "none" }}>
+                                            <span>{activeImageName}</span><ChevronDown size={15} />
+                                        </summary>
+                                        <div className="quick-action-option-list">
+                                            <button type="button" className="quick-action-option" data-selected={!currentSlot.imageConfigId}
+                                                disabled={characterDisabled || imageBusy !== null}
+                                                onClick={event => { updateImageBinding(); event.currentTarget.closest("details")?.removeAttribute("open"); }}>
+                                                <span>{scope === "global" ? "跟随生图设置" : "继承全局"}</span>{!currentSlot.imageConfigId && <Check size={15} />}
+                                            </button>
+                                            {imageOptions.length === 0 && <div className="quick-action-empty">请先在设置中添加生图 API 预设</div>}
+                                            {imageOptions.map(option => (
+                                                <button type="button" key={option.id} className="quick-action-option" data-selected={currentSlot.imageConfigId === option.id}
+                                                    disabled={characterDisabled || imageBusy !== null}
+                                                    onClick={event => { updateImageBinding(option.id); event.currentTarget.closest("details")?.removeAttribute("open"); }}>
+                                                    <span>{option.name}</span>{currentSlot.imageConfigId === option.id && <Check size={15} />}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </details>
                                 </div>
-                            </details>
+                                <div className="quick-action-config-cell">
+                                    <span className="quick-action-config-label">模型</span>
+                                    <details>
+                                        <summary className="quick-action-option" aria-label="选择生图模型" style={{ cursor: "pointer", listStyle: "none" }}>
+                                            <span>{activeImageModel || "请选择模型"}</span><ChevronDown size={15} />
+                                        </summary>
+                                        <div className="quick-action-option-list">
+                                            {!hasImageSelection ? (
+                                                <div className="quick-action-empty">先选择 API</div>
+                                            ) : (
+                                                <>
+                                                    {activeImageModel && !availableImageModels.includes(activeImageModel) ? (
+                                                        <button type="button" className="quick-action-option" data-selected
+                                                            disabled={characterDisabled || imageBusy !== null}
+                                                            onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); }}>
+                                                            <span>{activeImageModel}</span><Check size={15} />
+                                                        </button>
+                                                    ) : null}
+                                                    {availableImageModels.map(model => (
+                                                        <button type="button" key={model} className="quick-action-option" data-selected={activeImageModel === model}
+                                                            disabled={characterDisabled || imageBusy !== null}
+                                                            onClick={event => { updateImageModel(model); event.currentTarget.closest("details")?.removeAttribute("open"); }}>
+                                                            <span>{model}</span>{activeImageModel === model && <Check size={15} />}
+                                                        </button>
+                                                    ))}
+                                                    {availableImageModels.length === 0 && !activeImageModel ? (
+                                                        <div className="quick-action-empty">暂无模型，请先拉取</div>
+                                                    ) : null}
+                                                </>
+                                            )}
+                                        </div>
+                                    </details>
+                                </div>
+                            </div>
                             <div className="quick-action-model-tools">
-                                <label className="quick-action-model-select">
-                                    <span>模型</span>
-                                    <div className="quick-action-select-shell">
-                                        <select aria-label="生图模型" value={activeImageModel} disabled={!hasImageSelection || characterDisabled || imageBusy !== null}
-                                            onChange={event => updateImageModel(event.target.value)}>
-                                            {!activeImageModel && <option value="">请选择模型</option>}
-                                            {activeImageModel && !availableImageModels.includes(activeImageModel) && <option value={activeImageModel}>{activeImageModel}</option>}
-                                            {availableImageModels.map(model => <option key={model} value={model}>{model}</option>)}
-                                        </select><ChevronDown size={15} />
-                                    </div>
-                                </label>
                                 <div className="quick-action-model-buttons">
                                     <button type="button" disabled={!hasImageSelection || characterDisabled || imageBusy !== null} onClick={() => void runImageAction("fetch")}>
                                         {imageBusy === "fetch" ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}
@@ -822,24 +926,26 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
                                         <span>{imageBusy === "test" ? "测试中" : "测试生图"}</span>
                                     </button>
                                 </div>
-                                <small>手动点击测试会生成一张图片并消耗 API 额度；模型修改会同步到该预设。</small>
                                 {imageStatus && <p className="quick-action-model-status" data-success={imageStatus.success ? "" : undefined}>{imageStatus.message}</p>}
                                 {imagePreview?.key === activeImageId && <img src={imagePreview.url} alt="生图 API 测试结果" style={{ width: "100%", maxHeight: 180, objectFit: "contain", borderRadius: 12 }} />}
                             </div>
-                        </section>
+                            </div>
+                        </details>
 
-                        <section className="quick-action-section" data-disabled={characterDisabled ? "" : undefined}>
-                            <div className="quick-action-section-heading">
-                                <span><BookOpen size={16} />世界书</span>
+                        <details className="quick-action-section quick-action-collapsible" open={sectionOpen.worldBook} onToggle={event => handleSectionToggle("worldBook", event.currentTarget.open)} data-disabled={characterDisabled ? "" : undefined}>
+                            <summary className="quick-action-section-heading">
+                                <span>世界书</span>
                                 <button
                                     type="button"
                                     className="quick-action-clear-btn"
                                     disabled={characterDisabled || selectedWorldBookIds.length === 0}
-                                    onClick={() => updateWorldBooks([])}
+                                    onClick={event => { event.preventDefault(); event.stopPropagation(); updateWorldBooks([]); }}
                                 >
                                     清空
                                 </button>
-                            </div>
+                                <ChevronDown size={15} className="quick-action-collapsible-chevron" />
+                            </summary>
+                            <div className="quick-action-section-body">
                             <button
                                 type="button"
                                 className="quick-action-option quick-action-inherit-option"
@@ -872,7 +978,8 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
                                     })}
                                 </div>
                             )}
-                        </section>
+                            </div>
+                        </details>
                     </div>
                 </div>
             ) : null}

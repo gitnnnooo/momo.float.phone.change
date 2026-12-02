@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, createContext, type CSSProperties, type ReactNode } from "react";
-import { Activity, Check, ChevronDown, ChevronRight, Clock, Database, FileText, Fingerprint, Globe, HardDrive, Image, Info, KeyRound, Laptop, Layers, LayoutGrid, Link2, Loader2, LogOut, MessagesSquare, MessageSquare, Mic, SlidersHorizontal, UserCircle, Wrench, X, CloudUpload } from "lucide-react";
+import { Activity, Check, ChevronDown, ChevronRight, Clock, Database, FileText, Fingerprint, Globe, HardDrive, Image, Info, KeyRound, Laptop, Layers, LayoutGrid, Link2, Loader2, LogOut, MessagesSquare, MessageSquare, Mic, PanelLeft, SlidersHorizontal, UserCircle, Wrench, X, CloudUpload } from "lucide-react";
 import { ConfirmDialog } from "./ui/modal";
 import { useAccount } from "@/lib/account-context";
 import { isSelfHostedModeEnabled } from "@/lib/self-hosting";
@@ -19,6 +19,7 @@ import { BindingManager } from "./settings/binding-manager";
 import { WeixinSettings } from "./settings/weixin-settings";
 import { CloudServicesPage } from "./settings/cloud-services-setup";
 import { ToolboxSettings } from "./settings/toolbox-settings";
+import { FloatingSidebarAppsDialog, DEFAULT_SIDEBAR_APP_IDS } from "@/components/floating-sidebar";
 import { ModerationCenter } from "./settings/moderation-center";
 import { AgentComputerSettings } from "./settings/agent-computer-settings";
 import { fetchIsAdmin } from "@/lib/moderation-client";
@@ -181,6 +182,9 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
     const [combinedFloatingTools, setCombinedFloatingTools] = useState(false);
     const [floatingDockEnabled, setFloatingDockEnabled] = useState(false);
     const [floatingDockSheetOpen, setFloatingDockSheetOpen] = useState(false);
+    const [floatingSidebarEnabled, setFloatingSidebarEnabled] = useState(false);
+    const [floatingSidebarAppIds, setFloatingSidebarAppIds] = useState<string[]>([]);
+    const [floatingSidebarPickerOpen, setFloatingSidebarPickerOpen] = useState(false);
     const [keepAlive, setKeepAlive] = useState(false);
     // 设置首页各分组的折叠状态（默认折叠并记忆）
     const [homeSections, setHomeSections] = useState<Record<HomeSectionKey, boolean>>(loadHomeSections);
@@ -325,6 +329,24 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
         onNotice(next ? "已开启悬浮球贴边收拢" : "已关闭悬浮球贴边收拢");
     }, [onNotice]);
 
+    const handleFloatingSidebarChange = useCallback((next: boolean) => {
+        setFloatingSidebarEnabled(next);
+        const current = loadChatAppSettings();
+        const appIds = Array.isArray(current.floatingSidebarAppIds) && current.floatingSidebarAppIds.length > 0
+            ? current.floatingSidebarAppIds
+            : floatingSidebarAppIds.length > 0
+                ? floatingSidebarAppIds
+                : DEFAULT_SIDEBAR_APP_IDS;
+        setFloatingSidebarAppIds(appIds);
+        saveChatAppSettings({ ...current, floatingSidebarEnabled: next, floatingSidebarAppIds: appIds });
+        onNotice(next ? "已开启悬浮侧边栏" : "已关闭悬浮侧边栏");
+    }, [floatingSidebarAppIds, onNotice]);
+
+    const handleFloatingSidebarAppsChange = useCallback((next: string[]) => {
+        setFloatingSidebarAppIds(next);
+        saveChatAppSettings({ ...loadChatAppSettings(), floatingSidebarAppIds: next });
+    }, []);
+
     const handleKeepAliveChange = useCallback((next: boolean) => {
         setKeepAlive(next);
         saveKeepAlive(next);
@@ -434,6 +456,8 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
         setPromptViewerEnabled(settings.promptViewerEnabled === true);
         setQuickActionEnabled(settings.quickActionEnabled === true);
         setFloatingDockEnabled(settings.floatingDockEnabled === true);
+        setFloatingSidebarEnabled(settings.floatingSidebarEnabled === true);
+        setFloatingSidebarAppIds(Array.isArray(settings.floatingSidebarAppIds) ? settings.floatingSidebarAppIds : DEFAULT_SIDEBAR_APP_IDS);
         setRoleplayDiscussionEnabled(settings.roleplayDiscussionEnabled === true);
         setCombinedFloatingTools(settings.combinedFloatingTools === true);
         setKeepAlive(loadKeepAlive());
@@ -635,8 +659,45 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                         }} className="settings-toggle-control" />
                                     </span>
                                 </div>
+                                <div className="menu-item settings-tools-menu-item">
+                                    <span className="card-icon card-icon-glass"><PanelLeft size={20} /></span>
+                                    <span
+                                        className="settings-tools-menu-copy"
+                                        role="button"
+                                        tabIndex={0}
+                                        style={{ cursor: "pointer" }}
+                                        onClick={() => setFloatingSidebarPickerOpen(true)}
+                                        onKeyDown={event => {
+                                            if (event.key === "Enter" || event.key === " ") {
+                                                event.preventDefault();
+                                                setFloatingSidebarPickerOpen(true);
+                                            }
+                                        }}
+                                    >
+                                        <span className="menu-label appearance-menu-item-label">悬浮侧边栏</span>
+                                        <span className="menu-desc settings-tools-menu-desc">左侧可收起的快捷栏，点这里选择要放置的应用</span>
+                                    </span>
+                                    <span className="menu-right settings-tools-menu-toggle" style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                                        <button
+                                            type="button"
+                                            className="settings-tools-info-btn"
+                                            onClick={() => setFloatingSidebarPickerOpen(true)}
+                                            aria-label="选择侧边栏应用"
+                                            title="选择侧边栏应用"
+                                        >
+                                            <ChevronRight size={17} className="text-[var(--c-icon)]" />
+                                        </button>
+                                        <Toggle checked={floatingSidebarEnabled} onChange={handleFloatingSidebarChange} className="settings-toggle-control" />
+                                    </span>
+                                </div>
                             </div>
                         </CollapsibleHomeSection>
+                        <FloatingSidebarAppsDialog
+                            open={floatingSidebarPickerOpen}
+                            value={floatingSidebarAppIds}
+                            onChange={handleFloatingSidebarAppsChange}
+                            onClose={() => setFloatingSidebarPickerOpen(false)}
+                        />
                         <CollapsibleHomeSection title="User" collapsed={homeSections.user} onToggle={() => toggleHomeSection("user")}>
                             <div className="mt-[10px]">
                                 <CardGrid items={SETTINGS_MENU.filter(item => ["identity", "about"].includes(item.id)).map(makeCardItem)} />

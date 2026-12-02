@@ -129,6 +129,7 @@ import {
 import { WidgetRenderer } from "@/components/widgets/widget-renderer";
 import type { DIYWidgetTemplate } from "@/lib/widget-types";
 import { FloatingTools } from "@/components/floating-tools";
+import { FloatingSidebar } from "@/components/floating-sidebar";
 import { CHAT_MESSAGE_PUSHED_EVENT, CHAT_REQUEST_REPLY_EVENT, findChatSessionById, hydrateChatStorage, loadChatSessions, loadChatMessages, pushChatMessage, type ChatMessage, type ChatSession } from "@/lib/chat-storage";
 import { ensureGlobalBindingDefaults, resolveUserIdentity } from "@/lib/settings-storage";
 import { loadCharacters } from "@/lib/character-storage";
@@ -1059,6 +1060,63 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
   }, []);
   useAndroidCaretKeyboardLift();
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
+  // 虚拟状态栏电池：Battery Status API 读到的真实电量（null = 不支持/未就绪，保持默认图标）
+  const [batteryLevel, setBatteryLevel] = useState<number | null>(null);
+  useEffect(() => {
+    type BatteryLike = {
+      level: number;
+      addEventListener: (type: string, listener: () => void) => void;
+      removeEventListener: (type: string, listener: () => void) => void;
+    };
+    const nav = navigator as Navigator & { getBattery?: () => Promise<BatteryLike> };
+    if (typeof nav.getBattery !== "function") return;
+    let cancelled = false;
+    let manager: BatteryLike | null = null;
+    const sync = () => {
+      if (!cancelled && manager) setBatteryLevel(manager.level);
+    };
+    nav.getBattery().then(next => {
+      if (cancelled) return;
+      manager = next;
+      sync();
+      next.addEventListener("levelchange", sync);
+      next.addEventListener("chargingchange", sync);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+      manager?.removeEventListener("levelchange", sync);
+      manager?.removeEventListener("chargingchange", sync);
+    };
+  }, []);
+  // 虚拟状态栏网速：统计网页自身的下载流量（Resource Timing），空闲时显示 0.00
+  const [netSpeedBps, setNetSpeedBps] = useState(0);
+  useEffect(() => {
+    if (typeof PerformanceObserver === "undefined") return;
+    // 记录最近 1.5 秒内完成的资源下载量（transferSize 为 0 的缓存/跨域资源无法统计）
+    const samples: Array<{ at: number; bytes: number }> = [];
+    const observer = new PerformanceObserver(list => {
+      for (const entry of list.getEntries() as PerformanceResourceTiming[]) {
+        const bytes = entry.transferSize || entry.encodedBodySize || 0;
+        if (bytes > 0) samples.push({ at: performance.now(), bytes });
+      }
+    });
+    try {
+      observer.observe({ type: "resource" });
+    } catch {
+      return;
+    }
+    const windowMs = 1500;
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      while (samples.length && now - samples[0].at > windowMs) samples.shift();
+      const total = samples.reduce((sum, item) => sum + item.bytes, 0);
+      setNetSpeedBps(Math.round(total / (windowMs / 1000)));
+    }, 1000);
+    return () => {
+      observer.disconnect();
+      window.clearInterval(timer);
+    };
+  }, []);
   const [layout, setLayout] = useState<DesktopLayout>(DEFAULT_LAYOUT);
   // Dock is an ordered icon-id list (max DOCK_MAX), kept disjoint from `layout`.
   const [dock, setDock] = useState<DesktopIconId[]>(DOCK_DEFAULT);
@@ -2399,6 +2457,14 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       const detail = (e as CustomEvent).detail;
       if (detail?.appId) {
         const nextAppId = String(detail.appId);
+        // 侧边栏「主页」：回到桌面
+        if (nextAppId === "desktop") {
+          setActiveApp(null);
+          setActiveChatSession(null);
+          setChatInitSessionId(null);
+          setCustomAppLaunchContext(null);
+          return;
+        }
         const customAppId = customAppIdFromIconId(nextAppId);
         const rawLaunchContext = detail.launchContext;
         const launchContextRecord = rawLaunchContext && typeof rawLaunchContext === "object" && !Array.isArray(rawLaunchContext)
@@ -3968,50 +4034,54 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
   // ── 浏览器返回接管 ────────────────────────────────
   // 手机浏览器从侧边滑动（或返回键）先由浏览器处理，直接退回上一页=退出应用。
   // 应用打开时压入一条同 URL 的哨兵历史记录，把返回消费到应用内部：
-  // 先关弹层/返回子页，再退回桌面；桌面状态下不介入，保持原有退出行为。
+  // 先关弹层/返回子页，再退回桌面；桌面态下哨兵仍保留，只有短时间内连续两次返回才放行退出。
   const historyGuardRef = useRef(false);
-  const ignoreNextPopRef = useRef(false);
+  const desktopBackAtRef = useRef(0);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    // 刷新后桌面态残留的哨兵标记：只清标记，避免第一次返回被空吞
+    // 桌面连续两次侧滑的判定窗口：超过这个间隔的返回只当作一次普通返回被吞掉
+    const DESKTOP_EXIT_WINDOW_MS = 2000;
+
+    const armSentinel = () => {
+      window.history.pushState({ ...(window.history.state || {}), __phoneShellGuard: true }, "");
+      historyGuardRef.current = true;
+    };
+
+    // 刷新后若仍停在哨兵条目上，直接复用，避免多吞一次返回
     if (window.history.state?.__phoneShellGuard) {
-      window.history.replaceState({ ...window.history.state, __phoneShellGuard: false }, "");
+      historyGuardRef.current = true;
+    } else {
+      armSentinel();
     }
+
     const handlePopState = () => {
-      if (ignoreNextPopRef.current) {
-        // 应用内主动关闭时我们退回哨兵条目，这次返回不执行任何操作
-        ignoreNextPopRef.current = false;
-        return;
-      }
       if (!historyGuardRef.current) return;
       historyGuardRef.current = false;
       const root = shellRef.current;
-      if (!root || !activeAppRef.current) return;
-      if (resolveAndTriggerBack(root)) {
-        // 只是关了弹层/返回子页，还在应用内：补一条哨兵给下一次返回
-        window.history.pushState({ ...(window.history.state || {}), __phoneShellGuard: true }, "");
-        historyGuardRef.current = true;
-      } else {
-        closeActiveAppFromBackRef.current();
+      if (!root) return;
+
+      if (activeAppRef.current) {
+        // 应用内：先关弹层/返回子页，否则退回桌面；之后补一条哨兵给下一次返回
+        desktopBackAtRef.current = 0;
+        if (!resolveAndTriggerBack(root)) closeActiveAppFromBackRef.current();
+        armSentinel();
+        return;
       }
+
+      // 桌面态：只记录时间，单次返回不退出
+      const now = Date.now();
+      if (now - desktopBackAtRef.current <= DESKTOP_EXIT_WINDOW_MS) {
+        desktopBackAtRef.current = 0;
+        window.history.back();
+        return;
+      }
+      desktopBackAtRef.current = now;
+      armSentinel();
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (activeApp && !historyGuardRef.current) {
-      window.history.pushState({ ...(window.history.state || {}), __phoneShellGuard: true }, "");
-      historyGuardRef.current = true;
-    } else if (!activeApp && historyGuardRef.current) {
-      // 应用内按钮关闭应用：把哨兵条目退回去，避免下次返回空按一下
-      historyGuardRef.current = false;
-      ignoreNextPopRef.current = true;
-      window.history.back();
-    }
-  }, [activeApp]);
 
   function dismissPendingCustomAppUpdate(): void {
     if (customAppUpdateBusy || !customAppUpdatePrompt) return;
@@ -4251,6 +4321,14 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       : null;
   }
 
+  // 电池图标：读不到电量时退回原来的固定样式；读到则按电量填充并在电池内显示百分比
+  const batteryPercent = batteryLevel === null ? null : Math.max(0, Math.min(100, Math.round(batteryLevel * 100)));
+  const batteryFillWidth = batteryPercent === null ? 14 : Math.max(1.2, (batteryPercent / 100) * 26.2);
+  // 网速显示：≥1024 KB/S 时换算成 MB/S
+  const netSpeedKb = netSpeedBps / 1024;
+  const netSpeedValue = (netSpeedKb >= 1024 ? netSpeedKb / 1024 : netSpeedKb).toFixed(2);
+  const netSpeedUnit = netSpeedKb >= 1024 ? "MB/S" : "KB/S";
+
   return (
     <>
       <ReversePhoneAutomation />
@@ -4291,22 +4369,36 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                 <StatusClock />
                 <div className="status-island" />
                 <div className="status-right" aria-hidden>
+                  <span className="status-speed">
+                    <span className="status-speed-value">{netSpeedValue}</span>
+                    <span className="status-speed-unit">{netSpeedUnit}</span>
+                  </span>
                   <svg viewBox="0 0 72 51" className="status-signal" fill="currentColor">
                     <path d="M11.6,41.9c0,1.4,0,2.8,0,4.3c0,2.3-1.4,3.7-3.6,3.8c-1.5,0.1-3,0.1-4.4,0c-1.9-0.1-3.2-1.2-3.4-3c-0.3-3.4-0.2-6.8,0-10.1c0.1-1.8,1.5-3,3.3-3.1c1.5-0.1,3-0.1,4.4,0c2.2,0.1,3.6,1.5,3.7,3.8C11.6,39,11.6,40.5,11.6,41.9z" />
                     <path d="M31.7,36.9c0,2.8,0,5.7,0,8.5c0,3.5-1.1,4.6-4.5,4.6c-1.2,0-2.4,0-3.6,0c-2-0.1-3.4-1.5-3.4-3.4c-0.1-6.5-0.1-13,0-19.6c0-1.9,1.6-3.4,3.6-3.5c1.4-0.1,2.7,0,4.1,0c2.3,0.1,3.8,1.4,3.8,3.8C31.8,30.5,31.7,33.7,31.7,36.9z" />
                     <path d="M40.4,30.3c0-5,0-10.1,0-15.1c0-3,1.2-4.2,4.2-4.2c1,0,2,0,3,0c2.9,0,4.2,1.4,4.2,4.2c0,9,0,17.9,0,26.9c0,1.4,0,2.7,0,4.1c0,2.3-1.4,3.8-3.7,3.8c-1.3,0-2.6,0-3.9,0c-2.5-0.1-3.8-1.3-3.8-3.9C40.4,40.9,40.4,35.6,40.4,30.3z" />
                     <path d="M72,25.7c0,6.6,0,13.3,0,19.9c0,3.2-1.2,4.4-4.4,4.4c-1.1,0-2.3,0-3.4,0c-2.3-0.1-3.7-1.4-3.8-3.8c0-2.9,0-5.8,0-8.7c0-10.6,0-21.2,0-31.8c0-3.3,1.2-4.5,4.5-4.5c0.9,0,1.8,0,2.7,0c3.1,0,4.4,1.3,4.4,4.5C72,12.3,72,19,72,25.7z" />
                   </svg>
+                  <span className="status-wifi-wrap">
                   <svg viewBox="98 0 67 51" className="status-wifi" fill="currentColor">
                     <path d="M134.6,0c9.8,0.1,20.4,4.8,29.2,13.7c1.6,1.6,1.6,2.1,0,3.8c-0.8,0.8-1.6,1.6-2.3,2.5c-1.1,1.3-2.1,1.2-3.3,0c-3.5-3.7-7.6-6.5-12.3-8.6c-13-5.6-28.3-2.7-38.7,7.3c-0.5,0.5-0.9,0.9-1.4,1.4c-1,1.1-2,1.1-3-0.1c-0.9-1.1-2-2-3-3.1c-0.9-0.9-0.9-1.8,0-2.8C107.7,5.4,119.9,0,134.6,0z" />
                     <path d="M132.1,13.9c8.9,0.2,16.5,3.5,22.8,9.8c1.1,1.1,1.1,2.1,0,3.2c-0.9,0.9-1.8,1.9-2.7,2.8c-1.1,1.2-2,1.1-3.1,0c-3.9-3.9-8.6-6.3-14.1-6.9c-7.5-0.9-13.9,1.5-19.4,6.5c-1.9,1.8-2.1,1.8-3.9,0c-0.8-0.8-1.6-1.7-2.5-2.6c-1.1-1-1-2,0-3C115.5,17.5,123.1,14.1,132.1,13.9z" />
                     <path d="M131.9,27.8c5.4,0.1,9.8,2,13.6,5.5c1.1,1,1.2,2,0.1,3c-0.9,0.9-1.9,1.8-2.7,2.8c-1.1,1.4-2.1,1.3-3.4,0.2c-3.6-3-7.7-3.7-12.1-1.9c-1.3,0.5-2.4,1.3-3.4,2.2c-0.9,0.8-1.8,0.9-2.6-0.1c-1.1-1.1-2.1-2.2-3.2-3.3c-0.9-1-0.8-1.8,0.1-2.8C122.2,29.8,126.8,27.9,131.9,27.8z" />
                     <path d="M132,41.6c1.8,0,3.5,0.5,5,1.6c0.9,0.6,1.1,1.3,0.2,2.2c-1.5,1.5-2.9,2.9-4.4,4.4c-0.7,0.7-1.2,0.6-1.8,0c-1.5-1.6-2.9-3.1-4.4-4.6c-0.7-0.8-0.5-1.3,0.2-1.9C128.4,42.1,130.1,41.5,132,41.6z" />
                   </svg>
-                  <svg viewBox="0 0 26 12" className="status-battery" fill="currentColor">
-                    <rect x="0.5" y="0.5" width="22" height="11" rx="2.6" fill="none" stroke="currentColor" strokeOpacity="0.42" strokeWidth="1" />
-                    <rect x="22.7" y="4" width="1.8" height="4" rx="0.7" opacity="0.42" />
-                    <rect x="2" y="2" width="14" height="8" rx="1.5" />
+                    {/* Wi-Fi 数据活动指示：右下角的上下小三角 */}
+                    <span className="status-wifi-arrows">
+                      <i className="up" />
+                      <i className="down" />
+                    </span>
+                  </span>
+                  <svg viewBox="0 0 34 14" className="status-battery" fill="currentColor">
+                    <rect x="0.5" y="0.5" width="29" height="13" rx="3.4" fill="none" stroke="currentColor" strokeOpacity="0.45" strokeWidth="1" />
+                    <rect x="31" y="4.6" width="2" height="4.8" rx="0.9" opacity="0.45" />
+                    <rect x="1.6" y="1.6" width={batteryFillWidth} height="10.8" rx="2" opacity={batteryPercent === null ? 1 : 0.16} />
+                    {batteryPercent !== null && (
+                      <text x="15" y="10.2" textAnchor="middle" fontSize="9" fontWeight="600" fill="currentColor">{batteryPercent}</text>
+                    )}
                   </svg>
                 </div>
               </header>
@@ -4941,6 +5033,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                 </footer>
               ) : null}
               <FloatingTools />
+              <FloatingSidebar />
               <MascotFloat />
               {/* 预览弹窗宿主：独立于桌宠的展开/收起状态，否则桌宠收成小球时弹不出来 */}
               <MascotPreviewHost />

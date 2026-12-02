@@ -170,6 +170,8 @@ export type BackupOptions = {
    * 云端备份不传这个（连接云的凭据不该躺在那个云里）。
    */
   includeCloudCredentials?: boolean;
+  /** 导出进度回调：0-100 */
+  onProgress?: (percent: number) => void;
 };
 
 /** 云服务连接信息的附加数据源：挂在「设置与规则」模块下，导入时按普通键值写回 */
@@ -358,6 +360,13 @@ export async function createBackupBlob(moduleIds?: DataModuleId[], options: Back
   const writtenMedia = new Set<string>();
   let totalRecords = 0;
   let totalBytes = 0;
+  // 进度：模块读写占 90%，剩余 10% 留给 zip 打包输出
+  const totalSources = selectedModules.reduce((sum, dataModule) => sum + dataModule.sources.length, 0);
+  let doneSources = 0;
+  const reportProgress = (percent: number) => {
+    options.onProgress?.(Math.max(0, Math.min(100, Math.round(percent))));
+  };
+  reportProgress(0);
 
   for (const dataModule of selectedModules) {
     let moduleRecords = 0;
@@ -386,6 +395,8 @@ export async function createBackupBlob(moduleIds?: DataModuleId[], options: Back
       }
       collector.media.clear();
       moduleBytes += jsonBytes + mediaBytes;
+      doneSources += 1;
+      reportProgress(totalSources > 0 ? (doneSources / totalSources) * 90 : 0);
     }
 
     if (dataModule.critical && moduleRecords === 0) {
@@ -438,7 +449,8 @@ export async function createBackupBlob(moduleIds?: DataModuleId[], options: Back
   };
   zip.file("manifest.json", JSON.stringify(manifest, null, 2));
 
-  const blob = await generateZipBlob(zip);
+  const blob = await generateZipBlob(zip, percent => reportProgress(90 + percent * 0.1));
+  reportProgress(100);
   return { blob, manifest, warnings };
 }
 
@@ -450,7 +462,7 @@ const ZIP_FLUSH_BYTES = 8 * 1024 * 1024;
  * 一片，几百 MB 的备份到这一步仍可能被系统杀页——前面省下来的全白省。改成边压边把
  * 分片封进 Blob（浏览器通常落盘），堆里任何时刻只留最后不到 8MB。
  */
-export function generateZipBlob(zip: JSZip): Promise<Blob> {
+export function generateZipBlob(zip: JSZip, onProgress?: (percent: number) => void): Promise<Blob> {
   return new Promise((resolve, reject) => {
     const parts: Blob[] = [];
     // Cast 同 serializers.bytesToBlob：TS 5.7 把 Uint8Array 标成 <ArrayBufferLike>，
@@ -467,10 +479,11 @@ export function generateZipBlob(zip: JSZip): Promise<Blob> {
 
     try {
       zip.generateInternalStream({ type: "uint8array", compression: "DEFLATE" })
-        .on("data", (chunk: Uint8Array) => {
+        .on("data", (chunk: Uint8Array, metadata: { percent: number }) => {
           pending.push(chunk as unknown as BlobPart);
           pendingBytes += chunk.length;
           if (pendingBytes >= ZIP_FLUSH_BYTES) flush();
+          if (metadata && Number.isFinite(metadata.percent)) onProgress?.(metadata.percent);
         })
         .on("error", (error: Error) => reject(error))
         .on("end", () => {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useContext, useRef, type PointerEvent as ReactPointerEvent } from "react";
-import { Plus, RefreshCw, Rss, AlertCircle, FileEdit, Trash2, Copy, X, Check, Download, Upload } from "lucide-react";
+import { Plus, RefreshCw, Rss, AlertCircle, Trash2, Copy, X, Check, Download, Upload } from "lucide-react";
 import { SettingsContext } from "../phone-settings-app";
 import type { ApiConfig } from "@/lib/settings-types";
 import { loadApiConfigs, removeApiConfigReferences, saveApiConfigs } from "@/lib/settings-storage";
@@ -482,16 +482,6 @@ export function ApiSettings() {
                                     className="ui-link-btn"
                                 >
                                     <Copy size={13} />
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={(event) => {
-                                        event.stopPropagation();
-                                        setEditingId(config.id);
-                                    }}
-                                    className="ui-link-btn"
-                                >
-                                    <FileEdit size={13} />
                                 </button>
                                 <button
                                     type="button"

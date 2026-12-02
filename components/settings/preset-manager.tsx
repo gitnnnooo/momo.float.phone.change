@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useContext, useCallback, useMemo } from "react";
-import { Plus, Upload, Download, Trash2, RotateCcw, ChevronLeft, ChevronDown, GripVertical, MessageSquare, AlertCircle, Maximize2, Copy, Replace, CheckSquare, Check, Combine, Filter, MoreHorizontal, FolderPlus, X } from "lucide-react";
+import { Plus, Upload, Download, Trash2, RotateCcw, ChevronLeft, ChevronDown, GripVertical, MessageSquare, AlertCircle, Maximize2, Copy, Replace, CheckSquare, Check, Combine, FileOutput, Filter, MoreHorizontal, FolderPlus, X } from "lucide-react";
 import {
     loadPresets,
     savePresets,
@@ -375,6 +375,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
     const [viewMode, setViewMode] = useState<"list" | "detail">("list");
     const [editingPromptId, setEditingPromptId] = useState<string | null>(null);
     const [confirmExportId, setConfirmExportId] = useState<string | null>(null);
+    const [confirmConvertId, setConfirmConvertId] = useState<string | null>(null);
     const [confirmResetId, setConfirmResetId] = useState<string | null>(null);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
     const [confirmDeleteEntry, setConfirmDeleteEntry] = useState<string | null>(null);
@@ -449,24 +450,30 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         () => presets.find(preset => preset.id === editingId) ?? null,
         [editingId, presets],
     );
+    // 应用内筛选后的条目（还没套自定义分组折叠）：用于判断条目是否可选
+    const filteredPromptItems = useMemo(() => (
+        activePreset
+            ? buildPromptRenderItems(activePreset, tagGroups, appFilterMode, appFilterTags, expandedCollapseGroups)
+            : []
+    ), [activePreset, appFilterMode, appFilterTags, expandedCollapseGroups, tagGroups]);
     const promptRenderItems = useMemo(() => {
         if (!activePreset) return [];
-        const items = buildPromptRenderItems(activePreset, tagGroups, appFilterMode, appFilterTags, expandedCollapseGroups);
-        // 缝合预设是派生数据，不套用源预设的分组展示
-        return isCompositePreset(activePreset) ? items : applyPromptGroups(activePreset, items, expandedPromptGroups);
-    }, [activePreset, appFilterMode, appFilterTags, expandedCollapseGroups, expandedPromptGroups, tagGroups]);
-    const visiblePromptIds = useMemo(
+        // 缝合预设也支持自己的分组展示（用的是它自身的 promptGroups，不继承源预设）
+        return applyPromptGroups(activePreset, filteredPromptItems, expandedPromptGroups);
+    }, [activePreset, filteredPromptItems, expandedPromptGroups]);
+    // 可选集合：分组折叠只是隐藏条目，不影响它是否已被选中
+    const selectablePromptIds = useMemo(
         () => new Set(
-            promptRenderItems
+            filteredPromptItems
                 .filter((item): item is Extract<PromptRenderItem, { type: "item" }> => item.type === "item")
                 .map(item => item.prompt.identifier),
         ),
-        [promptRenderItems],
+        [filteredPromptItems],
     );
     const actionableSelectedIds = useMemo(() => {
         if (!editingId || selectionPresetId !== editingId) return new Set<string>();
-        return new Set([...selectedIds].filter(identifier => visiblePromptIds.has(identifier)));
-    }, [editingId, selectedIds, selectionPresetId, visiblePromptIds]);
+        return new Set([...selectedIds].filter(identifier => selectablePromptIds.has(identifier)));
+    }, [editingId, selectedIds, selectionPresetId, selectablePromptIds]);
 
     useEffect(() => {
         setSelectMode(false);
@@ -480,11 +487,11 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
 
     useEffect(() => {
         setSelectedIds(previous => {
-            const next = new Set([...previous].filter(identifier => visiblePromptIds.has(identifier)));
+            const next = new Set([...previous].filter(identifier => selectablePromptIds.has(identifier)));
             if (next.size === previous.size && [...next].every(identifier => previous.has(identifier))) return previous;
             return next;
         });
-    }, [visiblePromptIds]);
+    }, [selectablePromptIds]);
 
     const containerRef = useRef<HTMLDivElement>(null);
     useEffect(() => {
@@ -723,9 +730,24 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         savePresets(resolved);
     }, []);
 
+    /** 预设列表拖拽排序：松手后写回数组顺序 */
+    const presetDragEndedAtRef = useRef(0);
+    const { containerRef: presetListRef, onTouchStart: onPresetTouchStart, onTouchMove: onPresetTouchMove } = useTouchSort(
+        (from, to) => {
+            presetDragEndedAtRef.current = Date.now();
+            if (from === to) return;
+            const next = [...presets];
+            const [moved] = next.splice(from, 1);
+            next.splice(to, 0, moved);
+            persist(next);
+        },
+        400,
+    );
+
     const addPreset = useCallback(() => {
         const newPreset = createPreset("新预设");
-        persist([newPreset, ...presets]);
+        // 新预设默认排在最后
+        persist([...presets, newPreset]);
         setEditingId(newPreset.id);
         setViewMode("detail");
     }, [persist, presets]);
@@ -766,7 +788,8 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
             composedFrom,
         };
         autoSaveComposedIdRef.current = composite.id;
-        persist([composite, ...presets]);
+        // 新建的缝合预设也默认排在最后
+        persist([...presets, composite]);
     }, [composeEditingId, persist, presets]);
 
     // ── 全部预设导入 / 导出 ──
@@ -835,7 +858,8 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         if (!pendingPresetImport) return;
         const selected = pendingPresetImport.filter((_, index) => presetImportChecked[index]);
         if (selected.length === 0) return;
-        persist([...selected, ...presets]);
+        // 批量导入的预设同样排到最后
+        persist([...presets, ...selected]);
         setIoNotice({ success: true, message: `已导入 ${selected.length} 个预设` });
         setPendingPresetImport(null);
         setPresetImportChecked([]);
@@ -853,9 +877,11 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
             builtIn: undefined,
             builtInVersion: undefined,
         };
-        persist([copy, ...presets]);
-        setEditingId(copy.id);
-        setViewMode("detail");
+        // 副本紧挨着原预设排在它下面
+        const index = presets.findIndex((item) => item.id === preset.id);
+        const next = [...presets];
+        next.splice(index < 0 ? next.length : index + 1, 0, copy);
+        persist(next);
     }, [persist, presets]);
 
     const openStitching = useCallback((targetPresetId: string) => {
@@ -956,6 +982,12 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
 
     const updatePreset = (id: string, updates: Partial<PresetConfig>) => {
         persist(presets.map(p => p.id === id ? { ...p, ...updates, updatedAt: Date.now() } : p));
+    };
+
+    /** 实体转换：把缝合预设当前的解析结果固化成普通预设，之后不再跟随源预设 */
+    const convertCompositeToNormal = (preset: PresetConfig) => {
+        if (!isCompositePreset(preset)) return;
+        updatePreset(preset.id, { composedFrom: undefined });
     };
 
     const toggleGenerationParameter = (preset: PresetConfig, key: GenerationParameterKey) => {
@@ -1085,6 +1117,76 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         getPromptDragIndices,
     );
 
+    // ── 自定义分组：长按组标题 → 整组（组内所有条目）一起拖动排序 ──
+    // 拖动结果写回 prompt_order，组的显示位置由组内条目所在位置决定。
+    const groupClickGuardRef = useRef(false);
+    const getGroupDragIndices = useCallback((pressedIndex: number) => {
+        const pressed = promptRenderItems[pressedIndex];
+        if (pressed?.type !== "prompt-group-header") return [pressedIndex];
+        const editingPreset = presets.find(p => p.id === editingId);
+        const mapping = editingPreset?.promptGroupMap ?? {};
+        const indices = promptRenderItems.flatMap((item, index) => {
+            if (item.type === "prompt-group-header" && item.groupKey === pressed.groupKey) return [index];
+            if (item.type === "item") {
+                // 组内条目 + 多选模式下额外选中的条目，都跟着一起移动
+                if (mapping[item.prompt.identifier] === pressed.groupKey) return [index];
+                if (selectMode && actionableSelectedIds.has(item.prompt.identifier)) return [index];
+            }
+            return [];
+        });
+        return indices.length > 0 ? indices : [pressedIndex];
+    }, [actionableSelectedIds, editingId, presets, promptRenderItems, selectMode]);
+
+    const handleGroupReorder = useCallback((fromRenderIndex: number, toRenderIndex: number) => {
+        // 拖完松手可能会触发一次 click，用它挡掉，避免顺手把组展开/收起
+        groupClickGuardRef.current = true;
+        const editingPreset = presets.find(p => p.id === editingId);
+        if (!editingPreset) return;
+        const fromItem = promptRenderItems[fromRenderIndex];
+        const toItem = promptRenderItems[toRenderIndex];
+        if (fromItem?.type !== "prompt-group-header" || !toItem) return;
+        const mapping = editingPreset.promptGroupMap ?? {};
+        const displayed = buildDisplayedPrompts(editingPreset);
+        // 多选模式下若还选中了组外条目，和整组一起移动
+        const inBlock = (identifier: string) => mapping[identifier] === fromItem.groupKey
+            || (selectMode && actionableSelectedIds.has(identifier));
+        const block = displayed.filter(prompt => inBlock(prompt.identifier));
+        if (!block.length || block.length === displayed.length) return;
+        const rest = displayed.filter(prompt => !inBlock(prompt.identifier));
+        // 落点对应的条目：落在条目上取该条目，落在组标题/折叠行上取整段
+        const targetIds = toItem.type === "item"
+            ? [toItem.prompt.identifier]
+            : toItem.type === "prompt-group-header"
+                ? toItem.prompts.map(prompt => prompt.identifier)
+                : toItem.type === "collapsed"
+                    ? toItem.prompts.map(prompt => prompt.identifier)
+                    : [];
+        if (!targetIds.length) return;
+        const positions = targetIds
+            .map(identifier => displayed.findIndex(prompt => prompt.identifier === identifier))
+            .filter(index => index >= 0);
+        if (!positions.length) return;
+        const movingDown = fromRenderIndex < toRenderIndex;
+        const anchorIdentifier = displayed[movingDown ? Math.max(...positions) : Math.min(...positions)]?.identifier;
+        const anchorIndex = rest.findIndex(prompt => prompt.identifier === anchorIdentifier);
+        if (!anchorIdentifier || anchorIndex < 0) return;
+        const insertAt = movingDown ? anchorIndex + 1 : anchorIndex;
+        const newDisplayed = [...rest.slice(0, insertAt), ...block, ...rest.slice(insertAt)];
+        const newOrder = newDisplayed.map(prompt => ({
+            identifier: prompt.identifier,
+            enabled: editingPreset.prompt_order
+                ? (editingPreset.prompt_order.find(o => o.identifier === prompt.identifier)?.enabled ?? prompt.enabled)
+                : prompt.enabled,
+        }));
+        updatePreset(editingPreset.id, { prompt_order: newOrder });
+    }, [actionableSelectedIds, editingId, presets, promptRenderItems, selectMode, updatePreset]);
+
+    const { containerRef: groupSortContainerRef, onTouchStart: onGroupTouchStart, onTouchMove: onGroupTouchMove, onTouchEnd: onGroupTouchEnd } = useTouchSort(
+        handleGroupReorder,
+        400,
+        getGroupDragIndices,
+    );
+
     // ── 条目左滑操作（微信式：左滑露出「新增/删除」） ──
     const swipe = useSwipeActions();
 
@@ -1114,6 +1216,28 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         });
     }, []);
 
+    // 分组标题前的圆圈：一次选中/取消该组内所有条目（可与单条目选择叠加，一起拖动）
+    const toggleGroupSelection = useCallback((groupKey: string) => {
+        if (!editingId) return;
+        const target = presets.find(p => p.id === editingId);
+        if (!target) return;
+        const ids = (target.prompts ?? [])
+            .filter(prompt => target.promptGroupMap?.[prompt.identifier] === groupKey)
+            .map(prompt => prompt.identifier);
+        if (!ids.length) return;
+        setSelectedIds(prev => {
+            const next = selectionPresetId === editingId ? new Set(prev) : new Set<string>();
+            const allSelected = ids.every(identifier => next.has(identifier));
+            ids.forEach(identifier => {
+                if (allSelected) next.delete(identifier);
+                else next.add(identifier);
+            });
+            return next;
+        });
+        setSelectionPresetId(editingId);
+        swipe.close();
+    }, [editingId, presets, selectionPresetId, swipe]);
+
     // 右滑条目 → 选中并进入多选模式；已处于多选模式时追加选中
     const handleSwipeRightSelect = useCallback((identifier: string) => {
         if (!editingId) return;
@@ -1131,8 +1255,9 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
     const selectAllPrompts = useCallback(() => {
         if (!editingId) return;
         setSelectionPresetId(editingId);
-        setSelectedIds(new Set(visiblePromptIds));
-    }, [editingId, visiblePromptIds]);
+        // 折叠分组里的条目也算「可见」，一并全选
+        setSelectedIds(new Set(selectablePromptIds));
+    }, [editingId, selectablePromptIds]);
 
     const bulkSetEnabled = useCallback((enabled: boolean) => {
         const preset = presets.find(p => p.id === editingId);
@@ -1381,7 +1506,8 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                 const fallbackName = file.name.replace(/\.json$/i, '');
                 const parsed = parsePresetFromJson(text, fallbackName);
                 if (parsed) {
-                    persist([parsed, ...presets]);
+                    // 导入的预设也排到最后
+                    persist([...presets, parsed]);
                 } else {
                     setImportError("无法解析预设文件，格式不正确。");
                 }
@@ -1468,8 +1594,8 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                             </div>
                         </div>
                     ) : (
-                        <div className="flex flex-col gap-3">
-                            {presets.map(preset => (
+                        <div className="flex flex-col gap-3" ref={presetListRef}>
+                            {presets.map((preset, presetIndex) => (
                                 <div
                                     key={preset.id}
                                     className="ui-config-card min-w-0 cursor-pointer"
@@ -1477,7 +1603,14 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                     role="button"
                                     tabIndex={0}
                                     aria-label={`编辑 ${preset.name || "预设"}`}
-                                    onClick={() => { setEditingId(preset.id); setViewMode("detail"); }}
+                                    onTouchStart={(e) => onPresetTouchStart(presetIndex, e)}
+                                    onTouchMove={onPresetTouchMove}
+                                    onClick={() => {
+                                        // 刚拖动排序完的那一下点击不再打开详情
+                                        if (Date.now() - presetDragEndedAtRef.current < 400) return;
+                                        setEditingId(preset.id);
+                                        setViewMode("detail");
+                                    }}
                                     onKeyDown={(event) => {
                                         if (event.target !== event.currentTarget) return;
                                         if (event.key === "Enter" || event.key === " ") {
@@ -1487,17 +1620,47 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                         }
                                     }}
                                 >
-                                    <div className="min-w-0 flex flex-col gap-1.5">
-                                        <div className="min-w-0 flex items-center gap-[6px]">
-                                            <span className="truncate text-[calc(14.4px*var(--app-text-scale,1))] font-bold leading-tight text-[var(--c-text-title)]">{preset.name}</span>
-                                            {preset.builtIn && (
-                                                <span className="ui-badge shrink-0" data-variant="success">内置</span>
-                                            )}
-                                            {isCompositePreset(preset) && (
-                                                <span className="ui-badge shrink-0" data-variant="action">缝合</span>
-                                            )}
+                                    <div className="min-w-0 flex items-center justify-between gap-2">
+                                        <div className="min-w-0 flex flex-col gap-1.5">
+                                            <div className="min-w-0 flex items-center gap-[6px]">
+                                                <span className="truncate text-[calc(14.4px*var(--app-text-scale,1))] font-bold leading-tight text-[var(--c-text-title)]">{preset.name}</span>
+                                                {preset.builtIn && (
+                                                    <span className="ui-badge shrink-0" data-variant="success">内置</span>
+                                                )}
+                                                {isCompositePreset(preset) && (
+                                                    <span className="ui-badge shrink-0" data-variant="action">缝合</span>
+                                                )}
+                                            </div>
+                                            <span className="menu-desc truncate">{preset.description || `包含 ${preset.prompts?.length || 0} 个设定条目`}</span>
                                         </div>
-                                        <span className="menu-desc truncate">{preset.description || `包含 ${preset.prompts?.length || 0} 个设定条目`}</span>
+                                        {/* 复制 / 删除：与 API 卡片一致，触摸时不触发整卡拖动 */}
+                                        <div className="flex gap-2 shrink-0 items-center justify-end" onTouchStart={(e) => e.stopPropagation()}>
+                                            <button
+                                                type="button"
+                                                aria-label={`复制 ${preset.name || "预设"}`}
+                                                title="复制"
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    duplicatePreset(preset);
+                                                }}
+                                                className="ui-link-btn"
+                                            >
+                                                <Copy size={13} />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                aria-label={`删除 ${preset.name || "预设"}`}
+                                                title="删除"
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    setConfirmDeleteId(preset.id);
+                                                }}
+                                                className="ui-link-btn"
+                                                data-variant="danger"
+                                            >
+                                                <Trash2 size={13} />
+                                            </button>
+                                        </div>
                                     </div>
                                 </div>
                             ))}
@@ -1534,14 +1697,16 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                             <span>缝合预设</span>
                                         </button>
                                     )}
-                                    <button
-                                        type="button"
-                                        onClick={() => duplicatePreset(preset)}
-                                        className="inline-flex h-6 flex-1 min-w-0 items-center justify-center gap-1 px-1 text-[11px] font-normal text-gray-600 transition-opacity active:opacity-60"
-                                    >
-                                        <Copy size={12} strokeWidth={1.8} />
-                                        <span>复制预设</span>
-                                    </button>
+                                    {isCompositePreset(preset) && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setConfirmConvertId(preset.id)}
+                                            className="inline-flex h-6 flex-1 min-w-0 items-center justify-center gap-1 px-1 text-[11px] font-normal text-gray-600 transition-opacity active:opacity-60"
+                                        >
+                                            <FileOutput size={12} strokeWidth={1.8} />
+                                            <span>实体转换</span>
+                                        </button>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={() => setConfirmExportId(preset.id)}
@@ -1550,7 +1715,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                         <Download size={12} strokeWidth={1.8} />
                                         <span>导出预设</span>
                                     </button>
-                                    {preset.builtIn ? (
+                                    {preset.builtIn && (
                                         <button
                                             type="button"
                                             onClick={() => setConfirmResetId(preset.id)}
@@ -1560,20 +1725,10 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                             <RotateCcw size={12} strokeWidth={1.8} />
                                             <span>重置默认</span>
                                         </button>
-                                    ) : (
-                                        <button
-                                            type="button"
-                                            onClick={() => setConfirmDeleteId(preset.id)}
-                                            className="inline-flex h-6 flex-1 min-w-0 items-center justify-center gap-1 px-1 text-[11px] font-normal text-[var(--c-danger)] transition-opacity active:opacity-60"
-                                        >
-                                            <Trash2 size={12} strokeWidth={1.8} />
-                                            <span>删除预设</span>
-                                        </button>
                                     )}
                                 </div>
                                 {isCompositePreset(preset) && (
                                     <Alert variant="info">
-                                        <Combine size={16} />
                                         <span>这是缝合预设：条目与生成参数实时跟随源预设。如需增减条目，点下方「添加条目（缝合）」重新选择源预设。</span>
                                     </Alert>
                                 )}
@@ -1899,11 +2054,21 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                         </div>
                                     )}
 
-                                    <div ref={promptListRef} className="flex flex-col gap-2"
-                                        style={isCompositePreset(preset) ? { pointerEvents: "none" } : undefined}
-                                        onTouchMove={onPromptTouchMove}
-                                        onTouchEnd={onPromptTouchEnd}
-                                        onTouchCancel={onPromptTouchEnd}
+                                    <div
+                                        ref={(el) => { promptListRef.current = el; groupSortContainerRef.current = el; }}
+                                        className="flex flex-col gap-2"
+                                        onTouchMove={(e) => { onPromptTouchMove(e); onGroupTouchMove(e); }}
+                                        onTouchEnd={() => {
+                                            onPromptTouchEnd();
+                                            onGroupTouchEnd();
+                                            // 等 click 事件处理完再解除保护
+                                            window.setTimeout(() => { groupClickGuardRef.current = false; }, 0);
+                                        }}
+                                        onTouchCancel={() => {
+                                            onPromptTouchEnd();
+                                            onGroupTouchEnd();
+                                            window.setTimeout(() => { groupClickGuardRef.current = false; }, 0);
+                                        }}
                                     >
                                         {promptRenderItems.flatMap((renderItem, _flatIndex) => {
                                             const toggleExpand = (gKey: string) => {
@@ -1946,20 +2111,57 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                             }
                                             if (renderItem.type === "prompt-group-header") {
                                                 const groupExpanded = expandedPromptGroups.has(renderItem.groupKey);
+                                                // 分组内全部条目（可能分布在多个连续段），用于整组勾选
+                                                const groupIds = preset.prompts
+                                                    .filter(prompt => preset.promptGroupMap?.[prompt.identifier] === renderItem.groupKey)
+                                                    .map(prompt => prompt.identifier);
+                                                const groupSelectedCount = groupIds.filter(identifier => actionableSelectedIds.has(identifier)).length;
+                                                const groupAllSelected = groupIds.length > 0 && groupSelectedCount === groupIds.length;
+                                                const groupPartiallySelected = groupSelectedCount > 0 && !groupAllSelected;
                                                 return [
                                                     <div
                                                         key={`prompt-group-${renderItem.groupKey}-${_flatIndex}`}
                                                         className="ui-entry-card ui-entry-collapsed-group"
                                                         data-app-match="1"
-                                                        onClick={() => setExpandedPromptGroups(prev => {
-                                                            const next = new Set(prev);
-                                                            if (next.has(renderItem.groupKey)) next.delete(renderItem.groupKey);
-                                                            else next.add(renderItem.groupKey);
-                                                            return next;
-                                                        })}
+                                                        title="长按可整组拖动"
+                                                        onTouchStart={(e) => onGroupTouchStart(_flatIndex, e)}
+                                                        onClick={() => {
+                                                            // 长按拖动松手后会有一次 click，这里忽略掉
+                                                            if (groupClickGuardRef.current) {
+                                                                groupClickGuardRef.current = false;
+                                                                return;
+                                                            }
+                                                            setExpandedPromptGroups(prev => {
+                                                                const next = new Set(prev);
+                                                                if (next.has(renderItem.groupKey)) next.delete(renderItem.groupKey);
+                                                                else next.add(renderItem.groupKey);
+                                                                return next;
+                                                            });
+                                                        }}
                                                     >
                                                         <div className="flex items-center justify-between cursor-pointer">
                                                             <div className="flex items-center gap-2">
+                                                                {selectMode && (
+                                                                    <div
+                                                                        role="button"
+                                                                        aria-label={groupAllSelected ? "取消选择该分组" : "选择该分组全部条目"}
+                                                                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2"
+                                                                        style={{
+                                                                            borderColor: groupAllSelected || groupPartiallySelected ? "var(--c-icon-active)" : "rgba(0,0,0,0.25)",
+                                                                            background: groupAllSelected ? "var(--c-icon-active)" : "transparent",
+                                                                            color: "#fff",
+                                                                        }}
+                                                                        onClick={(event) => {
+                                                                            event.stopPropagation();
+                                                                            toggleGroupSelection(renderItem.groupKey);
+                                                                        }}
+                                                                    >
+                                                                        {groupAllSelected && <Check size={13} strokeWidth={3} />}
+                                                                        {groupPartiallySelected && (
+                                                                            <span style={{ width: 8, height: 2, borderRadius: 1, background: "var(--c-icon-active)" }} />
+                                                                        )}
+                                                                    </div>
+                                                                )}
                                                                 <ChevronDown size={16} style={groupExpanded ? undefined : { transform: "rotate(-90deg)" }} />
                                                                 <span className="text-xs font-bold text-gray-800">{renderItem.label}</span>
                                                                 <span className="menu-desc ts-11">· {renderItem.count} 个条目</span>
@@ -1989,11 +2191,11 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                     controller={swipe}
                                                     id={prompt.identifier}
                                                     disabled={isEditing}
-                                                    leftSwipeDisabled={selectMode}
+                                                    leftSwipeDisabled={selectMode || isCompositePreset(preset)}
                                                     rightSwipeEnabled
                                                     onSwipeRight={() => handleSwipeRightSelect(prompt.identifier)}
                                                     onTouchStart={isEditing ? undefined : (e) => onPromptTouchStart(_flatIndex, e)}
-                                                    actions={selectMode ? null : (
+                                                    actions={selectMode || isCompositePreset(preset) ? null : (
                                                         <>
                                                             <button
                                                                 type="button"
@@ -2075,6 +2277,8 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                                 toggleSelect(prompt.identifier);
                                                                 return;
                                                             }
+                                                            // 缝合预设的条目是派生数据，不允许展开编辑；长按仍可拖动排序
+                                                            if (isCompositePreset(preset)) return;
                                                             setEditingPromptId(isEditing ? null : prompt.identifier);
                                                         }}
                                                         className="flex justify-between items-start gap-2 cursor-pointer"
@@ -2425,6 +2629,25 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                 );
             })()}
 
+            {confirmConvertId && (() => {
+                const targetPreset = presets.find(preset => preset.id === confirmConvertId);
+                if (!targetPreset) return null;
+                return (
+                    <ConfirmDialog
+                        title="确认实体转换？"
+                        message={`将把“${targetPreset.name || "当前预设"}”当前的条目与生成参数保存为独立内容，之后不再跟随源预设更新。是否继续？`}
+                        icon={FileOutput}
+                        variant="action"
+                        confirmLabel="确认转换"
+                        onConfirm={() => {
+                            convertCompositeToNormal(targetPreset);
+                            setConfirmConvertId(null);
+                        }}
+                        onCancel={() => setConfirmConvertId(null)}
+                    />
+                );
+            })()}
+
             {confirmResetId && (() => {
                 const targetPreset = presets.find(preset => preset.id === confirmResetId);
                 if (!targetPreset) return null;
@@ -2570,7 +2793,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                 </BottomSheet>
             )}
 
-            {promptGroupPickerOpen && activePreset && !isCompositePreset(activePreset) && (
+            {promptGroupPickerOpen && activePreset && (
                 <div
                     className="fixed inset-0 z-[80] flex items-center justify-center bg-black/30 px-6"
                     onClick={() => setPromptGroupPickerOpen(false)}

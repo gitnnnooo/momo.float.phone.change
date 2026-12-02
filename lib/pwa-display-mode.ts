@@ -49,11 +49,20 @@ export function writePwaDisplayPreference(preference: PwaDisplayPreference) {
   window.dispatchEvent(new CustomEvent(PWA_DISPLAY_MODE_CHANGED_EVENT, { detail: preference }));
 }
 
+/** 是否运行在 TWA（安卓套壳 APK）里：TWA 以原生全屏承载网页，
+ *  此时再调用 requestFullscreen 只会让 Chrome 弹出多余的全屏手势提示。 */
+export function isRunningInTwa(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.referrer.startsWith("android-app://");
+}
+
 /** Preserve the upstream default: mobile browsers request fullscreen unless Edge or explicitly disabled. */
 export function shouldRequestPwaFullscreen(): boolean {
   if (typeof document === "undefined" || typeof navigator === "undefined") return false;
   const preference = readPwaDisplayPreference(document.cookie);
   if (preference === "standalone") return false;
+  // TWA 本身已是原生全屏，不需要也不应该再请求网页全屏
+  if (isRunningInTwa()) return false;
   if (preference === "fullscreen") return true;
   return !/Edg/i.test(navigator.userAgent);
 }

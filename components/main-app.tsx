@@ -280,8 +280,11 @@ export function MainApp() {
 
     function tryFullscreen() {
       if (!shouldRequestPwaFullscreen()) return;
-      const doc = document.documentElement;
+      // 已装到桌面的 PWA 以 display:fullscreen 启动时，fullscreenElement 仍为 null，
+      // 若此时再调 requestFullscreen 会让 Chrome 反复弹出「拖动退出全屏」提示。
       if (document.fullscreenElement) return;
+      if (window.matchMedia("(display-mode: fullscreen)").matches) return;
+      const doc = document.documentElement;
       doc.requestFullscreen?.().catch(() => { });
     }
     document.addEventListener("click", tryFullscreen);

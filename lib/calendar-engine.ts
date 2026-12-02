@@ -11,6 +11,7 @@ import {
   loadWorldBooks,
   loadRegexes,
   resolveBinding,
+  resolveAuxiliaryApiConfig,
   resolveUserIdentity,
 } from "./settings-storage";
 import { assemblePromptPayload } from "./llm-prompt-assembler";
@@ -22,12 +23,14 @@ import { getCustomStickerExample, getCustomStickerNames } from "./custom-sticker
 import { previewMessagesForApi, sendLLMRequest, type ChatEngineError } from "./chat-engine";
 import { buildCalendarScheduleMarker, clearGeneratedWeekItems, cloneWeekPlanWithManualEdits, normalizeGeneratedScheduleItems, restoreCalendarWeekItems } from "./calendar-storage";
 import {
+  formatIsoDate,
   getWeekDates,
   getWeekStartIso,
   getWeekdayLabel,
   isCalendarTimeRangeAllowed,
   normalizeTime,
   sanitizeScheduleEmoji,
+  timeToMinutes,
 } from "./calendar-utils";
 
 type CalendarAssemblerResolved = {
@@ -274,6 +277,112 @@ export async function generateWeeklyCalendarSchedule(
     restoreRemoved();
     const err = error as ChatEngineError | Error;
     return { success: false, error: err?.message || "生成日历失败" };
+  }
+}
+
+/** 从聊天对话里提取出的日程草稿（尚未写入日历） */
+export type ConversationScheduleDraft = {
+  date: string;
+  startTime: string;
+  endTime: string;
+  location: string;
+  title: string;
+  emoji?: string;
+};
+
+const CONVERSATION_SCHEDULE_INSTRUCTION = [
+  "你是日程提取器。阅读给定的对话记录，找出双方已经明确约定或计划好的事项。",
+  "只提取对话里真实说定的时间与事情，不要臆测、不要编造。",
+  "输出规则：",
+  "1. 每行一条，格式：YYYY-MM-DD|开始时间HH:MM|结束时间HH:MM|地点|emoji|事项",
+  "2. 日期按对话中的“今天/明天/后天/周几/下周几”结合当前时间换算成具体日期。",
+  "3. 没提地点就留空；没有结束时间时按合理时长推断，无法推断则默认开始后 1 小时。",
+  "4. emoji 填一个最贴合该事项的表情符号。",
+  "5. 最多输出 3 条；没有可提取的安排时只输出 NONE。",
+  "6. 不要输出任何解释、标题或多余文字。",
+].join("\n");
+
+function parseConversationScheduleDrafts(rawText: string, now: Date): ConversationScheduleDraft[] {
+  const today = formatIsoDate(now);
+  const drafts: ConversationScheduleDraft[] = [];
+  for (const line of stripCodeFences(rawText).split(/\r?\n/).map(entry => entry.trim()).filter(Boolean)) {
+    if (/^none$/i.test(line)) continue;
+    const parts = line.replace(/^[-*]\s*/, "").split("|").map(part => part.trim());
+    if (parts.length < 6) continue;
+    const [dateText, startRaw, endRaw, locationText, emojiText, ...titleParts] = parts;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateText) || dateText < today) continue;
+    const startTime = normalizeTime(startRaw);
+    const endTime = normalizeTime(endRaw);
+    if (!startTime || !endTime || !isCalendarTimeRangeAllowed(startTime, endTime)) continue;
+    const title = titleParts.join("|").trim();
+    if (!title) continue;
+    drafts.push({
+      date: dateText,
+      startTime,
+      endTime,
+      location: locationText === "-" ? "" : locationText,
+      title,
+      emoji: sanitizeScheduleEmoji(emojiText) || undefined,
+    });
+    if (drafts.length >= 3) break;
+  }
+  return drafts;
+}
+
+/** 用绑定的日历 API 分析一段对话，提取其中约定/计划好的日程 */
+export async function extractScheduleItemsFromConversation(
+  ownerType: CalendarOwnerType,
+  ownerId: string,
+  conversationText: string,
+  now = new Date(),
+): Promise<{ success: boolean; error?: string; items?: ConversationScheduleDraft[] }> {
+  if (!conversationText.trim()) {
+    return { success: false, error: "没有可用于分析的对话内容。" };
+  }
+  try {
+    // 提取用「聊天日程」辅助 API；预设/世界书/正则仍沿用「日历」绑定
+    const apiConfig = resolveAuxiliaryApiConfig("chatScheduleApiConfigId");
+    if (!apiConfig) {
+      return { success: false, error: "未配置聊天日程 API，请先在配置绑定 → 辅助 API 中设置。" };
+    }
+    const bindings = loadBindingConfig();
+    const ownerCharacterId = ownerType === "character" ? ownerId : undefined;
+    const activeSlot = resolveBinding(bindings, ownerCharacterId, "calendar");
+    const presets = loadPresets();
+    let preset = activeSlot.presetId ? presets.find(entry => entry.id === activeSlot.presetId) ?? null : null;
+    if (!preset) preset = presets.find(entry => entry.builtIn) ?? null;
+    const allRegexes = loadRegexes();
+    const regexes = (activeSlot.regexIds || [])
+      .map(id => allRegexes.find(entry => entry.id === id))
+      .filter(Boolean) as RegexConfig[];
+
+    const nowIso = formatIsoDate(now);
+    const clock = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    const messages: LLMMessage[] = [
+      { role: "system", content: CONVERSATION_SCHEDULE_INSTRUCTION },
+      {
+        role: "user",
+        content: `当前时间：${nowIso} ${getWeekdayLabel(nowIso)} ${clock}\n\n对话记录：\n${conversationText.trim()}`,
+        _debugMeta: { marker: "schedule_extract_trigger" },
+      },
+    ];
+
+    const rawText = await sendLLMRequest(
+      apiConfig,
+      preset,
+      messages,
+      regexes,
+      { characterName: "日程提取" },
+      { appId: "calendar", appTags: ["calendar"] },
+    );
+    const items = parseConversationScheduleDrafts(rawText, now);
+    if (items.length === 0) {
+      return { success: false, error: "这段对话里没有识别到明确的约定或计划。" };
+    }
+    return { success: true, items };
+  } catch (error) {
+    const err = error as ChatEngineError | Error;
+    return { success: false, error: err?.message || "分析对话失败" };
   }
 }
 

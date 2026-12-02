@@ -1202,10 +1202,50 @@ export function CheckPhoneApp({ onClose }: CheckPhoneAppProps) {
           </div>
 
           <div className="cp-roster-grid">
-            <button aria-label="打开我的手机" className="cp-roster-card" style={{ textAlign: "left", padding: 18, display: "flex", gap: 14, alignItems: "center" }} onClick={() => setOwnPhone(true)}>
-              {reverseScope().userAvatar ? <img src={reverseScope().userAvatar} alt="我的头像" style={{ width: 48, height: 48, borderRadius: "50%", objectFit: "cover" }} /> : <span style={{ width: 48, height: 48, borderRadius: "50%", display: "grid", placeItems: "center", background: "#e4e8ed" }}>{reverseScope().userName.slice(0, 1)}</span>}
-              <span><strong>我的手机</strong><small style={{ display: "block", marginTop: 6, opacity: .6 }}>邀请角色反查岗 · 权限与查看记录</small></span>
-            </button>
+            <div
+              aria-label="打开我的手机"
+              className="cp-roster-card"
+              onClick={() => setOwnPhone(true)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                setOwnPhone(true);
+              }}
+              role="button"
+              tabIndex={0}
+            >
+              <div className="cp-roster-avatar-hud">
+                <div className="cp-roster-avatar">
+                  {reverseScope().userAvatar ? (
+                    <img src={reverseScope().userAvatar} alt="我的头像" />
+                  ) : (
+                    <div className="cp-roster-fallback-inner"><span /></div>
+                  )}
+                </div>
+              </div>
+
+              <div className="cp-name-badge">我的手机</div>
+
+              <div className="cp-status-indicator cp-status-indicator--decrypted">
+                <span className="cp-status-dot" />
+                <span>DECRYPTED</span>
+              </div>
+
+              <div className="cp-card-metadata">
+                <div className="cp-card-meta-row">
+                  <span>SYS-ID:</span>
+                  <span className="cp-card-meta-val">CP-{(reverseScope().userName && reverseScope().userName.substring(0, 2)) || "ME"}</span>
+                </div>
+              </div>
+
+              <div className="cp-card-apps-preview">
+                {(["chat", "browser", "shopping", "reading", "assets"] as CheckPhoneAppId[]).map((appId) => (
+                  <div key={appId} className="cp-card-app-icon-mini" title={appId}>
+                    <AppGlyph appId={appId} size={10} strokeWidth={2} />
+                  </div>
+                ))}
+              </div>
+            </div>
             {characters.length === 0 && (
                <div className="cp-roster-empty">No target records found.</div>
             )}

@@ -414,6 +414,10 @@ export type ChatAppSettings = {
     roleplayDiscussionEnabled?: boolean;
     combinedFloatingTools?: boolean;
     floatingDockEnabled?: boolean; // 悬浮球贴边半隐藏收拢模式（默认关）
+    /** 悬浮侧边栏：开启后左侧显示可收起的常用应用快捷栏 */
+    floatingSidebarEnabled?: boolean;
+    /** 悬浮侧边栏中放置的应用 id（内置 IconId 或 custom_app:<id>） */
+    floatingSidebarAppIds?: string[];
     /** 用剧情 APP 取代聊天输入栏原“线下模式”入口。 */
     storyAsOfflineMode?: boolean;
     storyAutomation?: Partial<import("./chat-automation").StoryAutomation>;
@@ -921,6 +925,7 @@ const DEFAULT_CHAT_APP_SETTINGS: ChatAppSettings = {
     quickActionEnabled: false,
     enterToSendEnabled: false,
     floatingDockEnabled: false,
+    floatingSidebarEnabled: false,
     storyAsOfflineMode: false,
 };
 

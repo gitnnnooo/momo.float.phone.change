@@ -9,10 +9,17 @@
   --chat-tabbar-content-height: 68px;
   --chat-tabbar-safe-bottom: env(safe-area-inset-bottom, 0px);
   --chat-tabbar-height: calc(var(--chat-tabbar-content-height) + var(--chat-tabbar-safe-bottom));
+  /* 聊天标题栏整体抬高量 */
+  --chat-header-lift: 8px;
 }
 
 .chat-app[data-room-active] {
   background: transparent;
+}
+
+/* 聊天标题栏整体抬高：缩小状态栏预留高度，列表/页面内容位置不变 */
+.chat-app .page-header > .page-header-safe-area {
+  height: max(0px, calc(var(--page-header-safe-top, 48px) - var(--chat-header-lift, 8px)));
 }
 
 /* The profile filter is mounted at screen level, outside the header. */
@@ -87,7 +94,7 @@
    消息区 padding-top 加上插件和日程条高度，避免遮住首条消息。 */
 .chat-app .chat-room-wrapper .chat-plugin-header {
   position: absolute;
-  top: calc(var(--safe-area-top, 48px) + var(--page-header-content-height, 42px) + var(--chat-schedule-header-height, 0px));
+  top: calc(max(0px, var(--page-header-safe-top, 48px) - var(--chat-header-lift, 8px)) + var(--page-header-content-height, 42px) + var(--chat-schedule-header-height, 0px));
   left: 0;
   right: 0;
   z-index: 9;
@@ -100,7 +107,7 @@
 /* 当前角色日程：只显示当前正在进行的事项，详情悬浮且不推动消息列表。 */
 .chat-app .chat-room-wrapper .chat-schedule-header {
   position: absolute;
-  top: calc(var(--safe-area-top, 48px) + var(--page-header-content-height, 42px));
+  top: calc(max(0px, var(--page-header-safe-top, 48px) - var(--chat-header-lift, 8px)) + var(--page-header-content-height, 42px));
   left: 0;
   right: 0;
   z-index: 10;
@@ -350,7 +357,7 @@
   flex: none;
   min-height: 0;
   overflow-y: auto;
-  padding-top: calc(var(--safe-area-top, 48px) + var(--page-header-content-height, 42px) + 36px + var(--chat-schedule-header-height, 0px) + var(--chat-plugin-header-height, 0px));
+  padding-top: calc(max(0px, var(--page-header-safe-top, 48px) - var(--chat-header-lift, 8px)) + var(--page-header-content-height, 42px) + 36px + var(--chat-plugin-header-height, 0px));
   padding-left: 16px;
   padding-right: 16px;
   padding-bottom: 18px;
@@ -1593,6 +1600,26 @@
   grid-row: 1;
   align-self: center;
 }
+
+/* 思考过程入口：仅保留时钟图标 */
+.chat-reasoning-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--c-icon);
+  opacity: 0.8;
+  line-height: 1;
+}
+
+/* 普通模式下为头像列占位；轻角模式没有头像列，图标直接贴齐气泡左边 */
+.chat-reasoning-spacer {
+  width: 40px;
+  flex-shrink: 0;
+}
+.chat-app .chat-room-wrapper[data-qingjiao] .chat-reasoning-spacer { display: none; }
 
 .chat-offline-entry > .chat-offline-label {
   grid-column: 2;
@@ -4055,13 +4082,21 @@
   opacity: 0.7;
 }
 .voice-msg-text-bubble {
+  /* 与上方语音条同一个内容列：拉伸后宽度自动与语音条一致 */
+  align-self: stretch;
+  box-sizing: border-box;
+  margin-top: 6px;
   padding: 8px 12px;
-  border-radius: 8px;
-  background: var(--c-input);
+  border-radius: 12px;
+  /* 磨砂玻璃：半透明底 + 模糊，跟随主题卡片色 */
+  background: color-mix(in srgb, var(--c-card) 66%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-card-border) 45%, transparent);
+  box-shadow: 0 8px 22px rgba(120, 95, 75, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
   font-size: calc(13.5px*var(--app-text-scale,1));
   line-height: 1.5;
   color: var(--c-text);
-  max-width: 70%;
   word-break: break-word;
 }
 .voice-msg-text-bubble .chat-bilingual-block {
@@ -7780,9 +7815,23 @@
   white-space: nowrap;
 }
 
-.chat-reasoning-sheet {
-  height: min(72%, 640px);
-  padding: 8px 0 calc(12px + env(safe-area-inset-bottom, 0px));
+.modal-dialog.chat-reasoning-sheet {
+  width: min(86%, 380px);
+  max-width: 380px;
+  max-height: min(78vh, 640px);
+  height: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 10px 0 12px;
+  border-radius: 20px;
+  /* 磨砂玻璃悬浮框 */
+  background: color-mix(in srgb, var(--c-panel) 72%, transparent);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid color-mix(in srgb, var(--c-card-border) 40%, transparent);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.5);
 }
 .chat-reasoning-sheet-handle {
   align-self: center;
@@ -8372,7 +8421,7 @@
 }
 /* 青椒标题胶囊下方日程条收紧，贴近标题栏 */
 .chat-app .chat-room-wrapper[data-qingjiao] .chat-schedule-header {
-  top: calc(var(--safe-area-top, 48px) + var(--page-header-content-height, 42px) - 14px);
+  top: calc(max(0px, var(--page-header-safe-top, 48px) - var(--chat-header-lift, 8px)) + var(--page-header-content-height, 42px) - 14px);
 }
 .chat-app .chat-room-wrapper[data-qingjiao] .qj-header {
   position: relative;

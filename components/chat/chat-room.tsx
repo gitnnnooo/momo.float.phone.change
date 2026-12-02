@@ -60,6 +60,7 @@ import { loadBindingConfig, loadPresets, loadRegexes, resolveBinding, USER_IDENT
 import { resolveChatAccountUserIdentity } from "@/lib/chat-scope-storage";
 import { generateGroupChatCompletion, generateGroupOfflineChatCompletion, parseGroupChatResponse, buildEditableGroupRoundText } from "@/lib/group-chat-engine";
 import { appendChatOfflineTurn, clearChatOfflineTurns, deleteChatOfflineTurn, deleteChatOfflineTurnsFrom, extractThinkingTag, loadChatOfflineTurns, parseOfflineResponse, preserveChatOfflineSummaries, saveChatOfflineTurns, updateChatOfflineTurn, type ChatOfflineTurn } from "@/lib/chat-offline-storage";
+import { clearChatOfflineDraft, clearChatOnlineDraft, loadChatOfflineDraft, loadChatOnlineDraft, saveChatOfflineDraft, saveChatOnlineDraft } from "@/lib/chat-draft-storage";
 import { applyDisplayRegex, applyEditRegex } from "@/lib/llm-prompt-assembler";
 import { scheduleFollowUp, cancelFollowUp, cancelBackgroundGeneration, isBackgroundReplyGenerating } from "@/lib/follow-up-service";
 import { useKeyboardDismissAutoSend } from "@/components/chat/use-keyboard-dismiss-auto-send";
@@ -67,6 +68,9 @@ import { cancelBailoutKey } from "@/lib/push-bailout-client";
 import { PENDING_REPLY_PREFIX } from "@/lib/friend-request-engine";
 import type { UserIdentity } from "@/components/settings/user-identity";
 import { AlertCircle, Blocks, Bookmark, BookmarkCheck, CalendarDays, Check, ChevronLeft, ChevronRight, Clapperboard, Clock, Copy, CornerUpLeft, Gift, Languages, ListChecks, Loader2, MessageCircle, MoreHorizontal, PhoneCall, RotateCcw, SquarePen, Trash, Trash2, Undo2, User, WandSparkles, X } from "lucide-react";
+import { extractScheduleItemsFromConversation, type ConversationScheduleDraft } from "@/lib/calendar-engine";
+import { upsertCalendarScheduleItem, loadCalendarWeekPlan, deleteCalendarScheduleItem } from "@/lib/calendar-storage";
+import { getWeekStartIso, getWeekdayLabel } from "@/lib/calendar-utils";
 import { setDebugChatState } from "@/lib/debug-store";
 import { SessionCustomCSS } from "@/components/ui/session-custom-css";
 import { setChatActive } from "@/lib/music-action-queue";
@@ -339,24 +343,6 @@ function isChatVisualMedia(msg: ChatMessage): boolean {
     return !!msg.mediaType && CHAT_VISUAL_MEDIA_TYPES.has(msg.mediaType);
 }
 /** 思维链触发条的单行摘要：取首个非空行并剥离 markdown 标记（**、`、# 等），避免星号原样显示 */
-function reasoningPreviewLine(text: string): string {
-    for (const rawLine of text.split("\n")) {
-        const line = rawLine
-            .replace(/```+/g, "")
-            .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-            .replace(/\*\*([^*]+)\*\*/g, "$1")
-            .replace(/__([^_]+)__/g, "$1")
-            .replace(/\*([^*]+)\*/g, "$1")
-            .replace(/`([^`]+)`/g, "$1")
-            .replace(/^\s*#{1,6}\s+/, "")
-            .replace(/^\s*>\s+/, "")
-            .replace(/^\s*[-*+]\s+/, "")
-            .replace(/[*`]+/g, "")
-            .trim();
-        if (line) return line;
-    }
-    return "思考过程";
-}
 
 function isHiddenChatFlowMessage(msg: ChatMessage, displayContent?: string): boolean {
     if (msg.mediaType === "tool_result" || msg.mediaType === "tool_call") return true;
@@ -707,6 +693,8 @@ function loadPlusMenuLayout(): PlusMenuLayout {
 }
 
 const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
+    /** 当前会话，用于按会话保存未发送的输入草稿 */
+    sessionId: string;
     characterName: string;
     characterId: string;
     isGroup: boolean;
@@ -740,6 +728,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     onSendSticker: (name: string, url?: string) => void;
     isQingjiao?: boolean;
 }>(function ChatTextInputBar({
+    sessionId,
     characterName,
     characterId,
     isGroup,
@@ -773,7 +762,20 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     onSendSticker,
     isQingjiao,
 }, ref) {
-    const [inputText, setInputText] = useState("");
+    const [inputText, setInputText] = useState(() => loadChatOnlineDraft(sessionId));
+    // 当前输入内容归属的会话（切换会话时草稿要写回原来的会话）
+    const textOwnerRef = useRef(sessionId);
+    const inputTextRef = useRef(inputText);
+    useEffect(() => {
+        inputTextRef.current = inputText;
+        // 输入变化后防抖保存草稿：退出聊天室再进入时还能看到
+        const timer = window.setTimeout(() => saveChatOnlineDraft(textOwnerRef.current, inputText), 300);
+        return () => window.clearTimeout(timer);
+    }, [inputText]);
+    // 卸载（退出聊天室）时立即落盘，避免防抖还没触发就丢失
+    useEffect(() => () => {
+        saveChatOnlineDraft(textOwnerRef.current, inputTextRef.current);
+    }, []);
     const composerRef = useRef<HTMLDivElement | null>(null);
     const compactComposer = isQingjiao === true;
     useChatComposerViewport(composerRef, compactComposer);
@@ -824,6 +826,25 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     const resetTextareaHeight = () => {
         if (textareaRef.current) textareaRef.current.style.height = "auto";
     };
+
+    const resizeTextarea = useCallback(() => {
+        const ta = textareaRef.current;
+        if (!ta) return;
+        ta.style.height = "auto";
+        ta.style.height = Math.min(ta.scrollHeight, compactComposer ? 72 : 120) + "px";
+    }, [compactComposer]);
+
+    // 进入时把恢复的草稿撑开；切换会话时先把旧会话草稿落盘，再载入新会话草稿
+    useEffect(() => {
+        if (textOwnerRef.current === sessionId) {
+            requestAnimationFrame(resizeTextarea);
+            return;
+        }
+        saveChatOnlineDraft(textOwnerRef.current, inputTextRef.current);
+        textOwnerRef.current = sessionId;
+        setInputText(loadChatOnlineDraft(sessionId));
+        requestAnimationFrame(resizeTextarea);
+    }, [sessionId, resizeTextarea]);
 
     const appendText = useCallback((text: string, options?: { focus?: boolean }) => {
         setInputText(prev => prev + text);
@@ -879,8 +900,8 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     }, [panelOpen, onClosePanels]);
     const suggestEnabled = !inputLocked && !panelOpen && !suggestClosed && inputText.trim().length > 0;
     const plusMenuItems = [
-        ...(compactComposer ? [{ id: "offline-mode", icon:<MessageCircle size={22}/>, label:storyEntryEnabled ? "剧情入口" : "线下模式", onClick:onToggleOfflineMode}] : []),
-        ...(!isGroup ? [{ id: "reverse-phone", icon: <PhoneCall size={22} />, label: "他来查岗", onClick: onReversePhone }] : []),
+        ...(compactComposer ? [{ id: "offline-mode", icon:<MessageCircle size={22} strokeWidth={1.5} color="var(--c-text)"/>, label:storyEntryEnabled ? "剧情入口" : "线下模式", onClick:onToggleOfflineMode}] : []),
+        ...(!isGroup ? [{ id: "reverse-phone", icon: <PhoneCall size={22} strokeWidth={1.5} color="var(--c-text)" />, label: "他来查岗", onClick: onReversePhone }] : []),
         { id: "photo", icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2" /><circle cx="8.5" cy="8.5" r="1.5" /><polyline points="21 15 16 10 5 21" /></svg>, label: "照片墙", onClick: () => onOpenRichModal("photo") },
         { id: "text-photo", icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2" /><line x1="7" y1="8" x2="17" y2="8" /><line x1="7" y1="12" x2="14" y2="12" /><line x1="7" y1="16" x2="11" y2="16" /></svg>, label: "文字图片", onClick: () => onOpenRichModal("text_photo") },
         { id: "system-instruction", icon: <AlertCircle size={22} strokeWidth={1.5} color="var(--c-text)" />, label: "系统指令", onClick: () => onOpenRichModal("system_instruction") },
@@ -1223,22 +1244,28 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
 }));
 
 const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
+    /** 当前会话，用于按会话保存未发送的输入草稿 */
+    sessionId: string;
     isOfflineGenerating: boolean;
     isSpectator: boolean;
     enterToSendEnabled: boolean;
     onToggleOfflineMode: () => void;
     onSendText: (text: string) => boolean;
     onStopGeneration: () => void;
+    /** 生成失败/停止后要回填到输入栏的草稿（nonce 变化时生效） */
+    restoreDraft?: { text: string; nonce: number } | null;
 }>(function OfflineTextInputBar({
+    sessionId,
     isOfflineGenerating,
     isSpectator,
     enterToSendEnabled,
     onToggleOfflineMode,
     onSendText,
     onStopGeneration,
+    restoreDraft,
 }, ref) {
-    const [inputText, setInputText] = useState("");
-    const inputTextRef = useRef("");
+    const [inputText, setInputText] = useState(() => loadChatOfflineDraft(sessionId));
+    const inputTextRef = useRef(inputText);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const composerRef = useRef<HTMLDivElement | null>(null);
     useChatComposerViewport(composerRef, true);
@@ -1265,25 +1292,50 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
             inputTextRef.current = "";
             setInputText("");
             resetTextareaHeight();
+            clearChatOfflineDraft(sessionId);
         },
         setText: setTextAndResize,
         restoreIfEmpty: (text: string) => {
             if (inputTextRef.current.trim()) return;
             setTextAndResize(text);
         },
-    }), [setTextAndResize]);
+    }), [setTextAndResize, sessionId]);
+
+    // 生成失败/主动停止后，把刚才发送的内容回填到输入栏（用户已重新输入则不覆盖）
+    useEffect(() => {
+        if (!restoreDraft) return;
+        if (inputTextRef.current.trim()) return;
+        setTextAndResize(restoreDraft.text);
+    }, [restoreDraft, setTextAndResize]);
+
+    // 进入时若恢复了上次未发送的草稿，按内容撑开输入框高度
+    useEffect(() => {
+        requestAnimationFrame(resizeTextarea);
+    }, [resizeTextarea]);
+
+    // 输入变化后防抖保存草稿：退出聊天室再进入时还能看到
+    useEffect(() => {
+        const timer = window.setTimeout(() => saveChatOfflineDraft(sessionId, inputText), 300);
+        return () => window.clearTimeout(timer);
+    }, [inputText, sessionId]);
+
+    // 卸载时（退出聊天室/切回线上模式）立即落盘，避免防抖还没触发就丢失
+    useEffect(() => () => {
+        saveChatOfflineDraft(sessionId, inputTextRef.current);
+    }, [sessionId]);
 
     const handleSubmit = () => {
         if (isOfflineGenerating) {
             onSendText(inputTextRef.current);
             return;
         }
+        // 允许空输入发送：表示不带新消息，继续生成角色回复
         const trimmed = inputTextRef.current.trim();
-        if (!trimmed && !isSpectator) return;
         if (!onSendText(trimmed)) return;
         inputTextRef.current = "";
         setInputText("");
         resetTextareaHeight();
+        clearChatOfflineDraft(sessionId);
     };
 
     return (
@@ -1325,7 +1377,6 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
             <button
                 type="button"
                 onClick={() => { if (isOfflineGenerating) onStopGeneration(); else handleSubmit(); }}
-                disabled={!isOfflineGenerating && !isSpectator && !inputText.trim()}
                 className="ui-bare-btn text-[var(--c-text)]"
                 aria-label={isOfflineGenerating ? "停止线下生成" : "发送"}
                 title={isOfflineGenerating ? "停止线下生成" : "发送"}
@@ -1372,6 +1423,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [offlineTurns, setOfflineTurns] = useState<ChatOfflineTurn[]>([]);
     const [offlineVisibleCount, setOfflineVisibleCount] = useState(OFFLINE_INITIAL_LOAD);
     const [pendingOfflineUserText, setPendingOfflineUserText] = useState("");
+    // 线下生成失败/停止时回填输入栏的草稿（state 驱动，避免组件引用为空时丢失）
+    const [offlineDraftRestore, setOfflineDraftRestore] = useState<{ text: string; nonce: number } | null>(null);
     const [isOfflineGenerating, setIsOfflineGenerating] = useState(false);
     // 流式生成预览：线上（单聊/群聊）与线下各一份，生成中实时刷新，结束后清空
     const [streamPreview, setStreamPreview] = useState<null | {
@@ -1654,6 +1707,38 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [expandedMonologueId, setExpandedThinkingId] = useState<string | null>(null);
     // 思维链底部弹窗：存当前查看的 reasoning 文本，null = 关闭
     const [reasoningSheetText, setReasoningSheetText] = useState<string | null>(null);
+    // 悬浮框锚点：默认左下角贴住时钟图标；图标偏上时改为左上角贴住、向下展开
+    const [reasoningAnchor, setReasoningAnchor] = useState<{ left: number; width: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
+    /** 打开思考过程浮层：根据时钟图标的位置决定向上还是向下展开 */
+    const openReasoningSheet = (text: string | null, trigger: HTMLElement) => {
+        if (typeof window !== "undefined") {
+            const rect = trigger.getBoundingClientRect();
+            const left = Math.max(12, rect.left);
+            // 右侧留白与左侧保持一致，避免悬浮框贴住屏幕右边缘
+            const width = Math.max(240, Math.min(380, window.innerWidth - left * 2));
+            const spaceAbove = rect.top;
+            const spaceBelow = window.innerHeight - rect.bottom;
+            const maxHeight = window.innerHeight * 0.78;
+            // 上方空间不足以展示面板时，改为从图标下方展开
+            if (spaceAbove < window.innerHeight * 0.45) {
+                setReasoningAnchor({
+                    left,
+                    width,
+                    top: rect.bottom,
+                    maxHeight: Math.max(160, Math.min(spaceBelow - 16, maxHeight)),
+                });
+            } else {
+                setReasoningAnchor({
+                    left,
+                    width,
+                    // 底边停在时钟图标上方，避免遮住图标
+                    bottom: window.innerHeight - rect.top + 8,
+                    maxHeight: Math.max(160, Math.min(spaceAbove - 24, maxHeight)),
+                });
+            }
+        }
+        setReasoningSheetText(text);
+    };
     // 思维链翻译（弹窗内点击翻译按钮生成，切换弹窗内容时重置）
     const [reasoningTranslation, setReasoningTranslation] = useState<string | null>(null);
     const [reasoningTranslating, setReasoningTranslating] = useState(false);
@@ -1765,6 +1850,20 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         menuOpenScrollTopRef.current = scrollRef.current?.scrollTop ?? null;
         menuOpenedAtRef.current = Date.now();
     };
+
+    // 悬浮菜单打开时，点击页面任何位置（消息区、标题栏、输入栏等）都要关闭；
+    // 菜单内部与刚打开的一瞬间除外。
+    useEffect(() => {
+        if (!activeMessageId && !activeOfflineTarget) return;
+        const handlePointerDown = (event: PointerEvent) => {
+            if (Date.now() - menuOpenedAtRef.current < 250) return;
+            const target = event.target as HTMLElement | null;
+            if (target?.closest(".chat-floating-ctx-menu")) return;
+            closeContextMenu();
+        };
+        document.addEventListener("pointerdown", handlePointerDown, true);
+        return () => document.removeEventListener("pointerdown", handlePointerDown, true);
+    }, [activeMessageId, activeOfflineTarget]);
 
     const openMessageContextMenu = (msgId: string, anchor: ContextMenuAnchor) => {
         setActiveOfflineTarget(null);
@@ -2122,8 +2221,9 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setTransientMessages([]);
         setOfflineMode(!inspection && kvGet(CHAT_OFFLINE_MODE_PREFIX + session.id) === "1");
         setOfflineVisibleCount(OFFLINE_INITIAL_LOAD);
-        offlineTextInputRef.current?.clear();
+        // 输入框按 session.id 作为 key 重新挂载，草稿由组件自身恢复，这里不要清空
         setPendingOfflineUserText("");
+        setOfflineDraftRestore(null);
         setIsOfflineGenerating(false);
         setActiveOfflineTarget(null);
         setContextMenuAnchor(null);
@@ -3102,6 +3202,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         if (!cancelled && !isOfflineGenerating) return;
         const pendingText = offlineGenerationInputRef.current || pendingOfflineUserText;
         offlineTextInputRef.current?.restoreIfEmpty(pendingText);
+        if (pendingText.trim()) setOfflineDraftRestore({ text: pendingText, nonce: Date.now() });
         setPendingOfflineUserText("");
         offlineGenerationInputRef.current = "";
         setIsOfflineGenerating(false);
@@ -4687,6 +4788,67 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         };
     }, [formatOfflineTurnXml, renderDisplayText]);
 
+    /** 空输入「继续生成」时的上下文：按时间顺序合并线上/线下互动，交给模型判断接话题还是新开话题 */
+    const buildOfflineContinuationHint = (): string => {
+        const now = new Date();
+        const truncate = (text: string, max: number) => {
+            const normalized = text.replace(/\s+/g, " ").trim();
+            return normalized.length > max ? `${normalized.slice(0, max)}…` : normalized;
+        };
+        type TimelineEntry = { at: number; label: string; text: string };
+        const entries: TimelineEntry[] = [];
+
+        const lastTurn = offlineTurns[offlineTurns.length - 1];
+        const lastOfflineAt = lastTurn ? new Date(lastTurn.createdAt).getTime() : 0;
+        for (const turn of offlineTurns.slice(-6)) {
+            const at = new Date(turn.createdAt).getTime();
+            if (!Number.isFinite(at)) continue;
+            if (turn.userContent.trim()) {
+                entries.push({ at: at - 1, label: "线下 你", text: truncate(turn.userContent, 100) });
+            }
+            entries.push({ at, label: `线下 ${character?.name || "角色"}`, text: truncate(turn.assistantContent, 140) });
+        }
+
+        let newestOnlineAt = 0;
+        const onlineMessages = loadChatMessages(session.id)
+            .filter(message => (message.role === "user" || message.role === "assistant")
+                && !message.isRetracted
+                && message.content.trim())
+            .slice(-30);
+        for (const message of onlineMessages) {
+            const at = new Date(message.createdAt).getTime();
+            if (!Number.isFinite(at)) continue;
+            newestOnlineAt = Math.max(newestOnlineAt, at);
+            entries.push({
+                at,
+                label: `线上 ${message.role === "user" ? (userIdentity?.name || "你") : (message.senderName || character?.name || "角色")}`,
+                text: truncate(message.content, 100),
+            });
+        }
+
+        entries.sort((a, b) => a.at - b.at);
+        const lines: string[] = [
+            "（以下是系统提供的续写背景，不是角色台词，不要直接回复或复述本段文字。）",
+            `【继续生成】当前时间：${formatChatUiTime(now.toISOString())}。`,
+        ];
+        const recentEntries = entries.slice(-24);
+        if (recentEntries.length > 0) {
+            lines.push("最近的线上 / 线下互动（按时间先后排列）：");
+            for (const entry of recentEntries) {
+                lines.push(`${formatChatUiTime(new Date(entry.at).toISOString())} ${entry.label}：${entry.text}`);
+            }
+        }
+        if (!lastTurn) {
+            lines.push("请以当前时间为起点，自然开启这一刻的线下场景。");
+        } else if (newestOnlineAt > lastOfflineAt) {
+            lines.push("此后线上出现了新的互动。请结合当前时间与最新事件，自行判断是接着原话题继续，还是自然开启新的线下场景。");
+        } else {
+            lines.push("线上没有比上一轮线下更新的内容。请自然衔接上一轮线下回复，不必强行新开话题，但要体现当前时间。");
+        }
+        lines.push("结合角色记忆、性格与两人关系进展，用角色口吻描写此刻的场景与互动。");
+        return lines.join("\n");
+    };
+
     const visibleOfflineTurns = useMemo(() => {
         return offlineTurns.slice(-offlineVisibleCount);
     }, [offlineTurns, offlineVisibleCount]);
@@ -4871,7 +5033,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             return false;
         }
         const currentText = inputText.trim();
-        if (!currentText && !(session.isGroup && session.isSpectator)) return false;
+        // 空输入表示「继续生成」：不新增用户消息，直接让角色接着回复
 
         cancelFollowUp(session.id);
         setShowPlusMenu(false);
@@ -4895,6 +5057,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     ? `【情景旁白（引导剧情，不需要在对话中引用）】\n${currentText}`
                     : currentText;
                 const history = buildOfflinePromptHistory(offlineTurns, promptUserContent);
+                // 空输入=继续生成：把当前时间、距上轮线下的间隔与最近线上聊天一起交给模型
+                const continuationHint = currentText ? undefined : buildOfflineContinuationHint();
                 const onOfflineDelta = (delta: string) => {
                     if (!isCurrentOfflineRun()) return;
                     offlineStreamAccumRef.current += delta;
@@ -4918,8 +5082,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     });
                 };
                 const result = session.isGroup
-                    ? await generateGroupOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta })
-                    : await generateOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta });
+                    ? await generateGroupOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta, continuationHint })
+                    : await generateOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta, continuationHint });
                 if (!isCurrentOfflineRun()) return;
                 const assistantContent = result.content.trim() || result.rawText.trim();
                 if (!assistantContent) throw new Error("AI 没有返回线下正文");
@@ -4937,6 +5101,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 });
                 setOfflineTurns(prev => [...prev, saved]);
                 turnSaved = true;
+                setOfflineDraftRestore(null);
             } catch (error: any) {
                 if (!isCurrentOfflineRun()) return;
                 if (!isAbortLikeError(error)) {
@@ -4945,7 +5110,10 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             } finally {
                 if (!finishOfflineGenerationRun(session.id, offlineRunId)) return;
                 // 本轮没有成功落库（生成失败/超时/被中止）：把用户刚发的内容放回输入框，避免消息凭空消失
-                if (!turnSaved) offlineTextInputRef.current?.setText(currentText);
+                if (!turnSaved) {
+                    offlineTextInputRef.current?.setText(currentText);
+                    setOfflineDraftRestore({ text: currentText, nonce: Date.now() });
+                }
                 setPendingOfflineUserText("");
                 offlineGenerationInputRef.current = "";
                 setIsOfflineGenerating(false);
@@ -5655,6 +5823,177 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         });
     };
 
+    // ── 从对话中提取日程 ──
+    const [scheduleDrafts, setScheduleDrafts] = useState<ConversationScheduleDraft[] | null>(null);
+    const [scheduleExtracting, setScheduleExtracting] = useState(false);
+    // 这条日程可能要同时记到多个角色的日历里
+    const [scheduleCharacters, setScheduleCharacters] = useState<Character[]>([]);
+    const [scheduleTargetIds, setScheduleTargetIds] = useState<string[]>([]);
+    const toggleScheduleTarget = (characterId: string) => {
+        setScheduleTargetIds(prev => (
+            prev.includes(characterId) ? prev.filter(id => id !== characterId) : [...prev, characterId]
+        ));
+    };
+    /** 编辑提取出来的日程草稿（日期/时间/地点） */
+    const updateScheduleDraft = (index: number, patch: Partial<ConversationScheduleDraft>) => {
+        setScheduleDrafts(prev => prev ? prev.map((item, i) => (i === index ? { ...item, ...patch } : item)) : prev);
+    };
+
+    type ScheduleConflict = {
+        characterId: string;
+        characterName: string;
+        weekStart: string;
+        itemId: string;
+        date: string;
+        startTime: string;
+        endTime: string;
+        title: string;
+    };
+    const [scheduleConflicts, setScheduleConflicts] = useState<ScheduleConflict[] | null>(null);
+
+    /** 检查所选角色在该时间段是否已有日程 */
+    const findScheduleConflicts = (): ScheduleConflict[] => {
+        if (!scheduleDrafts || scheduleDrafts.length === 0) return [];
+        const conflicts: ScheduleConflict[] = [];
+        for (const characterId of scheduleTargetIds) {
+            const characterName = scheduleCharacters.find(item => item.id === characterId)?.name || "角色";
+            for (const draft of scheduleDrafts) {
+                const weekStart = getWeekStartIso(new Date(`${draft.date}T00:00:00`));
+                const plan = loadCalendarWeekPlan("character", characterId, weekStart);
+                for (const existing of plan?.items ?? []) {
+                    if (existing.date !== draft.date) continue;
+                    if (draft.startTime < existing.endTime && draft.endTime > existing.startTime) {
+                        conflicts.push({
+                            characterId,
+                            characterName,
+                            weekStart,
+                            itemId: existing.id,
+                            date: existing.date,
+                            startTime: existing.startTime,
+                            endTime: existing.endTime,
+                            title: existing.title,
+                        });
+                    }
+                }
+            }
+        }
+        return conflicts;
+    };
+
+    const extractScheduleFromText = async (conversationText: string) => {
+        closeContextMenu();
+        if (!character) {
+            showChatToast("当前会话没有关联角色，无法添加日程");
+            return;
+        }
+        if (!conversationText.trim()) {
+            showChatToast("没有可分析的对话内容");
+            return;
+        }
+        if (scheduleExtracting) return;
+        setScheduleExtracting(true);
+        showChatToast("正在分析对话中的约定…");
+        try {
+            const result = await extractScheduleItemsFromConversation("character", character.id, conversationText);
+            if (!result.success || !result.items?.length) {
+                showChatToast(result.error || "没有识别到明确的约定或计划");
+                return;
+            }
+            const allCharacters = loadCharacters();
+            setScheduleCharacters(allCharacters);
+            setScheduleTargetIds(character && allCharacters.some(item => item.id === character.id) ? [character.id] : []);
+            setScheduleDrafts(result.items);
+        } catch (error) {
+            showChatToast(error instanceof Error ? error.message : "分析对话失败");
+        } finally {
+            setScheduleExtracting(false);
+        }
+    };
+
+    /** 线上消息：取被点消息前后的对话作为分析上下文 */
+    const handleAddScheduleFromMessage = (m: ChatMessage) => {
+        const index = messages.findIndex(item => item.id === m.id);
+        const end = index < 0 ? messages.length : Math.min(messages.length, index + 2);
+        const start = Math.max(0, (index < 0 ? messages.length : index) - 8);
+        const roleName = (role: string) => (role === "user" ? "我" : character?.name || "对方");
+        const text = messages
+            .slice(start, end)
+            .filter(item => typeof item.content === "string" && item.content.trim())
+            .map(item => `${roleName(item.role)}：${stripXmlTagBlocks(item.content, ["thinking", "reasoning"])}`)
+            .join("\n");
+        void extractScheduleFromText(text);
+    };
+
+    /** 线下轮次：取最近两轮 + 当前轮 */
+    const handleAddScheduleFromOfflineTurn = (turn: ChatOfflineTurn) => {
+        const index = offlineTurns.findIndex(item => item.id === turn.id);
+        const end = index < 0 ? offlineTurns.length : index + 1;
+        const start = Math.max(0, (index < 0 ? offlineTurns.length : index) - 2);
+        const text = offlineTurns
+            .slice(start, end)
+            .map(item => `我：${item.userContent}\n${character?.name || "对方"}：${item.assistantContent}`)
+            .join("\n");
+        void extractScheduleFromText(text);
+    };
+
+    /** 写入日历；overwrite 时先删掉冲突的原有日程 */
+    const writeScheduleItems = (conflictsToOverwrite: ScheduleConflict[]) => {
+        if (!scheduleDrafts || scheduleDrafts.length === 0) return;
+        try {
+            for (const conflict of conflictsToOverwrite) {
+                deleteCalendarScheduleItem("character", conflict.characterId, conflict.weekStart, conflict.itemId);
+            }
+            for (const characterId of scheduleTargetIds) {
+                for (const draft of scheduleDrafts) {
+                    const weekStart = getWeekStartIso(new Date(`${draft.date}T00:00:00`));
+                    upsertCalendarScheduleItem("character", characterId, weekStart, {
+                        date: draft.date,
+                        startTime: draft.startTime,
+                        endTime: draft.endTime,
+                        location: draft.location,
+                        title: draft.title,
+                        emoji: draft.emoji || "",
+                        source: "manual",
+                    });
+                }
+            }
+            showChatToast(scheduleDrafts.length > 1 ? `已添加 ${scheduleDrafts.length} 条日程` : `已添加日程：${scheduleDrafts[0].title}`);
+            setScheduleDrafts(null);
+            setScheduleConflicts(null);
+        } catch (error) {
+            showChatToast(error instanceof Error ? error.message : "写入日历失败");
+        }
+    };
+
+    const confirmAddSchedule = () => {
+        if (!scheduleDrafts || scheduleDrafts.length === 0) return;
+        if (scheduleTargetIds.length === 0) {
+            showChatToast("请至少选择一个要加入的日历角色");
+            return;
+        }
+        for (const draft of scheduleDrafts) {
+            if (!draft.title.trim()) {
+                showChatToast("请填写日程事项");
+                return;
+            }
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.date)) {
+                showChatToast("日期格式不正确，请重新选择");
+                return;
+            }
+            if (!draft.startTime || !draft.endTime || draft.startTime >= draft.endTime) {
+                showChatToast("结束时间需要晚于开始时间");
+                return;
+            }
+        }
+        const conflicts = findScheduleConflicts();
+        if (conflicts.length > 0) {
+            // 该时间段已有日程：让用户选择新增还是覆盖
+            setScheduleConflicts(conflicts);
+            return;
+        }
+        writeScheduleItems([]);
+    };
+
     const renderOfflineContextMenu = (turn: ChatOfflineTurn, role: OfflineActionTarget["role"]) => {
         const menu = (
             <div
@@ -5666,6 +6005,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             >
                 <CtxMenuItem label="复制" icon={<Copy size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => { copyTextToClipboard(getOfflineCopyText(turn, role)); setActiveOfflineTarget(null); }} />
                 <CtxMenuItem label="编辑" icon={<SquarePen size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => handleOfflineEditStart(turn, role)} />
+                <CtxMenuItem label="添加日程" icon={<CalendarDays size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => handleAddScheduleFromOfflineTurn(turn)} />
                 <CtxMenuItem label="重试以下" danger icon={<RotateCcw size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => void handleOfflineRetryFrom(turn.id)} />
                 <CtxMenuDivider />
                 <CtxMenuItem label="删除" danger icon={<Trash2 size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => handleOfflineDeleteTurn(turn.id)} />
@@ -5728,6 +6068,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     icon={<SquarePen size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />}
                     onClick={() => (m.role === "assistant" ? handleEditResponseStart(m) : handleEditMessageStart(m))}
                 />
+                <CtxMenuItem label="添加日程" icon={<CalendarDays size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => handleAddScheduleFromMessage(m)} />
                 {m.mediaType === "audio" && m.mediaData?.label && (
                     <CtxMenuItem label="转文字" icon={<Languages size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => { setVoiceTextIds(prev => { const next = new Set(prev); if (next.has(m.id)) next.delete(m.id); else next.add(m.id); return next; }); setActiveMessageId(null); }} />
                 )}
@@ -6305,44 +6646,48 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             </span>
                         </div>
                         <div className="qj-header-actions">
-                            {hasActiveSchedule && !showScheduleBar && (
+                            {hasActiveSchedule && (
                                 <button
                                     className="qj-header-action"
                                     type="button"
-                                    aria-label="显示日程"
-                                    title="显示日程"
-                                    onClick={() => setScheduleBarVisible(true)}
+                                    aria-label={showScheduleBar ? "收起日程" : "显示日程"}
+                                    title={showScheduleBar ? "收起日程" : "显示日程"}
+                                    onClick={() => setScheduleBarVisible(!showScheduleBar)}
                                 >
                                     <CalendarDays size={17} strokeWidth={1.8} aria-hidden="true" />
                                 </button>
                             )}
-                            <button
-                                className="qj-header-action"
-                                type="button"
-                                aria-label="视频通话"
-                                title="视频通话"
-                                onClick={() => {
-                                    cancelFollowUp(session.id);
-                                    setCallInitiator("user");
-                                    setShowVideoCall(true);
-                                }}
-                            >
-                                <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"><rect x="3" y="6" width="12" height="12" rx="3" /><path d="m15 10 5-3v10l-5-3Z" /></svg>
-                            </button>
-                            <button
-                                className="qj-header-action"
-                                type="button"
-                                aria-label="语音通话"
-                                onClick={() => {
-                                    cancelFollowUp(session.id);
-                                    setCallInitiator("user");
-                                    setShowVoiceCall(true);
-                                }}
-                            >
-                                <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
-                                    <path fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" d="M6.62 10.79a15.46 15.46 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02Z" />
-                                </svg>
-                            </button>
+                            {!offlineMode && (
+                                <>
+                                    <button
+                                        className="qj-header-action"
+                                        type="button"
+                                        aria-label="视频通话"
+                                        title="视频通话"
+                                        onClick={() => {
+                                            cancelFollowUp(session.id);
+                                            setCallInitiator("user");
+                                            setShowVideoCall(true);
+                                        }}
+                                    >
+                                        <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"><rect x="3" y="6" width="12" height="12" rx="3" /><path d="m15 10 5-3v10l-5-3Z" /></svg>
+                                    </button>
+                                    <button
+                                        className="qj-header-action"
+                                        type="button"
+                                        aria-label="语音通话"
+                                        onClick={() => {
+                                            cancelFollowUp(session.id);
+                                            setCallInitiator("user");
+                                            setShowVoiceCall(true);
+                                        }}
+                                    >
+                                        <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+                                            <path fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" d="M6.62 10.79a15.46 15.46 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02Z" />
+                                        </svg>
+                                    </button>
+                                </>
+                            )}
                             <button
                                 className="qj-header-action"
                                 type="button"
@@ -6370,8 +6715,14 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             )}
                         </span>
                         <span className="page-header-right" style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                            {hasActiveSchedule && !showScheduleBar && (
-                                <button className="page-back-btn" type="button" onClick={() => setScheduleBarVisible(true)} aria-label="显示日程">
+                            {hasActiveSchedule && (
+                                <button
+                                    className="page-back-btn"
+                                    type="button"
+                                    onClick={() => setScheduleBarVisible(!showScheduleBar)}
+                                    aria-label={showScheduleBar ? "收起日程" : "显示日程"}
+                                    title={showScheduleBar ? "收起日程" : "显示日程"}
+                                >
                                     <CalendarDays size={21} strokeWidth={1.5} />
                                 </button>
                             )}
@@ -6503,6 +6854,17 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                         <div className="chat-offline-label-row">
                                             <div className="chat-offline-label">{session.isGroup ? (session.groupName || "群聊") : (character?.name || "对方")}</div>
                                             <div className="chat-offline-time">{timeLabel}</div>
+                                            {(turn.thinkingText || turn.reasoningText) && (
+                                                <button
+                                                    type="button"
+                                                    className="chat-reasoning-icon"
+                                                    aria-label="查看思考过程"
+                                                    title="查看思考过程"
+                                                    onClick={(e) => { e.stopPropagation(); openReasoningSheet(turn.thinkingText || turn.reasoningText || null, e.currentTarget); }}
+                                                >
+                                                    <Clock size={13} strokeWidth={1.8} />
+                                                </button>
+                                            )}
                                             {assistantHasHtmlPreview ? (
                                                 <button
                                                     type="button"
@@ -6524,18 +6886,6 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                                 </button>
                                             ) : null}
                                         </div>
-                                        {(turn.thinkingText || turn.reasoningText) && (
-                                            <button
-                                                type="button"
-                                                className="chat-reasoning-trigger"
-                                                onClick={(e) => { e.stopPropagation(); setReasoningSheetText(turn.thinkingText || turn.reasoningText || null); }}
-                                                aria-label="查看思考过程"
-                                            >
-                                                <Clock size={13} strokeWidth={1.8} className="chat-reasoning-trigger-icon" />
-                                                <span className="chat-reasoning-trigger-text">{reasoningPreviewLine(turn.thinkingText || turn.reasoningText || "")}</span>
-                                                <ChevronRight size={14} strokeWidth={1.8} className="chat-reasoning-trigger-icon" />
-                                            </button>
-                                        )}
                                         <div
                                             className="chat-offline-text"
                                             onPointerDown={(e) => { e.stopPropagation(); handleOfflinePointerDown(e, { turnId: turn.id, role: "assistant" }); }}
@@ -6821,16 +7171,15 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             {/* 思维链触发条（Claude app 风格）：点击打开底部弹窗 */}
                             {renderMsg.reasoningText && msg.role !== "user" && uiRole(msg) !== "system" && (
                                 <div className="chat-msg-wrapper" data-role={uiRole(msg)} data-reasoning-row="" style={{ marginBottom: -8 }}>
-                                    <div className="w-[40px] shrink-0" />
+                                    <div className="chat-reasoning-spacer" />
                                     <button
                                         type="button"
-                                        className="chat-reasoning-trigger"
-                                        onClick={(e) => { e.stopPropagation(); setReasoningSheetText(renderMsg.reasoningText || null); }}
+                                        className="chat-reasoning-icon"
+                                        onClick={(e) => { e.stopPropagation(); openReasoningSheet(renderMsg.reasoningText || null, e.currentTarget); }}
                                         aria-label="查看思考过程"
+                                        title="查看思考过程"
                                     >
-                                        <Clock size={13} strokeWidth={1.8} className="chat-reasoning-trigger-icon" />
-                                        <span className="chat-reasoning-trigger-text">{reasoningPreviewLine(renderMsg.reasoningText)}</span>
-                                        <ChevronRight size={14} strokeWidth={1.8} className="chat-reasoning-trigger-icon" />
+                                        <Clock size={13} strokeWidth={1.8} />
                                     </button>
                                 </div>
                             )}
@@ -7060,6 +7409,16 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                                 }}
                                             />
                                         </div>
+                                        {/* 语音转文字：和语音条同列并排，宽度自动与语音条一致 */}
+                                        {renderMsg.mediaType === "audio" && voiceTextIds.has(msg.id) && renderMsg.mediaData?.label && (
+                                            <div className="voice-msg-text-bubble">
+                                                <BilingualTextBlock
+                                                    text={msg.displayProjected ? (renderMsg.mediaData?.label || "") : renderDisplayText(renderMsg.mediaData?.label || "", msg.role === "user" ? 1 : 2, false)}
+                                                    mode="markdown"
+                                                    defaultExpanded={session.collapseBilingualTranslation !== false ? false : true}
+                                                />
+                                            </div>
+                                        )}
                                         {isQingjiao && <span className="qj-msg-time">{formatChatUiTime(msg.createdAt)}</span>}
                                         </div>}
                                         {msg.role !== "user" && !isSilentThought && !isEmptyBubble && hasFoldedPanel && (
@@ -7105,20 +7464,6 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             {/* 仿真拉黑：拒收提示（仿微信灰字，靠角色一侧） */}
                             {msg.role === "assistant" && msg.status === "rejected" && (
                                 <div className="chat-msg-rejected-note">消息已发出，但被对方拒收了</div>
-                            )}
-                            {/* Voice message: text transcription bubble */}
-                            {renderMsg.mediaType === "audio" && voiceTextIds.has(msg.id) && renderMsg.mediaData?.label && (
-                                <div className={`chat-msg-wrapper`} data-role={uiRole(msg)} style={{ marginTop: -12 }}>
-                                    {msg.role !== "user" && (!isQingjiao || session.isGroup) && <div className="w-[40px] shrink-0" />}
-                                    <div className="voice-msg-text-bubble">
-                                        <BilingualTextBlock
-                                            text={msg.displayProjected ? (renderMsg.mediaData?.label || "") : renderDisplayText(renderMsg.mediaData?.label || "", msg.role === "user" ? 1 : 2, false)}
-                                            mode="markdown"
-                                            defaultExpanded={session.collapseBilingualTranslation !== false ? false : true}
-                                        />
-                                    </div>
-                                    {msg.role === "user" && <div className="w-[40px] shrink-0" />}
-                                </div>
                             )}
                             {/* 状态栏：一律裸渲染，不套便利贴外框（自定义模式下交给用户的渲染代码，
                                 否则 [状态栏] 原文直接走 markdown/内联 HTML，让 AI 直出的卡片自己当外框）。
@@ -7274,16 +7619,19 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 <OfflineTextInputBar
                     key={session.id}
                     ref={offlineTextInputRef}
+                    sessionId={session.id}
                     isOfflineGenerating={isOfflineGenerating}
                     isSpectator={!!session.isGroup && !!session.isSpectator}
                     enterToSendEnabled={enterToSendEnabled}
                     onToggleOfflineMode={toggleOfflineMode}
                     onSendText={handleOfflineSend}
                     onStopGeneration={clearOfflineGeneration}
+                    restoreDraft={offlineDraftRestore}
                 />
             ) : (
             <ChatTextInputBar
                 ref={chatTextInputRef}
+                sessionId={session.id}
                 characterName={character?.name || "对方"}
                 characterId={session.contactId}
                 isQingjiao={isQingjiao}
@@ -7318,6 +7666,220 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 onSendSticker={(name, url) => { setShowStickerPanel(false); sendRichMessage("sticker", { label: name, stickerUrl: url }); }}
             />
             ))}
+
+            {scheduleDrafts && scheduleDrafts.length > 0 && (
+                <div className="modal-overlay" onClick={() => setScheduleDrafts(null)}>
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                            width: "min(72%, 288px)",
+                            maxHeight: "70vh",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 12,
+                            padding: "16px 14px 10px",
+                            borderRadius: 22,
+                            background: "color-mix(in srgb, var(--c-panel) 72%, transparent)",
+                            backdropFilter: "blur(22px) saturate(150%)",
+                            WebkitBackdropFilter: "blur(22px) saturate(150%)",
+                            border: "1px solid color-mix(in srgb, var(--c-card-border) 40%, transparent)",
+                            boxShadow: "0 18px 48px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.5)",
+                        }}
+                    >
+                        <div className="text-center font-semibold text-[calc(15px*var(--app-text-scale,1))] text-[var(--c-text-title)]">添加到日历</div>
+                        <div className="flex min-h-0 flex-col gap-3" style={{ overflowY: "auto" }}>
+                            {scheduleDrafts.map((item, index) => (
+                                <div
+                                    key={index}
+                                    className="flex flex-col gap-2 rounded-2xl px-4 py-3"
+                                    style={{
+                                        textAlign: "left",
+                                        background: "color-mix(in srgb, var(--c-card) 62%, transparent)",
+                                        border: "1px solid color-mix(in srgb, var(--c-card-border) 45%, transparent)",
+                                    }}
+                                >
+                                    <input
+                                        type="text"
+                                        value={item.title}
+                                        placeholder="事项"
+                                        onChange={(e) => updateScheduleDraft(index, { title: e.target.value })}
+                                        className="w-full bg-transparent p-0 text-[calc(14.5px*var(--app-text-scale,1))] font-bold leading-snug text-[var(--c-text-title)] outline-none placeholder:font-bold placeholder:text-[var(--c-text-muted)]"
+                                        style={{ border: "none" }}
+                                    />
+                                    <div className="flex flex-col gap-1.5">
+                                        <div className="flex items-center gap-3">
+                                            <span className="w-[32px] shrink-0 text-[calc(11.5px*var(--app-text-scale,1))] text-[var(--c-text-muted)]">日期</span>
+                                            <div className="relative flex min-w-0 flex-1 items-center">
+                                                <div className="pointer-events-none flex min-w-0 items-center gap-1.5">
+                                                    <span className="text-[calc(12.5px*var(--app-text-scale,1))] text-[var(--c-text-title)]">
+                                                        {item.date ? item.date.replaceAll("-", "/") : "选择日期"}
+                                                    </span>
+                                                    {/^\d{4}-\d{2}-\d{2}$/.test(item.date) && (
+                                                        <span className="shrink-0 text-[calc(12px*var(--app-text-scale,1))] text-[var(--c-text-muted)]">
+                                                            {getWeekdayLabel(item.date)}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                {/* 透明原生输入铺满整行：点一下直接进系统日期选择器，也不显示自带箭头 */}
+                                                <input
+                                                    type="date"
+                                                    value={item.date}
+                                                    onChange={(e) => updateScheduleDraft(index, { date: e.target.value })}
+                                                    onClick={(e) => {
+                                                        try { e.currentTarget.showPicker?.(); } catch {}
+                                                    }}
+                                                    aria-label="选择日期"
+                                                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                                                    style={{ border: "none" }}
+                                                />
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-3">
+                                            <span className="w-[32px] shrink-0 text-[calc(11.5px*var(--app-text-scale,1))] text-[var(--c-text-muted)]">时间</span>
+                                            <div className="relative flex min-w-0 flex-1 items-center gap-1 text-[calc(12.5px*var(--app-text-scale,1))] text-[var(--c-text-title)]">
+                                                <span className="pointer-events-none">{item.startTime || "--:--"}</span>
+                                                <span className="pointer-events-none">–</span>
+                                                <span className="pointer-events-none">{item.endTime || "--:--"}</span>
+                                                {/* 透明原生输入分别盖在左右两段时间上，点哪段就改哪段 */}
+                                                <input
+                                                    type="time"
+                                                    value={item.startTime}
+                                                    onChange={(e) => updateScheduleDraft(index, { startTime: e.target.value })}
+                                                    onClick={(e) => {
+                                                        try { e.currentTarget.showPicker?.(); } catch {}
+                                                    }}
+                                                    aria-label="开始时间"
+                                                    className="absolute left-0 top-0 h-full cursor-pointer opacity-0"
+                                                    style={{ border: "none", width: "45%" }}
+                                                />
+                                                <input
+                                                    type="time"
+                                                    value={item.endTime}
+                                                    onChange={(e) => updateScheduleDraft(index, { endTime: e.target.value })}
+                                                    onClick={(e) => {
+                                                        try { e.currentTarget.showPicker?.(); } catch {}
+                                                    }}
+                                                    aria-label="结束时间"
+                                                    className="absolute right-0 top-0 h-full cursor-pointer opacity-0"
+                                                    style={{ border: "none", width: "45%" }}
+                                                />
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-3">
+                                            <span className="w-[32px] shrink-0 text-[calc(11.5px*var(--app-text-scale,1))] text-[var(--c-text-muted)]">地点</span>
+                                            <input
+                                                type="text"
+                                                value={item.location}
+                                                placeholder="未定"
+                                                onChange={(e) => updateScheduleDraft(index, { location: e.target.value })}
+                                                className="min-w-0 flex-1 bg-transparent p-0 text-[calc(12.5px*var(--app-text-scale,1))] text-[var(--c-text-title)] outline-none placeholder:text-[var(--c-text-muted)]"
+                                                style={{ border: "none" }}
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+                            ))}
+                            <div className="flex flex-col gap-2" style={{ textAlign: "left" }}>
+                                <span className="text-[calc(11.5px*var(--app-text-scale,1))] text-[var(--c-text-muted)]">加入日历（可多选）</span>
+                                <div className="flex flex-wrap gap-2">
+                                    {scheduleCharacters.map(item => {
+                                        const selected = scheduleTargetIds.includes(item.id);
+                                        return (
+                                            <button
+                                                key={item.id}
+                                                type="button"
+                                                onClick={() => toggleScheduleTarget(item.id)}
+                                                className="rounded-full px-3 py-1.5 text-[calc(12px*var(--app-text-scale,1))] font-medium transition-colors"
+                                                style={selected
+                                                    ? { background: "rgba(255,255,255,0.62)", color: "var(--c-text-title)", border: "1px solid rgba(255,255,255,0.85)" }
+                                                    : { background: "color-mix(in srgb, var(--c-card) 70%, transparent)", color: "var(--c-text)", border: "1px solid transparent" }}
+                                            >
+                                                {item.name}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        </div>
+                        <div className="flex items-center justify-end gap-5 pt-1">
+                            <button
+                                type="button"
+                                onClick={() => setScheduleDrafts(null)}
+                                className="bg-transparent px-1 py-1 text-[calc(13px*var(--app-text-scale,1))] text-[var(--c-text-muted)]"
+                            >
+                                取消
+                            </button>
+                            <button
+                                type="button"
+                                onClick={confirmAddSchedule}
+                                className="bg-transparent px-1 py-1 text-[calc(13px*var(--app-text-scale,1))] font-semibold"
+                                style={{ color: "var(--c-icon-active)" }}
+                            >
+                                加入日历
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {scheduleConflicts && scheduleConflicts.length > 0 && (
+                <div className="modal-overlay" onClick={() => setScheduleConflicts(null)}>
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                            width: "min(72%, 300px)",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 12,
+                            padding: "16px 14px 10px",
+                            borderRadius: 22,
+                            background: "color-mix(in srgb, var(--c-panel) 72%, transparent)",
+                            backdropFilter: "blur(22px) saturate(150%)",
+                            WebkitBackdropFilter: "blur(22px) saturate(150%)",
+                            border: "1px solid color-mix(in srgb, var(--c-card-border) 40%, transparent)",
+                            boxShadow: "0 18px 48px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.5)",
+                        }}
+                    >
+                        <div className="text-center font-semibold text-[calc(15px*var(--app-text-scale,1))] text-[var(--c-text-title)]">该时间已有日程</div>
+                        <div className="flex flex-col gap-2" style={{ textAlign: "left", maxHeight: "36vh", overflowY: "auto" }}>
+                            {scheduleConflicts.map(conflict => (
+                                <div
+                                    key={`${conflict.characterId}-${conflict.itemId}`}
+                                    className="rounded-xl px-3 py-2"
+                                    style={{ background: "color-mix(in srgb, var(--c-card) 62%, transparent)" }}
+                                >
+                                    <div className="truncate text-[calc(13px*var(--app-text-scale,1))] font-semibold text-[var(--c-text-title)]">{conflict.title}</div>
+                                    <div className="menu-desc truncate">{conflict.characterName} · {conflict.date} {conflict.startTime}-{conflict.endTime}</div>
+                                </div>
+                            ))}
+                        </div>
+                        <div className="flex items-center justify-end gap-4 pt-1">
+                            <button
+                                type="button"
+                                onClick={() => setScheduleConflicts(null)}
+                                className="bg-transparent px-1 py-1 text-[calc(13px*var(--app-text-scale,1))] text-[var(--c-text-muted)]"
+                            >
+                                取消
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => writeScheduleItems([])}
+                                className="bg-transparent px-1 py-1 text-[calc(13px*var(--app-text-scale,1))] font-semibold text-[var(--c-text-title)]"
+                            >
+                                新增
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => writeScheduleItems(scheduleConflicts)}
+                                className="bg-transparent px-1 py-1 text-[calc(13px*var(--app-text-scale,1))] font-semibold"
+                                style={{ color: "var(--c-icon-active)" }}
+                            >
+                                覆盖原日程
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {showConfirmMultiDelete && (
                 <ConfirmDialog
@@ -7605,15 +8167,25 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             {/* 思维链底部弹窗（Claude app 风格） */}
             {reasoningSheetText !== null && (
                 <div
-                    className="modal-overlay modal-overlay-bottom"
+                    className="modal-overlay"
                     data-ui="modal"
                     role="dialog"
                     aria-modal="true"
                     aria-label="思考过程"
-                    onClick={() => setReasoningSheetText(null)}
+                    onClick={() => { setReasoningSheetText(null); setReasoningAnchor(null); }}
                 >
-                    <div className="modal-sheet chat-reasoning-sheet" onClick={(e) => e.stopPropagation()}>
-                        <div className="chat-reasoning-sheet-handle" />
+                    <div
+                        className="modal-dialog chat-reasoning-sheet"
+                        onClick={(e) => e.stopPropagation()}
+                        style={reasoningAnchor ? {
+                            position: "fixed",
+                            left: reasoningAnchor.left,
+                            width: reasoningAnchor.width,
+                            ...(reasoningAnchor.top !== undefined ? { top: reasoningAnchor.top } : {}),
+                            ...(reasoningAnchor.bottom !== undefined ? { bottom: reasoningAnchor.bottom } : {}),
+                            maxHeight: reasoningAnchor.maxHeight,
+                        } : undefined}
+                    >
                         <div className="chat-reasoning-sheet-header">
                             <button
                                 type="button"
@@ -7630,7 +8202,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             <button
                                 type="button"
                                 className="chat-reasoning-sheet-close"
-                                onClick={() => setReasoningSheetText(null)}
+                                onClick={() => { setReasoningSheetText(null); setReasoningAnchor(null); }}
                                 aria-label="关闭"
                             >
                                 <X size={18} strokeWidth={2} />

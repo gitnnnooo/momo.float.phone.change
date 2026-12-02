@@ -20,8 +20,10 @@ export function AndroidFullscreen() {
 
     function tryFullscreen() {
       if (!shouldRequestPwaFullscreen()) return;
-      const doc = document.documentElement;
+      // 已以 display:fullscreen 启动时不要再请求，否则 Chrome 会反复弹全屏手势提示
       if (document.fullscreenElement) return;
+      if (window.matchMedia("(display-mode: fullscreen)").matches) return;
+      const doc = document.documentElement;
       doc.requestFullscreen?.().catch(() => { });
     }
     // 每次点击都尝试进入全屏（退出后可重新进入）

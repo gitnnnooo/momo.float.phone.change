@@ -223,7 +223,7 @@
   touch-action: pan-x;
   white-space: nowrap;
 }
-.chat-room-wrapper.chat-room-wrapper[data-imessage-private] .chat-plugin-header { top: var(--chat-composer-header-height, calc(var(--page-header-safe-top, 48px) + 92px)); }
+.chat-room-wrapper.chat-room-wrapper[data-imessage-private] .chat-plugin-header { top: var(--chat-composer-header-height, calc(max(0px, var(--page-header-safe-top, 48px) - var(--chat-header-lift, 8px)) + 92px)); }
 .chat-room-wrapper.chat-room-wrapper[data-imessage-private] :is(.chat-plugin-input-toolbar,.chat-plugin-header) > [data-chat-plugin],
 .chat-room-wrapper.chat-room-wrapper[data-imessage-private] :is(.chat-plugin-input-toolbar,.chat-plugin-header) > [data-chat-plugin] > * {
   display: flex;

@@ -5,6 +5,7 @@
 
 import { deleteChatSession } from "./chat-storage";
 import { clearChatOfflineTurns } from "./chat-offline-storage";
+import { clearChatOfflineDraft, clearChatOnlineDraft } from "./chat-draft-storage";
 import { cancelBackgroundGeneration, cancelFollowUp } from "./follow-up-service";
 import { clearTimedWakeSchedule } from "./timed-wake-storage";
 import { saveStatusRegionConfig } from "./chat-status-region";
@@ -26,6 +27,9 @@ export function removeChatSessionCompletely(sessionId: string): void {
     // 会话本体 + 线上消息 + 线下记录
     deleteChatSession(sessionId);
     clearChatOfflineTurns(sessionId);
+    // 线上/线下输入框未发送的草稿
+    clearChatOnlineDraft(sessionId);
+    clearChatOfflineDraft(sessionId);
 
     // 按 sessionId 存的零散开关
     kvRemove(GENERATING_PREFIX + sessionId);
