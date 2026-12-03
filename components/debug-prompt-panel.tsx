@@ -9,7 +9,6 @@ import { FileText, Tags, X } from "lucide-react";
 import {
     getFloatingDockState,
     subscribeFloatingDockState,
-    expandFloatingDock,
     collapseFloatingDock,
     setFloatingDockAnchor,
     setActiveFloatingTool,
@@ -112,7 +111,8 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
     const [floatingPosition, setFloatingPosition] = useState<FloatingPosition | null>(null);
     const [draggingFloatingButton, setDraggingFloatingButton] = useState(false);
     const [floatingDockEnabled, setFloatingDockEnabled] = useState(false);
-    const [quickActionEnabled, setQuickActionEnabled] = useState(false);
+    /** 自己这一条悬浮键贴的边，与快捷操作各自独立，互不牵连 */
+    const [promptDockSide, setPromptDockSide] = useState<"left" | "right">("right");
     const dockState = useSyncExternalStore(subscribeFloatingDockState, getFloatingDockState, getFloatingDockState);
     const floatingDragRef = useRef<FloatingDragState | null>(null);
     const suppressFloatingClickRef = useRef(false);
@@ -273,7 +273,6 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                 ? detail.promptViewerEnabled
                 : settings.promptViewerEnabled === true;
             setEnabled(nextEnabled);
-            setQuickActionEnabled(typeof detail?.quickActionEnabled === "boolean" ? detail.quickActionEnabled : settings.quickActionEnabled === true);
             setFloatingDockEnabled(typeof detail?.floatingDockEnabled === "boolean" ? detail.floatingDockEnabled : settings.floatingDockEnabled === true);
             if (!nextEnabled) setCollapsed(true);
         };
@@ -675,16 +674,9 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
     }
 
     function handleFloatingPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
-        const isDual = floatingDockEnabled && quickActionEnabled && enabled;
-        const isPromptPrimary = !isDual || dockState.primaryTool === "prompt-viewer";
-        if (dockState.isExpanded || (isDual && !isPromptPrimary)) {
-            // 双球模式下且并非当前停靠主球，或处于展开挑选态时，不接受拖拽
-            return;
-        }
         event.stopPropagation();
         const button = event.currentTarget;
-        const anchor = isDual ? dockState.anchorPosition : null;
-        const bounds = getFloatingButtonBounds(button, (isDual && anchor) ? anchor : floatingPosition);
+        const bounds = getFloatingButtonBounds(button, floatingPosition);
         floatingDragRef.current = {
             pointerId: event.pointerId,
             startClientX: event.clientX,
@@ -714,10 +706,12 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                 return;
             }
         }
-        setFloatingPosition({
-            left: clampFloatingPosition(drag.left + deltaX, drag.maxLeft),
-            top: clampFloatingPosition(drag.top + deltaY, drag.maxTop),
-        });
+        const top = clampFloatingPosition(drag.top + deltaY, drag.maxTop);
+        // 停靠状态下拖动只沿当前这条边上下滑动，横向始终贴边；松手时才按指针位置决定换边
+        const left = floatingDockEnabled
+            ? (promptDockSide === "left" ? 0 : drag.maxLeft + 12)
+            : clampFloatingPosition(drag.left + deltaX, drag.maxLeft);
+        setFloatingPosition({ left, top });
     }
 
     function handleFloatingPointerEnd(event: ReactPointerEvent<HTMLButtonElement>) {
@@ -737,6 +731,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                 const snappedTop = clampFloatingPosition(currentTop, bounds.maxTop);
                 const newPos = { left: snappedLeft, top: snappedTop };
                 setFloatingPosition(newPos);
+                setPromptDockSide(isLeft ? "left" : "right");
                 setFloatingDockAnchor({ ...newPos, dockSide: isLeft ? "left" : "right" });
                 if (collapsed) {
                     collapseFloatingDock();
@@ -762,13 +757,6 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
             return;
         }
         if (floatingDockEnabled) {
-            const isDual = quickActionEnabled && enabled;
-            const isPromptPrimary = !isDual || dockState.primaryTool === "prompt-viewer";
-            // Dual-ball mode: if currently docked as primary and not expanded, clicking expands both balls!
-            if (isDual && isPromptPrimary && dockState.isDocked && !dockState.isExpanded) {
-                expandFloatingDock();
-                return;
-            }
             setActiveFloatingTool("prompt-viewer");
         }
         setCollapsed(false);
@@ -928,38 +916,19 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
 
     const isPanelOpen = !collapsed;
     const showFloatingButton = !combined && (collapsed || floatingDockEnabled);
-    const isDual = floatingDockEnabled && quickActionEnabled && enabled;
-    const isPromptPrimary = !isDual || dockState.primaryTool === "prompt-viewer";
-
-    const isHiddenBehind = isDual && !isPromptPrimary && !isPanelOpen && !dockState.isExpanded;
-    const isDocked = floatingDockEnabled && !isPanelOpen && (
-        isPromptPrimary
-            ? (dockState.isDocked && !draggingFloatingButton)
-            : false
-    );
-    const isExpanded = floatingDockEnabled && !isPanelOpen && dockState.isExpanded;
-    const isPaired = isDual && !isPromptPrimary && !isPanelOpen && dockState.isExpanded;
-    const anchor = isDual ? dockState.anchorPosition : null;
-    const dockSide = dockState.dockSide;
+    // 提示词查看器与快捷操作各自独立悬浮，不再合并成双条停靠组
+    const isDocked = floatingDockEnabled && !isPanelOpen && dockState.isDocked && !draggingFloatingButton;
+    const dockSide = promptDockSide;
 
     const buttonClass = [
         "prompt-viewer-float-button",
-        isHiddenBehind ? "is-hidden-behind" : "",
         isDocked ? "is-docked" : "",
         isPanelOpen ? "is-open" : "",
-        isExpanded ? "is-expanded" : "",
-        isPaired ? "is-paired" : "",
     ].filter(Boolean).join(" ");
 
     let buttonStyle: CSSProperties | undefined;
-    if (draggingFloatingButton && floatingPosition) {
+    if (floatingPosition) {
         buttonStyle = { left: floatingPosition.left, top: floatingPosition.top };
-    } else if (isDual && anchor) {
-        buttonStyle = { left: anchor.left, top: anchor.top };
-    } else if (floatingPosition) {
-        buttonStyle = { left: floatingPosition.left, top: floatingPosition.top };
-    } else if (isDual) {
-        buttonStyle = { bottom: 148, right: 18 };
     }
     if (isPanelOpen) {
         buttonStyle = { ...buttonStyle, zIndex: 100001 };
@@ -970,7 +939,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
             type="button"
             className={buttonClass}
             aria-label={isPanelOpen ? "关闭提示词查看器" : "打开提示词查看器"}
-            data-positioned={(isDual ? !!anchor : !!floatingPosition) ? "" : undefined}
+            data-positioned={floatingPosition ? "" : undefined}
             data-dragging={draggingFloatingButton ? "" : undefined}
             data-dock-side={floatingDockEnabled ? dockSide : undefined}
             onPointerDown={handleFloatingPointerDown}

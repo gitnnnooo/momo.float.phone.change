@@ -1,7 +1,7 @@
 "use client";
 
-import { forwardRef, Fragment, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ChatSession, ChatMessage, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_INITIAL_VISIBLE_MESSAGE_COUNT, CHAT_LOAD_MORE_MESSAGE_COUNT, CHAT_REQUEST_REPLY_EVENT, loadChatAppSettings, loadChatMessages, loadChatContacts, loadChatSessions, saveChatSessions, pushChatMessage, updateChatMessage, deleteChatMessage, deleteChatMessagesFrom, deleteChatMessagesByIds, retractChatMessage, editChatMessage, updateMessageMediaData, replaceResponseBatchWithParts, replaceGroupResponseRound, isReadingDiscussMessage, isSystemInstructionMessage, getSystemInstructionDisplayContent, createResponseBatchId, createResponseRoundId, getLatestStateValues, getLatestCharacterStateValues, compareChatMessages, isSessionStreamingEnabled, resolveChatBackgroundImage, resolveChatCharacterAvatar, resolveChatUserAvatar } from "@/lib/chat-storage";
+import { forwardRef, Fragment, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { ChatSession, ChatMessage, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_INITIAL_VISIBLE_MESSAGE_COUNT, CHAT_LOAD_MORE_MESSAGE_COUNT, CHAT_REQUEST_REPLY_EVENT, loadChatAppSettings, loadChatMessages, loadChatContacts, loadChatSessions, saveChatSessions, pushChatMessage, updateChatMessage, deleteChatMessage, deleteChatMessagesFrom, deleteChatMessagesByIds, retractChatMessage, editChatMessage, updateMessageMediaData, replaceResponseBatchWithParts, replaceGroupResponseRound, isReadingDiscussMessage, isSystemInstructionMessage, getSystemInstructionDisplayContent, createResponseBatchId, createResponseRoundId, getLatestStateValues, getLatestCharacterStateValues, compareChatMessages, isSessionStreamingEnabled, resolveChatBackgroundImage, resolveChatCharacterAvatar, resolveChatUserAvatar, NATIVE_MEETING_INVITE_CSS } from "@/lib/chat-storage";
 import { cleanStreamText, splitStreamPreviewSegments, stripLiteralTexts, stripXmlTagBlocks } from "@/lib/stream-preview";
 import type { StateValue } from "@/lib/chat-storage";
 import { parseStateValues, mergeStateValues } from "@/lib/state-value-parser";
@@ -28,6 +28,8 @@ import { EmojiPanel, StickerPanel } from "./emoji-panel";
 import { StickerSearchSuggest } from "./sticker-search-suggest";
 import { StateValuesPanel } from "./state-values-panel";
 import { generateChatCompletion, generateOfflineChatCompletion, flattenCompletionResult, ChatEngineError } from "@/lib/chat-engine";
+import { CHAT_DANMAKU_GENERATED_EVENT, generateDanmakuItems } from "@/lib/danmaku-engine";
+import { loadChatDanmaku, loadDanmakuScrollTop, saveChatDanmaku, saveDanmakuScrollTop } from "@/lib/chat-danmaku-storage";
 import { formatOfflineTurnXml as formatOfflineTurnXmlShared, buildOfflinePromptHistory as buildOfflinePromptHistoryShared } from "@/lib/offline-prompt-builder";
 import { getStatusRegionConfig, isCustomStatusRegionActive, STATUS_REGION_UPDATED_EVENT } from "@/lib/chat-status-region";
 import { CustomStatusFrame } from "@/components/chat/custom-status-frame";
@@ -60,6 +62,8 @@ import { loadBindingConfig, loadPresets, loadRegexes, resolveBinding, USER_IDENT
 import { resolveChatAccountUserIdentity } from "@/lib/chat-scope-storage";
 import { generateGroupChatCompletion, generateGroupOfflineChatCompletion, parseGroupChatResponse, buildEditableGroupRoundText } from "@/lib/group-chat-engine";
 import { appendChatOfflineTurn, clearChatOfflineTurns, deleteChatOfflineTurn, deleteChatOfflineTurnsFrom, extractThinkingTag, loadChatOfflineTurns, parseOfflineResponse, preserveChatOfflineSummaries, saveChatOfflineTurns, updateChatOfflineTurn, type ChatOfflineTurn } from "@/lib/chat-offline-storage";
+import { clearChatOfflineUnread, getChatOfflineUnread, incrementChatOfflineUnread } from "@/lib/chat-offline-unread";
+import { loadMeetingAppointments, makeMeetingAppointmentId, removeMeetingAppointment, saveMeetingAppointment, type MeetingAppointment } from "@/lib/meeting-appointment-storage";
 import { clearChatOfflineDraft, clearChatOnlineDraft, loadChatOfflineDraft, loadChatOnlineDraft, saveChatOfflineDraft, saveChatOnlineDraft } from "@/lib/chat-draft-storage";
 import { applyDisplayRegex, applyEditRegex } from "@/lib/llm-prompt-assembler";
 import { scheduleFollowUp, cancelFollowUp, cancelBackgroundGeneration, isBackgroundReplyGenerating } from "@/lib/follow-up-service";
@@ -346,6 +350,10 @@ function isChatVisualMedia(msg: ChatMessage): boolean {
 
 function isHiddenChatFlowMessage(msg: ChatMessage, displayContent?: string): boolean {
     if (msg.mediaType === "tool_result" || msg.mediaType === "tool_call") return true;
+    // 只有隐藏提示词、没有可见文案的紧凑系统指令不渲染（如见面取消事件）
+    if (isSystemInstructionMessage(msg) && msg.mediaData?.compactSystemInstruction) {
+        if (!getSystemInstructionDisplayContent(msg.content)) return true;
+    }
     return !isChatVisualMedia(msg)
         && !getChatFlowVisibleContent(msg, displayContent)
         && uiRole(msg) !== "system"
@@ -707,13 +715,24 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     quotingMessage: ChatMessage | null;
     showEmojiPanel: boolean;
     showStickerPanel: boolean;
+    showDanmakuPanel: boolean;
     showPlusMenu: boolean;
+    /** 弹幕功能开关：false 时不显示弹幕按钮与面板 */
+    danmakuEnabled?: boolean;
+    /** 当前会话已生成的弹幕（按时间追加） */
+    danmakuItems: string[];
+    /** 从该下标起是最新一批弹幕，颜色更亮 */
+    danmakuHighlightFrom: number;
+    danmakuLoading: boolean;
+    danmakuError: string | null;
     customPlusActions: RegisteredCustomAppChatPlusAction[];
     onClearQuote: () => void;
     onToggleOfflineMode: () => void;
     onClosePanels: () => void;
     onToggleEmojiPanel: () => void;
     onToggleStickerPanel: () => void;
+    onToggleDanmakuPanel: () => void;
+    onRefreshDanmaku: () => void;
     onTogglePlusMenu: () => void;
     onToggleTheaterMode: () => void;
     onCloseTheaterMode: () => void;
@@ -741,13 +760,21 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     quotingMessage,
     showEmojiPanel,
     showStickerPanel,
+    showDanmakuPanel,
     showPlusMenu,
+    danmakuEnabled,
+    danmakuItems,
+    danmakuHighlightFrom,
+    danmakuLoading,
+    danmakuError,
     customPlusActions,
     onClearQuote,
     onToggleOfflineMode,
     onClosePanels,
     onToggleEmojiPanel,
     onToggleStickerPanel,
+    onToggleDanmakuPanel,
+    onRefreshDanmaku,
     onTogglePlusMenu,
     onToggleTheaterMode,
     onCloseTheaterMode,
@@ -801,21 +828,41 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     const [favoritesExpanded, setFavoritesExpanded] = useState(false);
     const plusMenuLongPressRef = useRef<number | null>(null);
     const plusMenuLongPressFiredRef = useRef(false);
+    const plusMenuDragRef = useRef<{ id: string; pointerId: number } | null>(null);
+    const [plusMenuDraggingId, setPlusMenuDraggingId] = useState<string | null>(null);
     const clearPlusMenuLongPress = () => {
         if (plusMenuLongPressRef.current !== null) {
             window.clearTimeout(plusMenuLongPressRef.current);
             plusMenuLongPressRef.current = null;
         }
     };
-    const beginPlusMenuLongPress = () => {
+    // 结束拖动时直接把当前顺序落盘，不再需要「完成」按钮
+    const finishPlusMenuDrag = useCallback((pointerId?: number) => {
+        const drag = plusMenuDragRef.current;
+        if (!drag) return;
+        if (pointerId !== undefined && pointerId !== drag.pointerId) return;
+        plusMenuDragRef.current = null;
+        setPlusMenuDraggingId(null);
+        setPlusMenuLayout(current => {
+            kvSet(PLUS_MENU_LAYOUT_KEY, JSON.stringify(current));
+            return current;
+        });
+        // 拖动后的这一次点击不应触发表项，延迟放开抑制标记
+        window.setTimeout(() => { plusMenuLongPressFiredRef.current = false; }, 500);
+    }, []);
+    const beginPlusMenuLongPress = (event: React.PointerEvent<HTMLDivElement>, id: string) => {
         if (!plusMenuOrganizerEnabled) return;
         clearPlusMenuLongPress();
         plusMenuLongPressFiredRef.current = false;
+        const pointerId = event.pointerId;
         plusMenuLongPressRef.current = window.setTimeout(() => {
             plusMenuLongPressRef.current = null;
             plusMenuLongPressFiredRef.current = true;
             setFavoritesExpanded(true);
             setPlusMenuEditing(true);
+            plusMenuDragRef.current = { id, pointerId };
+            setPlusMenuDraggingId(id);
+            if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(10);
         }, 500);
     };
     useEffect(() => {
@@ -879,7 +926,8 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
         onClosePanels();
     };
 
-    const panelOpen = showEmojiPanel || showStickerPanel || showPlusMenu;
+    const danmakuVisible = showDanmakuPanel && danmakuEnabled !== false;
+    const panelOpen = showEmojiPanel || showStickerPanel || danmakuVisible || showPlusMenu;
     // 点底栏以外的任意位置（消息区、标题栏等）时收起功能面板
     useEffect(() => {
         if (!panelOpen) return;
@@ -955,19 +1003,43 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
         const order = orderedPlusMenuItems.map(item => item.id);
         persistPlusMenuLayout(favorites, order);
     };
-    const movePlusMenuItem = (id: string, direction: -1 | 1) => {
-        const isFavorite = favoriteIdSet.has(id);
-        const group = isFavorite ? favoritePlusMenuItems : normalPlusMenuItems;
-        const ids = group.map(item => item.id);
-        const from = ids.indexOf(id);
-        const to = from + direction;
-        if (from < 0 || to < 0 || to >= ids.length) return;
-        [ids[from], ids[to]] = [ids[to], ids[from]];
-        const order = isFavorite
-            ? [...normalPlusMenuItems.map(item => item.id), ...ids]
-            : [...ids, ...favoritePlusMenuItems.map(item => item.id)];
-        persistPlusMenuLayout(plusMenuLayout.favorites, order);
-    };
+    // 拖动排序时用最新分组数据，避免监听器里拿到过期闭包
+    const plusMenuDragStateRef = useRef({ favoriteIdSet, favoritePlusMenuItems, normalPlusMenuItems, favorites: plusMenuLayout.favorites });
+    plusMenuDragStateRef.current = { favoriteIdSet, favoritePlusMenuItems, normalPlusMenuItems, favorites: plusMenuLayout.favorites };
+    useEffect(() => {
+        if (!plusMenuDraggingId) return;
+        const handleMove = (event: PointerEvent) => {
+            const drag = plusMenuDragRef.current;
+            if (!drag || event.pointerId !== drag.pointerId) return;
+            event.preventDefault();
+            const el = document.elementFromPoint(event.clientX, event.clientY);
+            const targetId = el instanceof Element ? el.closest<HTMLElement>("[data-plus-item-id]")?.dataset.plusItemId : undefined;
+            if (!targetId || targetId === drag.id) return;
+            const live = plusMenuDragStateRef.current;
+            const isFavorite = live.favoriteIdSet.has(drag.id);
+            // 只在同一组（常用 / 收藏夹）内换位，跨组用「收藏/移出」
+            if (isFavorite !== live.favoriteIdSet.has(targetId)) return;
+            const group = (isFavorite ? live.favoritePlusMenuItems : live.normalPlusMenuItems).map(item => item.id);
+            const from = group.indexOf(drag.id);
+            const to = group.indexOf(targetId);
+            if (from < 0 || to < 0) return;
+            group.splice(from, 1);
+            group.splice(to, 0, drag.id);
+            const order = isFavorite
+                ? [...live.normalPlusMenuItems.map(item => item.id), ...group]
+                : [...group, ...live.favoritePlusMenuItems.map(item => item.id)];
+            setPlusMenuLayout({ order, favorites: live.favorites });
+        };
+        const handleEnd = (event: PointerEvent) => finishPlusMenuDrag(event.pointerId);
+        window.addEventListener("pointermove", handleMove, { passive: false });
+        window.addEventListener("pointerup", handleEnd);
+        window.addEventListener("pointercancel", handleEnd);
+        return () => {
+            window.removeEventListener("pointermove", handleMove);
+            window.removeEventListener("pointerup", handleEnd);
+            window.removeEventListener("pointercancel", handleEnd);
+        };
+    }, [plusMenuDraggingId, finishPlusMenuDrag]);
 
     const renderPlusMenuItem = (item: (typeof plusMenuItems)[number]) => (
         <div
@@ -977,15 +1049,17 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
             aria-label={item.label}
             title={item.label}
             className="chat-plus-menu-item flex flex-col items-center gap-1.5 cursor-pointer"
+            data-plus-item-id={item.id}
             {...(item.active ? { "data-active": "" } : {})}
             {...(plusMenuEditing ? { "data-editing": "" } : {})}
+            {...(plusMenuDraggingId === item.id ? { "data-dragging": "" } : {})}
             onClick={() => {
                 if (plusMenuLongPressFiredRef.current) { plusMenuLongPressFiredRef.current = false; return; }
                 if (!plusMenuEditing) item.onClick();
             }}
             onKeyDown={event => { if (!plusMenuEditing && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); item.onClick(); } }}
-            onPointerDown={beginPlusMenuLongPress}
-            onPointerUp={clearPlusMenuLongPress}
+            onPointerDown={event => beginPlusMenuLongPress(event, item.id)}
+            onPointerUp={event => { clearPlusMenuLongPress(); finishPlusMenuDrag(event.pointerId); }}
             onPointerLeave={clearPlusMenuLongPress}
             onPointerCancel={clearPlusMenuLongPress}
             onContextMenu={event => { event.preventDefault(); setPlusMenuEditing(true); }}
@@ -997,8 +1071,6 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                     <button type="button" className="chat-plus-edit-btn" onClick={event => { event.stopPropagation(); togglePlusMenuFavorite(item.id); }}>
                         {favoriteIdSet.has(item.id) ? "移出" : "收藏"}
                     </button>
-                    <button type="button" className="chat-plus-edit-btn chat-plus-edit-move" aria-label="上移" onClick={event => { event.stopPropagation(); movePlusMenuItem(item.id, -1); }}>↑</button>
-                    <button type="button" className="chat-plus-edit-btn chat-plus-edit-move" aria-label="下移" onClick={event => { event.stopPropagation(); movePlusMenuItem(item.id, 1); }}>↓</button>
                 </span>
             )}
         </div>
@@ -1006,16 +1078,29 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
 
     const Entry = compactComposer ? "div" : Fragment;
     const Panels = compactComposer ? "section" : Fragment;
+
+    // 弹幕面板内容：头部（标题 + 刷新）+ 可滚动列表
+    const danmakuPanelContent = (
+        <DanmakuPanelView
+            items={danmakuItems}
+            loading={danmakuLoading}
+            error={danmakuError}
+            onRefresh={onRefreshDanmaku}
+            sessionId={sessionId}
+            highlightFrom={danmakuHighlightFrom}
+        />
+    );
+
     return (
         <div
             ref={composerRef}
             data-compact-composer={compactComposer ? "" : undefined}
-            data-panel-open={showPlusMenu || showEmojiPanel || showStickerPanel || undefined}
+            data-panel-open={showPlusMenu || showEmojiPanel || showStickerPanel || danmakuVisible || undefined}
             className="chat-input-bar chat-room-main-pane flex flex-col"
             onClick={(event) => {
                 if (!panelOpen) return;
                 const target = event.target as HTMLElement | null;
-                if (target?.closest(".chat-composer-panels, button, textarea, a, input, select")) return;
+                if (target?.closest(".chat-composer-panels, .chat-danmaku-panel-wrap, .chat-danmaku-panel, button, textarea, a, input, select")) return;
                 onClosePanels();
             }}
             onFocusCapture={() => setInputFocused(true)}
@@ -1122,6 +1207,14 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                 <button onClick={onToggleStickerPanel} disabled={inputLocked} className={`ui-bare-btn text-[var(--c-text)] ${isQingjiao ? "chat-sticker-toggle" : ""}`} style={inputLocked ? { opacity: 0.35 } : undefined}>
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z" /><polyline points="14 3 14 8 21 8" /><path d="M8 13h0" /><path d="M16 13h0" /><path d="M10 17c.5.3 1.2.5 2 .5s1.5-.2 2-.5" /></svg>
                 </button>
+                {danmakuEnabled !== false && <button onClick={onToggleDanmakuPanel} className={`ui-bare-btn text-[var(--c-text)] ${isQingjiao ? "chat-danmaku-toggle" : ""}`} aria-label="弹幕" title="弹幕">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="2.5" y="4" width="19" height="14" rx="3" />
+                        <line x1="6" y1="8.5" x2="13" y2="8.5" />
+                        <line x1="10.5" y1="12.5" x2="18" y2="12.5" />
+                        <path d="M8 21h8" />
+                    </svg>
+                </button>}
                 <button onClick={onTogglePlusMenu} disabled={inputLocked} className={`ui-bare-btn text-[var(--c-text)] ${isQingjiao ? "chat-plus-toggle" : ""}`} style={inputLocked ? { opacity: 0.35 } : undefined}>
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="16" /><line x1="8" y1="12" x2="16" y2="12" /></svg>
                 </button>
@@ -1171,11 +1264,12 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
             </div>
 
             </Entry>
-            {(showPlusMenu || showEmojiPanel || showStickerPanel) && <Panels {...(compactComposer ? {className:"chat-composer-panels", "aria-label":"聊天功能面板"} : {})}>
+            {(showPlusMenu || showEmojiPanel || showStickerPanel || danmakuVisible) && <Panels {...(compactComposer ? {className:"chat-composer-panels", "aria-label":"聊天功能面板"} : {})}>
                 {compactComposer && <nav className="chat-composer-tabs" aria-label="功能分类">
                     <button type="button" aria-pressed={showPlusMenu} onClick={() => {if (!showPlusMenu) onTogglePlusMenu();}}>功能</button>
                     <button type="button" aria-pressed={showEmojiPanel} onClick={() => {if (!showEmojiPanel) onToggleEmojiPanel();}}>表情</button>
                     <button type="button" aria-pressed={showStickerPanel} onClick={() => {if (!showStickerPanel) onToggleStickerPanel();}}>贴纸</button>
+                    {danmakuEnabled !== false && <button type="button" aria-pressed={showDanmakuPanel} onClick={() => {if (!showDanmakuPanel) onToggleDanmakuPanel();}}>弹幕</button>}
                     <button type="button" className="chat-composer-close" onClick={onClosePanels} aria-label="收起功能面板">收起</button>
                 </nav>}
             {compactComposer && showPlusMenu && <ChatPluginSlot name="chat.inputToolbar" slotProps={{ isGroup }} className="chat-plugin-input-toolbar" />}
@@ -1198,14 +1292,6 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                                     {favoritesExpanded && favoritePlusMenuItems.map(renderPlusMenuItem)}
                                 </>
                             )}
-                            {plusMenuEditing ? (
-                                <div className="chat-plus-edit-footer">
-                                    <span>长按可排序，点击「收藏/移出」切换分组</span>
-                                    <button type="button" className="chat-plus-edit-btn" onClick={() => setPlusMenuEditing(false)}>完成</button>
-                                </div>
-                            ) : favoritePlusMenuItems.length === 0 ? (
-                                <div className="chat-plus-edit-hint">长按功能可加入收藏夹并排序</div>
-                            ) : null}
                         </>
                     ) : plusMenuItems.map(item => (
                         <button type="button" key={item.id} onClick={item.onClick} aria-label={item.label} title={item.label} className="chat-plus-menu-item flex flex-col items-center gap-1.5 cursor-pointer" {...(item.active ? { "data-active": "" } : {})}>
@@ -1237,11 +1323,92 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                     <StickerPanel onSend={onSendSticker} />
                 </div>
             )}
+
+            {danmakuVisible && (compactComposer
+                ? danmakuPanelContent
+                : <div className="chat-danmaku-panel-wrap">{danmakuPanelContent}</div>)}
             </Panels>}
 
         </div>
     );
 }));
+
+/** 弹幕面板内容：线上与线下输入栏共用 */
+function DanmakuPanelView({ items, loading, error, onRefresh, sessionId, highlightFrom }: {
+    items: string[];
+    loading: boolean;
+    error: string | null;
+    onRefresh: () => void;
+    /** 用于按会话记住滚动位置 */
+    sessionId: string;
+    /** 从该下标起是最新一批弹幕，颜色更亮 */
+    highlightFrom: number;
+}) {
+    const listRef = useRef<HTMLDivElement | null>(null);
+    const lastScrollTopRef = useRef(0);
+    const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const sessionIdRef = useRef(sessionId);
+    sessionIdRef.current = sessionId;
+
+    // 打开面板时恢复上次的滚动位置（按会话记录）
+    useLayoutEffect(() => {
+        const el = listRef.current;
+        if (!el) return;
+        const top = loadDanmakuScrollTop(sessionId);
+        lastScrollTopRef.current = top;
+        el.scrollTop = top;
+    }, [sessionId]);
+
+    useEffect(() => () => {
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+        saveDanmakuScrollTop(sessionIdRef.current, lastScrollTopRef.current);
+    }, []);
+
+    const handleScroll = () => {
+        const el = listRef.current;
+        if (!el) return;
+        lastScrollTopRef.current = el.scrollTop;
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = setTimeout(() => {
+            saveDanmakuScrollTop(sessionIdRef.current, lastScrollTopRef.current);
+        }, 200);
+    };
+
+    return (
+        <div className="chat-danmaku-panel">
+            <div className="chat-danmaku-header">
+                <span className="chat-danmaku-title">弹幕</span>
+                <button
+                    type="button"
+                    className="chat-danmaku-refresh"
+                    onClick={onRefresh}
+                    disabled={loading}
+                    aria-label="刷新弹幕"
+                    title="刷新弹幕"
+                >
+                    {loading ? "生成中…" : "刷新"}
+                </button>
+            </div>
+            <div className="chat-danmaku-list" ref={listRef} onScroll={handleScroll}>
+                {items.length === 0 ? (
+                    <div className="chat-danmaku-empty">
+                        {error || (loading ? "正在生成弹幕…" : "多聊几句，观众就会开始发弹幕了～")}
+                    </div>
+                ) : (
+                    items.map((item, index) => (
+                        <div className={`chat-danmaku-item${index >= highlightFrom ? " is-new" : ""}`} key={`${index}-${item}`}>
+                            <span className="chat-danmaku-item-mark" aria-hidden="true">💬</span>
+                            <span className="chat-danmaku-item-text">{item}</span>
+                        </div>
+                    ))
+                )}
+                {error && items.length > 0 && (
+                    <div className="chat-danmaku-empty">{error}</div>
+                )}
+            </div>
+        </div>
+    );
+}
 
 const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
     /** 当前会话，用于按会话保存未发送的输入草稿 */
@@ -1254,6 +1421,16 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
     onStopGeneration: () => void;
     /** 生成失败/停止后要回填到输入栏的草稿（nonce 变化时生效） */
     restoreDraft?: { text: string; nonce: number } | null;
+    /** 弹幕：线下输入栏同样支持查看 */
+    danmakuEnabled: boolean;
+    showDanmakuPanel: boolean;
+    onToggleDanmakuPanel: () => void;
+    danmakuItems: string[];
+    /** 从该下标起是最新一批弹幕，颜色更亮 */
+    danmakuHighlightFrom: number;
+    danmakuLoading: boolean;
+    danmakuError: string | null;
+    onRefreshDanmaku: () => void;
 }>(function OfflineTextInputBar({
     sessionId,
     isOfflineGenerating,
@@ -1263,6 +1440,14 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
     onSendText,
     onStopGeneration,
     restoreDraft,
+    danmakuEnabled,
+    showDanmakuPanel,
+    onToggleDanmakuPanel,
+    danmakuItems,
+    danmakuHighlightFrom,
+    danmakuLoading,
+    danmakuError,
+    onRefreshDanmaku,
 }, ref) {
     const [inputText, setInputText] = useState(() => loadChatOfflineDraft(sessionId));
     const inputTextRef = useRef(inputText);
@@ -1340,6 +1525,18 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
 
     return (
         <div ref={composerRef} className="chat-input-bar chat-room-main-pane chat-offline-input-bar" data-ui="input">
+            {showDanmakuPanel && danmakuEnabled !== false && (
+                <div className="chat-danmaku-panel-wrap chat-danmaku-panel-float">
+                    <DanmakuPanelView
+                        items={danmakuItems}
+                        loading={danmakuLoading}
+                        error={danmakuError}
+                        onRefresh={onRefreshDanmaku}
+                        sessionId={sessionId}
+                        highlightFrom={danmakuHighlightFrom}
+                    />
+                </div>
+            )}
             <button
                 type="button"
                 onClick={onToggleOfflineMode}
@@ -1354,6 +1551,22 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
                     <path d="M8 13h5" />
                 </svg>
             </button>
+            {danmakuEnabled !== false && (
+                <button
+                    type="button"
+                    onClick={onToggleDanmakuPanel}
+                    className={`ui-bare-btn chat-danmaku-btn text-[var(--c-text)] ${showDanmakuPanel ? "chat-danmaku-active" : ""}`}
+                    aria-label="弹幕"
+                    title="弹幕"
+                >
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="2.5" y="4" width="19" height="14" rx="3" />
+                        <line x1="6" y1="8.5" x2="13" y2="8.5" />
+                        <line x1="10.5" y1="12.5" x2="18" y2="12.5" />
+                        <path d="M8 21h8" />
+                    </svg>
+                </button>
+            )}
             <textarea
                 ref={textareaRef}
                 rows={1}
@@ -1422,6 +1635,26 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [theaterMode, setTheaterMode] = useState(() => kvGet(CHAT_THEATER_MODE_PREFIX + session.id) === "1");
     const [offlineTurns, setOfflineTurns] = useState<ChatOfflineTurn[]>([]);
     const [offlineVisibleCount, setOfflineVisibleCount] = useState(OFFLINE_INITIAL_LOAD);
+    // 邀请卡同意后的倒计时提示需要定期刷新（与消息渲染解耦，每 30 秒一次）
+    const [meetingNowTick, setMeetingNowTick] = useState(() => Date.now());
+    // 倒计时悬浮卡：长按后可拖动，位置仅当前会话内保留
+    const [meetingFloatPos, setMeetingFloatPos] = useState<{ left: number; top: number } | null>(null);
+    const meetingFloatDragRef = useRef<{
+        timer: number | null;
+        startX: number;
+        startY: number;
+        baseLeft: number;
+        baseTop: number;
+        maxLeft: number;
+        maxTop: number;
+        /** 手机壳缩放比例：屏幕位移换算成容器内位移 */
+        scale: number;
+        active: boolean;
+    } | null>(null);
+    useEffect(() => {
+        const timer = window.setInterval(() => setMeetingNowTick(Date.now()), 30_000);
+        return () => window.clearInterval(timer);
+    }, []);
     const [pendingOfflineUserText, setPendingOfflineUserText] = useState("");
     // 线下生成失败/停止时回填输入栏的草稿（state 驱动，避免组件引用为空时丢失）
     const [offlineDraftRestore, setOfflineDraftRestore] = useState<{ text: string; nonce: number } | null>(null);
@@ -1510,8 +1743,93 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     // Emoji panel
     const [showEmojiPanel, setShowEmojiPanel] = useState(false);
     const [showStickerPanel, setShowStickerPanel] = useState(false);
+    // 弹幕面板：把当前对话当成电视剧，由观众视角生成弹幕
+    const [showDanmakuPanel, setShowDanmakuPanel] = useState(false);
+    // 线上、线下共用一份弹幕列表（按会话持久化）
+    const [danmakuItems, setDanmakuItems] = useState<string[]>(() => loadChatDanmaku(session.id));
+    /** 最新一批弹幕的起始下标，用于高亮新弹幕 */
+    const [danmakuHighlightFrom, setDanmakuHighlightFrom] = useState(Number.MAX_SAFE_INTEGER);
+    const [danmakuLoading, setDanmakuLoading] = useState(false);
+    const [danmakuError, setDanmakuError] = useState<string | null>(null);
+    const danmakuGeneratingRef = useRef(false);
     const chatTextInputRef = useRef<ChatTextInputHandle | null>(null);
     const offlineTextInputRef = useRef<OfflineTextInputHandle | null>(null);
+
+    const sessionIdRef = useRef(session.id);
+    sessionIdRef.current = session.id;
+    const danmakuItemsRef = useRef(danmakuItems);
+    danmakuItemsRef.current = danmakuItems;
+
+    // 追加弹幕：去重、最多 120 条，并立即持久化；同时标记最新一批用于高亮
+    const appendDanmaku = useCallback((incoming: string[]) => {
+        const prev = danmakuItemsRef.current;
+        const merged = [...prev];
+        const seen = new Set(merged);
+        let added = 0;
+        for (const item of incoming) {
+            const text = typeof item === "string" ? item.trim() : "";
+            if (!text || seen.has(text)) continue;
+            seen.add(text);
+            merged.push(text);
+            added += 1;
+        }
+        if (added === 0) return;
+        const nextList = merged.slice(-120);
+        danmakuItemsRef.current = nextList;
+        setDanmakuItems(nextList);
+        setDanmakuHighlightFrom(Math.max(0, nextList.length - added));
+        saveChatDanmaku(sessionIdRef.current, nextList);
+    }, []);
+
+    // 切换会话时恢复该会话已保存的弹幕
+    useEffect(() => {
+        const loaded = loadChatDanmaku(session.id);
+        danmakuItemsRef.current = loaded;
+        setDanmakuItems(loaded);
+        setDanmakuHighlightFrom(Number.MAX_SAFE_INTEGER);
+    }, [session.id]);
+
+    // 生成一批弹幕：后台额外调用，任何失败都只记录在面板里，不影响聊天主流程
+    const runDanmakuGeneration = async (mode: "online" | "offline") => {
+        if (danmakuGeneratingRef.current) return;
+        const chatMessages = messages
+            .filter(message => (message.role === "user" || message.role === "assistant") && !!message.content?.trim() && !message.isRetracted)
+            .map(message => ({ role: message.role, content: message.content }));
+        danmakuGeneratingRef.current = true;
+        setDanmakuLoading(true);
+        setDanmakuError(null);
+        try {
+            const result = await generateDanmakuItems({
+                characterId: session.contactId,
+                characterName: character?.name,
+                messages: chatMessages,
+                mode,
+            });
+            if (result.items.length > 0) {
+                appendDanmaku(result.items);
+            }
+            setDanmakuError(result.error ?? null);
+        } catch {
+            setDanmakuError("弹幕生成失败，请稍后重试");
+        } finally {
+            danmakuGeneratingRef.current = false;
+            setDanmakuLoading(false);
+        }
+    };
+
+    // 监听引擎在同一次回复中解析出的弹幕：按当前会话过滤后追加到对应模式（去重、最多 120 条）
+    useEffect(() => {
+        const onDanmakuGenerated = (event: Event) => {
+            const detail = (event as CustomEvent<{ sessionId?: string; items?: string[] }>).detail;
+            if (!detail || !Array.isArray(detail.items) || detail.items.length === 0) return;
+            // 有 sessionId 时必须匹配当前会话；缺失时用「当前会话」兜底
+            if (detail.sessionId && detail.sessionId !== session.id) return;
+            appendDanmaku(detail.items);
+            setDanmakuError(null);
+        };
+        window.addEventListener(CHAT_DANMAKU_GENERATED_EVENT, onDanmakuGenerated);
+        return () => window.removeEventListener(CHAT_DANMAKU_GENERATED_EVENT, onDanmakuGenerated);
+    }, [session.id, appendDanmaku]);
 
     useEffect(() => {
         const syncEnterToSend = () => {
@@ -1711,6 +2029,13 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [reasoningAnchor, setReasoningAnchor] = useState<{ left: number; width: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
     /** 打开思考过程浮层：根据时钟图标的位置决定向上还是向下展开 */
     const openReasoningSheet = (text: string | null, trigger: HTMLElement) => {
+        // 线下模式没有固定的时钟图标锚点，浮层跟着边缘图标定位会跑出屏幕，
+        // 这里直接用遮罩层默认的居中布局；线上模式保持原来的锚点定位不变。
+        if (offlineMode) {
+            setReasoningAnchor(null);
+            setReasoningSheetText(text);
+            return;
+        }
         if (typeof window !== "undefined") {
             const rect = trigger.getBoundingClientRect();
             const left = Math.max(12, rect.left);
@@ -4122,6 +4447,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setShowPlusMenu(false);
         setShowEmojiPanel(false);
         setShowStickerPanel(false);
+        setShowDanmakuPanel(false);
         setRichModal(null);
         const app = getInstalledCustomApp(action.appId);
         if (!app) {
@@ -4692,6 +5018,65 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         return true;
     };
 
+    // 到见面时间后真正进入线下：剧情模式建分线并打开剧情；聊天室模式切到线下并自动续写
+    const fireMeetingAppointment = async (appt: MeetingAppointment) => {
+        if (appt.mode === "chat") {
+            setOfflineTurns(loadChatOfflineTurns(session.id));
+            setOfflineVisibleCount(OFFLINE_INITIAL_LOAD);
+            setOfflineMode(true);
+            kvSet(CHAT_OFFLINE_MODE_PREFIX + session.id, "1");
+            showChatToast("到见面时间了，已进入聊天室线下");
+            handleOfflineSend("");
+            return;
+        }
+        try {
+            await hydrateStoryStorage();
+            const characterId = appt.characterId || session.contactId;
+            const characterName = appt.characterName || character?.name || "角色";
+            const mainSession = loadStorySessionsForOwner("single", characterId)
+                .find((item) => (item.branchId || "main") === "main")
+                || createOrGetStorySession(characterId, { ownerType: "single", ownerId: characterId, branchId: "main" });
+            const now = new Date();
+            const branchName = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+            const storySession = createOrGetStorySession(characterId, {
+                ownerType: "single",
+                ownerId: characterId,
+                participantIds: [characterId],
+                branchId: `invite_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                branchName,
+                inheritRecentMemory: true,
+                independentStory: false,
+                baseSession: mainSession,
+            });
+            const acceptedReaction = appt.acceptResponse?.trim();
+            const meetingDescription = appt.description?.trim();
+            const launchPrompt = `${characterName}在线上邀请${userIdentity?.name || "用户"}线下见面，用户已经同意。${meetingDescription ? `邀请说明：${meetingDescription}。` : ""}${acceptedReaction ? `${characterName}对此的反应是：${acceptedReaction}。` : ""}请由${characterName}根据刚才的私聊语境自然开启这次见面剧情。`;
+            updateStorySession(storySession.id, {
+                autoStartPrompt: launchPrompt,
+                autoStartRequestedAt: new Date().toISOString(),
+            });
+            const nextStorySession = {
+                ...storySession,
+                autoStartPrompt: launchPrompt,
+                autoStartRequestedAt: new Date().toISOString(),
+            };
+            saveStoryLaunchTarget(nextStorySession);
+
+            const inviteMsg = loadChatMessages(session.id).find(item => item.id === appt.inviteMessageId);
+            if (inviteMsg) {
+                const nextMediaData: ChatMessage["mediaData"] = {
+                    ...inviteMsg.mediaData,
+                    meetingInviteStorySessionId: storySession.id,
+                };
+                updateMessageMediaData(inviteMsg.id, nextMediaData);
+                setMessages((current) => current.map((item) => item.id === inviteMsg.id ? { ...item, mediaData: nextMediaData } : item));
+            }
+            window.dispatchEvent(new CustomEvent("open-app", { detail: { appId: "story" } }));
+        } catch (error) {
+            showChatToast(error instanceof Error ? error.message : "创建见面剧情失败，请稍后再试");
+        }
+    };
+
     const handleMeetingInviteAction = async (invite: ChatMessage, action: "accept" | "decline") => {
         if (invite.mediaData?.meetingInviteStatus && invite.mediaData.meetingInviteStatus !== "pending") return;
         const resolvedAt = new Date().toISOString();
@@ -4708,51 +5093,101 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             return;
         }
 
-        try {
-            await hydrateStoryStorage();
-            const characterId = invite.mediaData?.meetingInviteCharacterId || session.contactId;
-            const characterName = invite.mediaData?.meetingInviteCharacterName || character?.name || "角色";
-            const mainSession = loadStorySessionsForOwner("single", characterId)
-                .find((item) => (item.branchId || "main") === "main")
-                || createOrGetStorySession(characterId, { ownerType: "single", ownerId: characterId, branchId: "main" });
-            const now = new Date();
-            const branchName = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-            const storySession = createOrGetStorySession(characterId, {
-                ownerType: "single",
-                ownerId: characterId,
-                participantIds: [characterId],
-                branchId: `invite_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-                branchName,
-                inheritRecentMemory: true,
-                independentStory: false,
-                baseSession: mainSession,
-            });
-            const acceptedReaction = invite.mediaData?.meetingInviteAcceptResponse?.trim();
-            const meetingDescription = invite.mediaData?.meetingInviteDescription?.trim();
-            const launchPrompt = `${characterName}在线上邀请${userIdentity?.name || "用户"}线下见面，用户已经同意。${meetingDescription ? `邀请说明：${meetingDescription}。` : ""}${acceptedReaction ? `${characterName}对此的反应是：${acceptedReaction}。` : ""}请由${characterName}根据刚才的私聊语境自然开启这次见面剧情。`;
-            updateStorySession(storySession.id, {
-                autoStartPrompt: launchPrompt,
-                autoStartRequestedAt: resolvedAt,
-            });
-            const nextStorySession = {
-                ...storySession,
-                autoStartPrompt: launchPrompt,
-                autoStartRequestedAt: resolvedAt,
-            };
-            saveStoryLaunchTarget(nextStorySession);
+        // 同意后不立刻进入线下：按卡片的等待分钟数预约，到点再由聊天室触发
+        const mode = loadChatAppSettings().meetingInviteAcceptMode === "chat" ? "chat" : "story";
+        const waitMinutes = Math.min(Math.max(Math.round(invite.mediaData?.meetingInviteWaitMinutes ?? 30), 1), 24 * 60);
+        const fireAt = Date.now() + waitMinutes * 60_000;
+        const characterId = invite.mediaData?.meetingInviteCharacterId || session.contactId;
+        const characterName = invite.mediaData?.meetingInviteCharacterName || character?.name || "角色";
+        const nextMediaData: ChatMessage["mediaData"] = {
+            ...invite.mediaData,
+            meetingInviteStatus: "accepted",
+            meetingInviteResolvedAt: resolvedAt,
+            meetingInviteFireAt: fireAt,
+        };
+        // 投影出来的消息 id 可能不是存储 id；预约记录用 displaySourceId 兜底，方便到点找回卡片
+        const inviteStoredId = (invite as ChatMessage & { displaySourceId?: string }).displaySourceId || invite.id;
+        updateMessageMediaData(inviteStoredId, nextMediaData);
+        setMessages((current) => current.map((item) => {
+            const sourceId = (item as ChatMessage & { displaySourceId?: string }).displaySourceId;
+            return item.id === invite.id || item.id === inviteStoredId || sourceId === inviteStoredId
+                ? { ...item, mediaData: nextMediaData }
+                : item;
+        }));
+        saveMeetingAppointment({
+            id: makeMeetingAppointmentId(session.id),
+            sessionId: session.id,
+            inviteMessageId: inviteStoredId,
+            characterId,
+            characterName,
+            fireAt,
+            mode,
+            createdAt: Date.now(),
+            description: invite.mediaData?.meetingInviteDescription?.trim(),
+            acceptResponse: invite.mediaData?.meetingInviteAcceptResponse?.trim(),
+        });
+        showChatToast(`已同意，${waitMinutes} 分钟后（${formatChatUiTime(new Date(fireAt).toISOString())}）自动开始见面`);
+    };
 
-            const nextMediaData: ChatMessage["mediaData"] = {
-                ...invite.mediaData,
-                meetingInviteStatus: "accepted",
-                meetingInviteResolvedAt: resolvedAt,
-                meetingInviteStorySessionId: storySession.id,
-            };
-            updateMessageMediaData(invite.id, nextMediaData);
-            setMessages((current) => current.map((item) => item.id === invite.id ? { ...item, mediaData: nextMediaData } : item));
-            window.dispatchEvent(new CustomEvent("open-app", { detail: { appId: "story" } }));
-        } catch (error) {
-            showChatToast(error instanceof Error ? error.message : "创建见面剧情失败，请稍后再试");
+    // 手动修改邀请卡的见面时间：更新卡片字段；若已同意，同时顺延预约
+    const handleMeetingInviteTimeChange = (invite: ChatMessage, waitMinutes: number, meetText: string) => {
+        const inviteStoredId = (invite as ChatMessage & { displaySourceId?: string }).displaySourceId || invite.id;
+        const fireAt = Date.now() + waitMinutes * 60_000;
+        const nextMediaData: ChatMessage["mediaData"] = {
+            ...invite.mediaData,
+            meetingInviteMeetText: meetText,
+            meetingInviteWaitMinutes: waitMinutes,
+        };
+        const appointment = loadMeetingAppointments()
+            .find(item => item.sessionId === session.id && item.inviteMessageId === inviteStoredId);
+        if (appointment) {
+            nextMediaData.meetingInviteFireAt = fireAt;
+            saveMeetingAppointment({ ...appointment, fireAt });
         }
+        updateMessageMediaData(inviteStoredId, nextMediaData);
+        setMessages((current) => current.map((item) => {
+            const sourceId = (item as ChatMessage & { displaySourceId?: string }).displaySourceId;
+            return item.id === invite.id || item.id === inviteStoredId || sourceId === inviteStoredId
+                ? { ...item, mediaData: nextMediaData }
+                : item;
+        }));
+        showChatToast(`见面时间已改为 ${waitMinutes} 分钟后`);
+    };
+
+    // 取消已同意的见面：删除预约，卡片保持「已接受」外观并标记已取消，同时让角色自动回应
+    const handleCancelMeetingAppointment = () => {
+        const appointment = loadMeetingAppointments().find(item => item.sessionId === session.id);
+        if (!appointment) return;
+        removeMeetingAppointment(appointment.id);
+        const stored = loadChatMessages(session.id);
+        const target = stored.find(item => item.id === appointment.inviteMessageId)
+            ?? stored.find(item => (item as ChatMessage & { displaySourceId?: string }).displaySourceId === appointment.inviteMessageId);
+        if (target) {
+            const nextMediaData: ChatMessage["mediaData"] = {
+                ...target.mediaData,
+                meetingInviteCancelled: true,
+                meetingInviteFireAt: undefined,
+            };
+            updateMessageMediaData(target.id, nextMediaData);
+            setMessages(current => current.map(item => {
+                const sourceId = (item as ChatMessage & { displaySourceId?: string }).displaySourceId;
+                return item.id === target.id || sourceId === target.id
+                    ? { ...item, mediaData: nextMediaData }
+                    : item;
+            }));
+        }
+        // 以隐藏系统指令的形式把「取消」事件写进上下文，并自动触发角色回复
+        const userName = userIdentity?.name || "你";
+        const eventMessage = pushChatMessage({
+            sessionId: session.id,
+            role: "system",
+            mediaType: "system_instruction",
+            mediaData: { compactSystemInstruction: true },
+            content: `<hidden-system>${userName}取消了这次见面约会（事件发生在聊天之外，你刚刚收到取消通知）。请以角色身份自然地作出回应：可以询问原因、表达失落、理解或挽留，贴合人设与你们当前的关系，不要输出系统说明。</hidden-system>`,
+        });
+        setMessages(current => [...current, eventMessage]);
+        setPendingGenerate(true);
+        requestAnimationFrame(() => { void triggerAIResponse(); });
     };
 
     // 线下 XML 构造与提示词查看器共用 lib/offline-prompt-builder（社区 #108），
@@ -4998,6 +5433,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setShowPlusMenu(false);
         setShowEmojiPanel(false);
         setShowStickerPanel(false);
+        setShowDanmakuPanel(false);
         setRichModal(null);
         setQuotingMessage(null);
         setActiveOfflineTarget(null);
@@ -5014,6 +5450,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setShowPlusMenu(false);
         setShowEmojiPanel(false);
         setShowStickerPanel(false);
+        setShowDanmakuPanel(false);
         setTheaterMode(prev => {
             const next = !prev;
             if (next) kvSet(CHAT_THEATER_MODE_PREFIX + session.id, "1");
@@ -5039,6 +5476,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setShowPlusMenu(false);
         setShowEmojiPanel(false);
         setShowStickerPanel(false);
+        setShowDanmakuPanel(false);
         setRichModal(null);
         setPendingOfflineUserText(currentText);
         offlineGenerationInputRef.current = currentText;
@@ -5073,8 +5511,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                         // 流式碎片阶段 XML 标签可能未闭合：content 提取不到时，剥掉开标签残片直接显示原文；
                         // 思维链/自定义摘要标签按当前预设整块隐藏，避免生成过程中闪现（与引擎最终清洗同源）
                         const previewContent = (parsed.content
-                            ? stripXmlTagBlocks(parsed.content, [streamPreviewTagConfig.summaryTag, ...streamPreviewTagConfig.offlineThinking])
-                            : stripXmlTagBlocks(previewRaw, [streamPreviewTagConfig.summaryTag, ...streamPreviewTagConfig.offlineThinking])
+                            ? stripXmlTagBlocks(parsed.content, [streamPreviewTagConfig.summaryTag, "danmaku", ...streamPreviewTagConfig.offlineThinking])
+                            : stripXmlTagBlocks(previewRaw, [streamPreviewTagConfig.summaryTag, "danmaku", ...streamPreviewTagConfig.offlineThinking])
                                 .replace(/<\/?(?:content|summary|thinking|thought|think)>/gi, "")
                                 .replace(/<[^>]+>/g, "")
                         ).trim();
@@ -5102,6 +5540,9 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 setOfflineTurns(prev => [...prev, saved]);
                 turnSaved = true;
                 setOfflineDraftRestore(null);
+                // 生成完成时若聊天室不可见（在列表/后台），记为线下未读
+                if (isChatRoomVisible()) clearChatOfflineUnread(session.id);
+                else incrementChatOfflineUnread(session.id);
             } catch (error: any) {
                 if (!isCurrentOfflineRun()) return;
                 if (!isAbortLikeError(error)) {
@@ -5123,6 +5564,58 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         })();
         return true;
     };
+
+    // 见面预约：到点后自动进入线下（聊天打开期间每 2 分钟检查一次；进入聊天也会立即检查）
+    const handleOfflineSendRef = useRef(handleOfflineSend);
+    handleOfflineSendRef.current = handleOfflineSend;
+    useEffect(() => {
+        const check = () => {
+            // 又出现新的邀请卡时，旧预约作废：以最新一张邀请卡为准，避免旧时限到了突然进入线下
+            const latestInvite = loadChatMessages(session.id)
+                .filter(item => item.mediaType === "meeting_invite" && !item.isRetracted)
+                .pop();
+            const due = loadMeetingAppointments().filter(item => {
+                if (item.sessionId !== session.id) return false;
+                if (latestInvite && item.inviteMessageId !== latestInvite.id) {
+                    removeMeetingAppointment(item.id);
+                    return false;
+                }
+                return item.fireAt <= Date.now();
+            });
+            if (due.length === 0) return;
+            for (const appt of due) {
+                removeMeetingAppointment(appt.id);
+                if (appt.mode === "chat") {
+                    setOfflineTurns(loadChatOfflineTurns(session.id));
+                    setOfflineVisibleCount(OFFLINE_INITIAL_LOAD);
+                    setOfflineMode(true);
+                    kvSet(CHAT_OFFLINE_MODE_PREFIX + session.id, "1");
+                    showChatToast("到见面时间了，已进入聊天室线下");
+                    handleOfflineSendRef.current("");
+                } else {
+                    void fireMeetingAppointment(appt);
+                }
+            }
+        };
+        check();
+        const timer = window.setInterval(check, 120_000);
+        return () => window.clearInterval(timer);
+    }, [session.id]);
+
+    // 线下未读：聊天室可见时视为已读；被列表盖住/后台生成时累计，回到聊天自动清零
+    useEffect(() => {
+        const clearIfVisible = () => {
+            if (!isChatRoomVisible()) return;
+            if (getChatOfflineUnread(session.id) > 0) clearChatOfflineUnread(session.id);
+        };
+        clearIfVisible();
+        const timer = window.setInterval(clearIfVisible, 4000);
+        document.addEventListener("visibilitychange", clearIfVisible);
+        return () => {
+            window.clearInterval(timer);
+            document.removeEventListener("visibilitychange", clearIfVisible);
+        };
+    }, [session.id]);
 
     const handleOfflineEditSave = () => {
         if (!editingOfflineTarget) return;
@@ -5173,14 +5666,28 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setEditingOfflineContent("");
     };
 
-    const handleOfflineDeleteTurn = (turnId: string) => {
-        setOfflineTurns(deleteChatOfflineTurn(session.id, turnId));
+    const handleOfflineDeleteTurn = (turnId: string, role: OfflineActionTarget["role"] = "user") => {
         setActiveOfflineTarget(null);
+        if (role === "assistant") {
+            // 只删除角色气泡：清空本轮的角色内容，保留上面的用户消息
+            updateChatOfflineTurn(session.id, turnId, { assistantContent: "", summary: "", rawText: "", reasoningText: "", thinkingText: "" });
+            setOfflineTurns(loadChatOfflineTurns(session.id));
+            return;
+        }
+        setOfflineTurns(deleteChatOfflineTurn(session.id, turnId));
     };
 
-    const handleOfflineDeleteTurnsFrom = (turnId: string) => {
-        setOfflineTurns(deleteChatOfflineTurnsFrom(session.id, turnId));
+    const handleOfflineDeleteTurnsFrom = (turnId: string, role: OfflineActionTarget["role"] = "user") => {
         setActiveOfflineTarget(null);
+        if (role === "assistant") {
+            // 从角色气泡开始删：本轮只清角色内容（保留用户消息），后面的轮次全部删除
+            const idx = offlineTurns.findIndex(turn => turn.id === turnId);
+            updateChatOfflineTurn(session.id, turnId, { assistantContent: "", summary: "", rawText: "", reasoningText: "", thinkingText: "" });
+            const nextTurn = idx >= 0 ? offlineTurns[idx + 1] : undefined;
+            setOfflineTurns(nextTurn ? deleteChatOfflineTurnsFrom(session.id, nextTurn.id) : loadChatOfflineTurns(session.id));
+            return;
+        }
+        setOfflineTurns(deleteChatOfflineTurnsFrom(session.id, turnId));
     };
 
     const handleOfflineRetryFrom = async (turnId: string) => {
@@ -5203,6 +5710,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setShowPlusMenu(false);
         setShowEmojiPanel(false);
         setShowStickerPanel(false);
+        setShowDanmakuPanel(false);
         setRichModal(null);
         saveChatOfflineTurns(session.id, baseTurns);
         setOfflineTurns(baseTurns);
@@ -5231,8 +5739,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     // 流式碎片阶段 XML 标签可能未闭合：content 提取不到时，剥掉开标签残片直接显示原文；
                     // 思维链/自定义摘要标签按当前预设整块隐藏，避免生成过程中闪现（与引擎最终清洗同源）
                     const previewContent = (parsed.content
-                        ? stripXmlTagBlocks(parsed.content, [streamPreviewTagConfig.summaryTag, ...streamPreviewTagConfig.offlineThinking])
-                        : stripXmlTagBlocks(previewRaw, [streamPreviewTagConfig.summaryTag, ...streamPreviewTagConfig.offlineThinking])
+                        ? stripXmlTagBlocks(parsed.content, [streamPreviewTagConfig.summaryTag, "danmaku", ...streamPreviewTagConfig.offlineThinking])
+                        : stripXmlTagBlocks(previewRaw, [streamPreviewTagConfig.summaryTag, "danmaku", ...streamPreviewTagConfig.offlineThinking])
                             .replace(/<\/?(?:content|summary|thinking|thought|think)>/gi, "")
                             .replace(/<[^>]+>/g, "")
                     ).trim();
@@ -5258,6 +5766,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 thinkingTag: result.thinkingTag,
             });
             setOfflineTurns([...baseTurns, saved]);
+            if (isChatRoomVisible()) clearChatOfflineUnread(session.id);
+            else incrementChatOfflineUnread(session.id);
         } catch (error: any) {
             if (!isCurrentOfflineRun() || isAbortLikeError(error)) return;
             offlineTextInputRef.current?.setText(retryInput);
@@ -6008,8 +6518,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 <CtxMenuItem label="添加日程" icon={<CalendarDays size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => handleAddScheduleFromOfflineTurn(turn)} />
                 <CtxMenuItem label="重试以下" danger icon={<RotateCcw size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => void handleOfflineRetryFrom(turn.id)} />
                 <CtxMenuDivider />
-                <CtxMenuItem label="删除" danger icon={<Trash2 size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => handleOfflineDeleteTurn(turn.id)} />
-                <CtxMenuItem label="删除以下" danger icon={<Trash size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => handleOfflineDeleteTurnsFrom(turn.id)} />
+                <CtxMenuItem label="删除" danger icon={<Trash2 size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => handleOfflineDeleteTurn(turn.id, role)} />
+                <CtxMenuItem label="删除以下" danger icon={<Trash size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => handleOfflineDeleteTurnsFrom(turn.id, role)} />
             </div>
         );
         return wrapperRef.current ? createPortal(menu, wrapperRef.current) : menu;
@@ -6333,8 +6843,27 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 });
             }
         }
-        return projected;
-    }, [dedupedMessages, normalizeDisplayParts, renderDisplayText]);
+        // 邀请卡显示规则：只隐藏「用户未回应」的旧卡；已接受 / 已拒绝 / 接受后取消的都保留。
+        const activeAppointment = typeof window !== "undefined"
+            ? loadMeetingAppointments().find(item => item.sessionId === session.id && item.fireAt > Date.now())
+            : undefined;
+        const latestInviteIndex = projected.reduce(
+            (last, msg, index) => (msg.mediaType === "meeting_invite" && !msg.isRetracted ? index : last),
+            -1,
+        );
+        return projected.filter((msg, index) => {
+            if (msg.mediaType !== "meeting_invite") return true;
+            if (msg.isRetracted) return false;
+            // 当前有效预约对应的邀请卡，或没有预约时的最新一张邀请卡，始终显示
+            if (activeAppointment) {
+                if (msg.id === activeAppointment.inviteMessageId || msg.displaySourceId === activeAppointment.inviteMessageId) return true;
+            } else if (index === latestInviteIndex) {
+                return true;
+            }
+            const status = msg.mediaData?.meetingInviteStatus;
+            return status === "accepted" || status === "declined";
+        });
+    }, [dedupedMessages, normalizeDisplayParts, renderDisplayText, session.id, meetingNowTick]);
 
     // Build a map: startMsgId → { startIdx, endIdx, duration }
     // and a set of all message indices that belong to a voice call group
@@ -6448,6 +6977,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         closeContextMenu();
         setShowEmojiPanel(false);
         setShowStickerPanel(false);
+        setShowDanmakuPanel(false);
         setShowPlusMenu(false);
         setIsMultiSelectMode(true);
         setSelectedMessageIds(new Set([storedId]));
@@ -6596,6 +7126,79 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         backgroundRepeat: "no-repeat",
     } : undefined;
 
+    // 已同意的见面预约：右上角悬浮倒计时卡片，预约存在期间不再允许出现新的邀请卡
+    const activeMeetingAppointment = typeof window !== "undefined"
+        ? loadMeetingAppointments().find(item => item.sessionId === session.id)
+        : undefined;
+    const activeMeetingMinutes = activeMeetingAppointment
+        ? Math.max(0, Math.ceil((activeMeetingAppointment.fireAt - meetingNowTick) / 60_000))
+        : 0;
+
+    // 倒计时悬浮卡：长按 400ms 后进入拖动，位置限制在容器内
+    const handleMeetingFloatPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+        if (!event.isPrimary) return;
+        const el = event.currentTarget;
+        const wrapper = el.closest<HTMLElement>(".chat-room-wrapper");
+        const wrapperRect = wrapper?.getBoundingClientRect();
+        // 手机壳可能带 transform 缩放：屏幕位移要换算成容器内位移，位置也要用容器内坐标
+        const scale = wrapper && wrapper.offsetWidth > 0 && wrapperRect
+            ? wrapperRect.width / wrapper.offsetWidth
+            : 1;
+        meetingFloatDragRef.current = {
+            timer: window.setTimeout(() => {
+                const drag = meetingFloatDragRef.current;
+                if (!drag) return;
+                drag.active = true;
+            }, 400),
+            startX: event.clientX,
+            startY: event.clientY,
+            baseLeft: el.offsetLeft,
+            baseTop: el.offsetTop,
+            maxLeft: Math.max(0, (wrapper?.offsetWidth ?? window.innerWidth) - el.offsetWidth),
+            maxTop: Math.max(0, (wrapper?.offsetHeight ?? window.innerHeight) - el.offsetHeight),
+            scale: scale > 0 ? scale : 1,
+            active: false,
+        };
+        try {
+            event.currentTarget.setPointerCapture(event.pointerId);
+        } catch {
+            // 部分 WebView 不支持指针捕获，拖动降级为普通移动事件
+        }
+    };
+    const handleMeetingFloatPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+        const drag = meetingFloatDragRef.current;
+        if (!drag || !drag.active) return;
+        event.preventDefault();
+        const left = Math.min(
+            Math.max(0, drag.baseLeft + (event.clientX - drag.startX) / drag.scale),
+            drag.maxLeft,
+        );
+        const top = Math.min(
+            Math.max(0, drag.baseTop + (event.clientY - drag.startY) / drag.scale),
+            drag.maxTop,
+        );
+        setMeetingFloatPos({ left, top });
+    };
+    const handleMeetingFloatPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+        const drag = meetingFloatDragRef.current;
+        if (drag?.timer) window.clearTimeout(drag.timer);
+        meetingFloatDragRef.current = null;
+        try {
+            event.currentTarget.releasePointerCapture(event.pointerId);
+        } catch {
+            // 忽略释放失败
+        }
+    };
+
+    // 聊天室是否真的在屏幕上（被会话列表等盖住时为 false，用于线下未读判定）
+    const isChatRoomVisible = () => {
+        if (typeof document === "undefined" || document.visibilityState !== "visible") return false;
+        const el = document.querySelector(".chat-room-wrapper");
+        if (!el) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    };
+
     return (
         <div
             ref={wrapperRef}
@@ -6625,6 +7228,35 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
 
             {/* 全屏特效层（表情雨/礼花），不拦截任何触摸操作 */}
             <ChatScreenEffectOverlay active={activeScreenEffect} onDone={() => setActiveScreenEffect(null)} />
+            {/* 已同意邀请后的见面倒计时悬浮卡：与邀请卡同款卡面，长按可拖动 */}
+            {!offlineMode && activeMeetingAppointment && (
+                <div
+                    className="chat-meeting-float"
+                    role="status"
+                    aria-label="见面倒计时，长按可移动"
+                    style={meetingFloatPos ? { left: meetingFloatPos.left, top: meetingFloatPos.top, right: "auto" } : undefined}
+                    onPointerDown={handleMeetingFloatPointerDown}
+                    onPointerMove={handleMeetingFloatPointerMove}
+                    onPointerUp={handleMeetingFloatPointerUp}
+                    onPointerCancel={handleMeetingFloatPointerUp}
+                >
+                    <style>{NATIVE_MEETING_INVITE_CSS}</style>
+                    <section className="meeting-invite-card meeting-invite-cover chat-meeting-float-card">
+                        <button
+                            type="button"
+                            className="chat-meeting-float-cancel"
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={handleCancelMeetingAppointment}
+                            aria-label="取消这次见面"
+                        >
+                            <Trash2 size={9} strokeWidth={1.8} />
+                        </button>
+                        <div className="meeting-invite-eyebrow">
+                            {activeMeetingMinutes > 0 ? `倒计时 ${activeMeetingMinutes} 分钟` : "即将开始"}
+                        </div>
+                    </section>
+                </div>
+            )}
             {/* Header */}
             <header className="page-header chat-room-main-pane" data-ui="header">
                 <div className="page-header-safe-area" />
@@ -6767,6 +7399,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     if (activeMessageId || activeOfflineTarget) closeContextMenu();
                     if (showEmojiPanel) setShowEmojiPanel(false);
                     if (showStickerPanel) setShowStickerPanel(false);
+                    if (showDanmakuPanel) setShowDanmakuPanel(false);
                     if (showPlusMenu) setShowPlusMenu(false);
                 }}
                 onPointerDownCapture={handleSwipeQuoteDown}
@@ -6842,6 +7475,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                     </div>
                                 </div>
                                 ) : null}
+                                {(offlineDisplay.assistantContent.trim() || turn.summary.trim() || turn.thinkingText || turn.reasoningText) ? (
                                 <div className="chat-offline-entry-row" data-row-role="assistant">
                                     <div className="chat-offline-entry" data-role="assistant">
                                         {session.isGroup ? (
@@ -6922,6 +7556,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                         )}
                                     </div>
                                 </div>
+                                ) : null}
                             </div>
                             );
                         })}
@@ -7397,6 +8032,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                                 onMusicPlay={handleMusicCardPlay}
                                                 onActionSelect={(text) => chatTextInputRef.current?.appendText(text)}
                                                 onMeetingInviteAction={handleMeetingInviteAction}
+                                                onMeetingInviteTimeChange={handleMeetingInviteTimeChange}
                                                 defaultTranslationExpanded={session.collapseBilingualTranslation !== false ? false : true}
                                                 voiceTextVisible={voiceTextIds.has(msg.id)}
                                                 onToggleVoiceText={() => {
@@ -7411,7 +8047,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                         </div>
                                         {/* 语音转文字：和语音条同列并排，宽度自动与语音条一致 */}
                                         {renderMsg.mediaType === "audio" && voiceTextIds.has(msg.id) && renderMsg.mediaData?.label && (
-                                            <div className="voice-msg-text-bubble">
+                                            <div className={`voice-msg-text-bubble${msg.role === "user" ? " voice-msg-text-bubble-user" : ""}`}>
                                                 <BilingualTextBlock
                                                     text={msg.displayProjected ? (renderMsg.mediaData?.label || "") : renderDisplayText(renderMsg.mediaData?.label || "", msg.role === "user" ? 1 : 2, false)}
                                                     mode="markdown"
@@ -7507,6 +8143,26 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                     </div>
                                 </div>
                             )}
+                            {/* 同意邀请后的倒计时 / 取消提示：聊天卡片外、居中灰字系统提示 */}
+                            {renderMsg.mediaType === "meeting_invite"
+                                && renderMsg.mediaData?.meetingInviteStatus === "accepted"
+                                && (renderMsg.mediaData?.meetingInviteCancelled || renderMsg.mediaData?.meetingInviteFireAt) ? (
+                                <div className="flex justify-center w-full">
+                                    <span className="chat-sys-msg py-[2px] px-2 rounded select-none">
+                                        {renderMsg.mediaData?.meetingInviteCancelled
+                                            ? `${userIdentity?.name || "你"}取消了这次约会`
+                                            : activeMeetingAppointment && (
+                                                renderMsg.id === activeMeetingAppointment.inviteMessageId
+                                                || (renderMsg as ChatMessage & { displaySourceId?: string }).displaySourceId === activeMeetingAppointment.inviteMessageId
+                                            )
+                                                ? (() => {
+                                                    const remaining = Math.max(0, Math.ceil((renderMsg.mediaData!.meetingInviteFireAt! - meetingNowTick) / 60_000));
+                                                    return remaining > 0 ? `已同意邀请，倒计时 ${remaining} 分钟` : "已同意邀请，正在进入见面…";
+                                                })()
+                                                : "已同意邀请"}
+                                    </span>
+                                </div>
+                            ) : null}
                         </div>
                     );
                 })}
@@ -7627,6 +8283,14 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     onSendText={handleOfflineSend}
                     onStopGeneration={clearOfflineGeneration}
                     restoreDraft={offlineDraftRestore}
+                    danmakuEnabled={session.danmakuEnabled !== false}
+                    showDanmakuPanel={showDanmakuPanel}
+                    onToggleDanmakuPanel={() => { setShowDanmakuPanel(!showDanmakuPanel); setShowEmojiPanel(false); setShowStickerPanel(false); setShowPlusMenu(false); }}
+                    danmakuItems={danmakuItems}
+                    danmakuHighlightFrom={danmakuHighlightFrom}
+                    danmakuLoading={danmakuLoading}
+                    danmakuError={danmakuError}
+                    onRefreshDanmaku={() => { void runDanmakuGeneration("offline"); }}
                 />
             ) : (
             <ChatTextInputBar
@@ -7645,14 +8309,22 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
 	                quotingMessage={quotingMessage}
                 showEmojiPanel={showEmojiPanel}
                 showStickerPanel={showStickerPanel}
+                showDanmakuPanel={showDanmakuPanel}
+                danmakuEnabled={session.danmakuEnabled !== false}
                 showPlusMenu={showPlusMenu}
+                danmakuItems={danmakuItems}
+                danmakuHighlightFrom={danmakuHighlightFrom}
+                danmakuLoading={danmakuLoading}
+                danmakuError={danmakuError}
                 customPlusActions={customPlusActions}
                 onClearQuote={() => setQuotingMessage(null)}
                 onToggleOfflineMode={toggleOfflineMode}
-                onClosePanels={() => { setShowEmojiPanel(false); setShowStickerPanel(false); setShowPlusMenu(false); }}
-	                onToggleEmojiPanel={() => { setShowEmojiPanel(!showEmojiPanel); setShowStickerPanel(false); setShowPlusMenu(false); }}
-	                onToggleStickerPanel={() => { setShowStickerPanel(!showStickerPanel); setShowEmojiPanel(false); setShowPlusMenu(false); }}
-	                onTogglePlusMenu={() => { setShowPlusMenu(!showPlusMenu); setShowEmojiPanel(false); setShowStickerPanel(false); }}
+                onClosePanels={() => { setShowEmojiPanel(false); setShowStickerPanel(false); setShowDanmakuPanel(false); setShowPlusMenu(false); }}
+	                onToggleEmojiPanel={() => { setShowEmojiPanel(!showEmojiPanel); setShowStickerPanel(false); setShowDanmakuPanel(false); setShowPlusMenu(false); }}
+	                onToggleStickerPanel={() => { setShowStickerPanel(!showStickerPanel); setShowEmojiPanel(false); setShowDanmakuPanel(false); setShowPlusMenu(false); }}
+	                onToggleDanmakuPanel={() => { setShowDanmakuPanel(!showDanmakuPanel); setShowEmojiPanel(false); setShowStickerPanel(false); setShowPlusMenu(false); }}
+	                onRefreshDanmaku={() => { void runDanmakuGeneration(offlineMode ? "offline" : "online"); }}
+	                onTogglePlusMenu={() => { setShowPlusMenu(!showPlusMenu); setShowEmojiPanel(false); setShowStickerPanel(false); setShowDanmakuPanel(false); }}
 	                onToggleTheaterMode={toggleTheaterMode}
 	                onCloseTheaterMode={closeTheaterMode}
 	                onOpenRichModal={(modal) => { setShowPlusMenu(false); if ((modal as string) === "listening") setShowMusicPanel(true); else setRichModal(modal); }}

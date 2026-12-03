@@ -794,6 +794,439 @@
   height: 42px;
   box-shadow: 0 0 0 1.5px rgba(126, 148, 178, 0.8);
 }
+/* 群头像点击后的群成员悬浮卡片 */
+.chat-member-card-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+}
+.chat-member-card {
+  position: fixed;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 24px));
+  max-height: 55vh;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--c-card) 94%, transparent);
+  border: 0.5px solid color-mix(in srgb, var(--c-card-border) 60%, transparent);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  overflow: hidden;
+  animation: chat-member-card-in 0.16s ease;
+}
+@keyframes chat-member-card-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.chat-member-card-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 6px;
+  padding: 8px;
+  overflow-y: auto;
+}
+.chat-member-card-item {
+  /* 按名字实际宽度撑开，避免短名字（如三个字）被省略号截断 */
+  width: max-content;
+  min-width: 28px;
+  max-width: 72px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+.chat-member-card-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--c-page-body-bg);
+}
+.chat-member-card-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.chat-member-card-name {
+  max-width: 100%;
+  font-size: 8px;
+  line-height: 1.15;
+  text-align: center;
+  color: var(--c-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 邀请卡封面：只展示信封外观（整体为原尺寸的一半），点击后弹出详情 */
+.meeting-invite-card.meeting-invite-cover {
+  width: 125px;
+  height: 56px;
+  padding: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+.meeting-invite-card.meeting-invite-cover::before {
+  height: 32px;
+}
+.meeting-invite-card.meeting-invite-cover::after {
+  top: 32px;
+  width: 16px;
+  height: 16px;
+  font-size: 7px;
+  line-height: 16px;
+}
+/* 封面英文小字：缩小并贴右下角 */
+.meeting-invite-cover .meeting-invite-eyebrow {
+  position: absolute;
+  right: 6px;
+  bottom: 4px;
+  margin: 0;
+  font-size: 4px;
+  letter-spacing: 0.06em;
+}
+/* 邀请卡详情浮层：限定在聊天室（手机屏幕）内并居中 */
+.chat-invite-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 24px;
+}
+/* 邀请卡详情：牛皮纸信封 + 露出的白纸邀请函 */
+.meeting-invite-paper {
+  position: relative;
+  width: 300px;
+  max-width: 82vw;
+  padding: 0 0 22px;
+  border-radius: 4px;
+  background: none;
+  box-shadow: none;
+}
+/* 牛皮纸信封只保留下半部分：白纸从信封口露出来，上半部分没有信封 */
+.meeting-invite-paper::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: -10px;
+  top: 40%;
+  bottom: 0;
+  z-index: 0;
+  border-radius: 4px;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.06), rgba(0, 0, 0, 0.18)),
+    repeating-linear-gradient(45deg, #5d3f2b 0 2px, #624632 2px 4px),
+    #5d3f2b;
+  box-shadow: 0 22px 48px rgba(30, 18, 10, 0.45);
+  transform-origin: 100% 100%;
+  transform: rotate(-15deg);
+}
+/* 信封折线 */
+.meeting-invite-paper::before {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: -10px;
+  top: 40%;
+  bottom: 0;
+  z-index: 1;
+  background:
+    linear-gradient(to bottom right, transparent calc(50% - 1px), rgba(0, 0, 0, 0.22) 50%, transparent calc(50% + 1px)),
+    linear-gradient(to bottom left, transparent calc(50% - 1px), rgba(0, 0, 0, 0.22) 50%, transparent calc(50% + 1px));
+  transform-origin: 100% 100%;
+  transform: rotate(-15deg);
+  pointer-events: none;
+}
+/* 撕边白纸（伪元素裁切，避免裁掉回形针与火漆印） */
+.meeting-invite-sheet {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin: 0 14px;
+  min-height: 320px;
+  padding: 26px 30px 18px;
+  color: #4a3a2c;
+}
+/* 按钮/结果贴到纸的下方，让纸保持竖长方形 */
+.meeting-invite-sheet .meeting-invite-actions,
+.meeting-invite-sheet .meeting-invite-result {
+  margin-top: auto;
+}
+.meeting-invite-sheet::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, #fdfaf2 0%, #f7efe0 100%);
+  clip-path: polygon(
+    0% 0.9%, 2% 1.8%, 4% 1.2%, 6% 2.2%, 8% 0.9%, 10% 1.8%, 12% 1.2%, 14% 2.2%, 16% 0.9%, 18% 1.8%, 20% 1.2%, 22% 2.2%, 24% 0.9%, 26% 1.8%, 28% 1.2%, 30% 2.2%, 32% 0.9%, 34% 1.8%, 36% 1.2%, 38% 2.2%, 40% 0.9%, 42% 1.8%, 44% 1.2%, 46% 2.2%, 48% 0.9%, 50% 1.8%, 52% 1.2%, 54% 2.2%, 56% 0.9%, 58% 1.8%, 60% 1.2%, 62% 2.2%, 64% 0.9%, 66% 1.8%, 68% 1.2%, 70% 2.2%, 72% 0.9%, 74% 1.8%, 76% 1.2%, 78% 2.2%, 80% 0.9%, 82% 1.8%, 84% 1.2%, 86% 2.2%, 88% 0.9%, 90% 1.8%, 92% 1.2%, 94% 2.2%, 96% 0.9%, 98% 1.8%, 100% 1.2%,
+    100% 20%, 99.4% 35%, 100% 50%, 99.4% 65%, 100% 80%, 100% 99.1%, 98% 98.2%, 96% 98.8%, 94% 97.8%, 92% 99.1%, 90% 98.2%, 88% 98.8%, 86% 97.8%, 84% 99.1%, 82% 98.2%, 80% 98.8%, 78% 97.8%, 76% 99.1%, 74% 98.2%, 72% 98.8%, 70% 97.8%, 68% 99.1%, 66% 98.2%, 64% 98.8%, 62% 97.8%, 60% 99.1%, 58% 98.2%, 56% 98.8%, 54% 97.8%, 52% 99.1%, 50% 98.2%, 48% 98.8%, 46% 97.8%, 44% 99.1%, 42% 98.2%, 40% 98.8%, 38% 97.8%, 36% 99.1%, 34% 98.2%, 32% 98.8%, 30% 97.8%, 28% 99.1%, 26% 98.2%, 24% 98.8%, 22% 97.8%, 20% 99.1%, 18% 98.2%, 16% 98.8%, 14% 97.8%, 12% 99.1%, 10% 98.2%, 8% 98.8%, 6% 97.8%, 4% 99.1%, 2% 98.2%, 0% 98.8%,
+    0.6% 80%, 0% 65%, 0.6% 50%, 0% 35%, 0.6% 20%, 0% 12%
+  );
+  filter: drop-shadow(0 10px 20px rgba(20, 12, 6, 0.38));
+}
+.meeting-invite-sheet > * {
+  position: relative;
+  z-index: 1;
+}
+/* 装饰双线边框 + 四角花纹 */
+.meeting-invite-sheet::after {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  z-index: 0;
+  border: 1px solid rgba(150, 110, 60, 0.45);
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 2px rgba(255, 252, 244, 0.9), inset 0 0 0 3px rgba(150, 110, 60, 0.22);
+  pointer-events: none;
+}
+.meeting-invite-ornament {
+  position: absolute;
+  z-index: 3;
+  font-size: 13px;
+  line-height: 1;
+  color: rgba(150, 108, 52, 0.66);
+  pointer-events: none;
+}
+.meeting-invite-ornament.tl { top: 8px; left: 10px; }
+.meeting-invite-ornament.tr { top: 8px; right: 10px; transform: scaleX(-1); }
+.meeting-invite-ornament.bl { bottom: 6px; left: 8px; transform: scaleY(-1); }
+.meeting-invite-ornament.br { bottom: 6px; right: 8px; transform: scale(-1); }
+/* 回形针 */
+.meeting-invite-clip {
+  position: absolute;
+  top: -6px;
+  right: 34px;
+  width: 14px;
+  height: 30px;
+  border: 3px solid #caa472;
+  border-bottom-color: transparent;
+  border-radius: 8px;
+  transform: rotate(10deg);
+  pointer-events: none;
+}
+.meeting-invite-clip::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 5px;
+  height: 20px;
+  border: 2px solid #caa472;
+  border-bottom-color: transparent;
+  border-radius: 6px;
+}
+/* 火漆印 */
+.meeting-invite-stamp {
+  position: absolute;
+  left: 50%;
+  bottom: -16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  transform: translateX(-50%) rotate(-6deg);
+  background: radial-gradient(circle at 35% 30%, #a46340, #5b2c19 72%);
+  color: #f1dfc4;
+  font-size: 20px;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35), inset 0 2px 5px rgba(255, 255, 255, 0.22);
+}
+.meeting-invite-paper > * {
+  position: relative;
+  z-index: 2;
+}
+.meeting-invite-salutation {
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: #3c2d21;
+}
+.meeting-invite-paper .meeting-invite-desc {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 10px 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #5b4a3a;
+  opacity: 1;
+}
+.meeting-invite-desc-text {
+  display: block;
+  width: 100%;
+  text-align: left;
+  text-indent: 2em;
+  white-space: pre-wrap;
+}
+.meeting-invite-paper .meeting-invite-meet {
+  align-self: flex-end;
+  margin: 0 0 12px;
+  font-size: 11px;
+  color: #8a6d52;
+  text-align: right;
+}
+.meeting-invite-paper .meeting-invite-meet-edit {
+  align-self: flex-end;
+  margin: 0 0 12px;
+}
+/* 纸上的按钮配色 */
+.meeting-invite-sheet .meeting-invite-decline {
+  border-color: rgba(138, 109, 82, 0.28);
+  background: rgba(255, 255, 255, 0.55);
+  color: #7c6250;
+}
+.meeting-invite-sheet .meeting-invite-accept {
+  border-color: rgba(90, 60, 40, 0.6);
+  background: #6b4a33;
+  color: #fff;
+}
+/* 按钮缩小并靠右下角 */
+.meeting-invite-paper .meeting-invite-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: auto;
+  align-self: flex-end;
+}
+.meeting-invite-paper .meeting-invite-actions button {
+  flex: 0 0 auto;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 11px;
+}
+.meeting-invite-paper .meeting-invite-actions .meeting-invite-decline {
+  color: #8a6d52;
+}
+.meeting-invite-paper .meeting-invite-actions .meeting-invite-accept {
+  color: #4a2f1d;
+  font-weight: 600;
+}
+/* 时间数字可点击编辑：只在数字下方加横线 */
+.meeting-invite-meet-value {
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: rgba(138, 109, 82, 0.45);
+  text-underline-offset: 3px;
+}
+.meeting-invite-meet-value:active {
+  opacity: 0.7;
+}
+.meeting-invite-meet-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid rgba(138, 109, 82, 0.3);
+  border-radius: 6px;
+  background: #fffdf8;
+  color: #7c6250;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.meeting-invite-meet-step:active {
+  background: rgba(138, 109, 82, 0.12);
+}
+.meeting-invite-meet-edit {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 14px;
+  font-size: 12px;
+  color: #8a6d52;
+}
+.meeting-invite-meet-input {
+  width: 56px;
+  padding: 3px 6px;
+  border: 1px solid rgba(138, 109, 82, 0.35);
+  border-radius: 6px;
+  background: #fffdf8;
+  font-size: 12px;
+  color: #5b4632;
+  outline: none;
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+.meeting-invite-meet-input::-webkit-outer-spin-button,
+.meeting-invite-meet-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+/* 见面倒计时悬浮卡：与邀请卡同款信封卡面，长按可拖动，进入线下后自动消失 */
+.chat-meeting-float {
+  position: absolute;
+  /* 紧贴标题栏下沿，避免遮挡顶栏 */
+  top: calc(max(0px, var(--page-header-safe-top, 48px) - var(--chat-header-lift, 8px)) + var(--page-header-content-height, 42px) + 4px);
+  right: 10px;
+  z-index: 60;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.chat-meeting-float-card {
+  box-shadow: 0 6px 18px rgba(82, 58, 34, 0.24);
+  cursor: grab;
+}
+/* 悬浮卡上的「取消」：取消本次见面预约 */
+.chat-meeting-float-cancel {
+  position: absolute;
+  right: 5px;
+  bottom: 3px;
+  z-index: 2;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(90, 90, 90, 0.55);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  cursor: pointer;
+}
+/* 悬浮卡比列表封面再小一号 */
+.chat-meeting-float .meeting-invite-card.meeting-invite-cover {
+  width: 100px;
+  height: 44px;
+  border-radius: 7px;
+}
+.chat-meeting-float .meeting-invite-card.meeting-invite-cover::before {
+  height: 25px;
+}
+.chat-meeting-float .meeting-invite-card.meeting-invite-cover::after {
+  top: 22px;
+  width: 13px;
+  height: 13px;
+  font-size: 6px;
+  line-height: 13px;
+}
+/* 已回应的邀请卡（已接受 / 已拒绝 / 接受后取消）：火漆印从红色改为灰色 */
+.meeting-invite-card.meeting-invite-cover[data-status="accepted"]::after,
+.meeting-invite-card.meeting-invite-cover[data-status="declined"]::after {
+  background: #9c9c9c;
+  box-shadow: 0 4px 10px rgba(70, 70, 70, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+/* 倒计时文字水平居中放在卡面下方 */
+.chat-meeting-float .meeting-invite-eyebrow {
+  left: 0;
+  right: 0;
+  bottom: 3px;
+  text-align: center;
+  font-size: 7px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
 .minimal-online-dot {
   position: absolute;
   bottom: 0px;
@@ -1427,7 +1860,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 16px;
 }
 
 .chat-offline-empty {
@@ -1454,7 +1887,7 @@
 .chat-offline-turn {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 16px;
   width: 100%;
   align-items: center;
 }
@@ -3760,16 +4193,19 @@
   gap: 4px;
   margin-top: 2px;
 }
-.chat-plus-edit-hint,
-.chat-plus-edit-footer {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: calc(11px * var(--app-text-scale, 1));
-  color: var(--c-text);
-  opacity: 0.68;
+/* 编辑态下统一关闭触摸滚动/选中，长按后可直接拖动排序 */
+.chat-plus-menu[data-editing] .chat-plus-menu-item {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.chat-plus-menu-item[data-dragging] {
+  position: relative;
+  z-index: 3;
+  cursor: grabbing;
+  opacity: 0.9;
+  transform: scale(1.08);
 }
 
 /* ── Emoji panel wrapper ── */
@@ -3795,9 +4231,120 @@
 
 @media (prefers-reduced-motion: reduce) {
   .chat-plus-menu,
-  .chat-emoji-panel-wrap {
+  .chat-emoji-panel-wrap,
+  .chat-danmaku-panel-wrap {
     animation: none;
   }
+}
+
+/* ── Danmaku panel（聊天室弹幕） ── */
+.chat-danmaku-panel-wrap {
+  width: calc(75% - 48px);
+  margin: 0 auto 8px;
+  border-radius: var(--ui-radius-card);
+  overflow: hidden;
+  padding: 0;
+  transform-origin: top center;
+  animation: chatPanelExpand 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.chat-danmaku-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid color-mix(in srgb, var(--c-card-border) 70%, transparent);
+  border-radius: var(--ui-radius-card);
+  background: color-mix(in srgb, var(--c-panel) 82%, transparent);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  overflow: hidden;
+}
+
+.chat-danmaku-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 6px 12px;
+}
+
+.chat-danmaku-title {
+  font-size: calc(13px * var(--app-text-scale, 1));
+  font-weight: 650;
+  color: var(--c-text);
+}
+
+.chat-danmaku-refresh {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--c-card-border) 70%, transparent);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: calc(11px * var(--app-text-scale, 1));
+  line-height: 1.4;
+  color: var(--c-text);
+  background: color-mix(in srgb, var(--c-panel) 55%, transparent);
+  cursor: pointer;
+}
+
+.chat-danmaku-refresh:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.chat-danmaku-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 480px;
+  padding: 2px 10px 10px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.chat-danmaku-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--c-panel) 42%, transparent);
+  font-size: calc(12px * var(--app-text-scale, 1));
+  line-height: 1.5;
+  color: var(--c-text);
+}
+
+/* 最新一批弹幕：底色与文字更亮，和旧弹幕区分 */
+.chat-danmaku-item.is-new {
+  background: color-mix(in srgb, var(--c-icon-active) 16%, transparent);
+}
+.chat-danmaku-item.is-new .chat-danmaku-item-text {
+  color: var(--c-text-title);
+  font-weight: 600;
+}
+.chat-danmaku-item.is-new .chat-danmaku-item-mark {
+  opacity: 1;
+}
+
+.chat-danmaku-item-mark {
+  flex: 0 0 auto;
+  font-size: 11px;
+  line-height: 1.65;
+  opacity: 0.75;
+}
+
+.chat-danmaku-item-text {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.chat-danmaku-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: calc(12px * var(--app-text-scale, 1));
+  line-height: 1.5;
+  color: var(--c-icon);
+  opacity: 0.8;
 }
 
 /* ── Custom APP chat extension container ── */
@@ -4082,8 +4629,12 @@
   opacity: 0.7;
 }
 .voice-msg-text-bubble {
-  /* 与上方语音条同一个内容列：拉伸后宽度自动与语音条一致 */
+  /* 与上方语音条同一个内容列，但列宽必须由语音条决定：
+     width:0 让它不参与撑宽，min-width:100% 再撑满最终列宽，
+     这样是「转文字框变得和语音条一样长」，而不是把语音条拉长。 */
   align-self: stretch;
+  width: 0;
+  min-width: 100%;
   box-sizing: border-box;
   margin-top: 6px;
   padding: 8px 12px;
@@ -4104,6 +4655,17 @@
   border: none;
   box-shadow: none;
   padding: 0;
+}
+/* 用户侧转文字框：气泡沿用用户气泡的配色（文字颜色不覆盖，和角色侧一样是灰色） */
+.voice-msg-text-bubble-user {
+  background: var(--c-bubble-self);
+  border-color: transparent;
+  box-shadow: var(--chat-bubble-shadow);
+}
+.chat-app .chat-room-wrapper[data-qingjiao] .voice-msg-text-bubble-user {
+  background: linear-gradient(140deg, rgba(235, 180, 148, 0.42), rgba(219, 154, 122, 0.3));
+  border: 1px solid rgba(255, 226, 205, 0.28);
+  box-shadow: 0 7px 18px rgba(158, 108, 78, 0.14), inset 0 1px 0 rgba(255, 235, 220, 0.3);
 }
 .chat-markdown p,
 .chat-markdown-paragraph {
@@ -8869,21 +9431,95 @@
   margin: 0;
   overflow: auto;
 }
+/* 弹幕面板：compact 时铺满功能面板宽度，列表自身滚动 */
+.chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-danmaku-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-danmaku-list {
+  flex: 1 1 auto;
+  max-height: none;
+  min-height: 0;
+}
+/* 弹幕面板（青椒 compact）：绝对定位浮在输入栏上方，向上展开；
+   不占用底栏高度，输入框始终留在原位 */
+.chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-composer-panels:has(.chat-danmaku-panel) {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  width: calc(75% - 12px);
+  height: 46vh;
+  max-height: calc(100vh - 200px);
+  max-height: calc(100dvh - 200px);
+  min-height: 0;
+  margin: 0;
+  z-index: 30;
+}
+/* 线下模式：弹幕面板同样浮在输入栏上方，不挤压底栏；
+   外观与线上一致：磨砂卡片 + 圆角 + 阴影 */
+.chat-offline-input-bar .chat-danmaku-panel-wrap.chat-danmaku-panel-float {
+  position: absolute;
+  left: calc(12.5% + 6px);
+  bottom: calc(100% + 46px);
+  width: calc(75% - 12px);
+  height: 46vh;
+  max-height: calc(100vh - 200px);
+  max-height: calc(100dvh - 200px);
+  margin: 0;
+  z-index: 30;
+  border-radius: 22px;
+  border: 1px solid color-mix(in srgb, var(--c-card-border) 70%, transparent);
+  background: color-mix(in srgb, var(--c-panel) 92%, transparent);
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--c-text) 12%, transparent);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+}
+.chat-app .chat-room-wrapper[data-qingjiao] .chat-offline-input-bar .chat-danmaku-panel-wrap.chat-danmaku-panel-float {
+  border-color: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 251, 246, 0.92);
+  box-shadow: 0 12px 28px rgba(140, 105, 80, 0.14);
+}
+/* 外层包裹已经是卡片，内层去掉重复的边框/底色 */
+.chat-danmaku-panel-float .chat-danmaku-panel {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.chat-offline-input-bar > .chat-danmaku-active {
+  color: var(--c-text-title);
+}
+/* 线下弹幕图标：浮在输入框上方左侧，与线上图标行的位置一致；
+   面板打开时也不加深颜色 */
+.chat-offline-input-bar > .chat-danmaku-btn {
+  position: absolute;
+  left: 12px;
+  bottom: calc(100% + 2px);
+  z-index: 12;
+  color: var(--c-icon);
+  opacity: 0.6;
+}
+/* 与线上图标行保持同尺寸（21px），避免线下图标偏大 */
+.chat-offline-input-bar > .chat-danmaku-btn > svg {
+  width: 21px;
+  height: 21px;
+}
+.chat-app .chat-room-wrapper[data-qingjiao] .chat-offline-input-bar > .chat-danmaku-btn {
+  color: #7a5c48;
+}
 /* 功能列表：收藏夹分组 + 长按排序 */
 .chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-plus-menu-group-title {
   align-self: stretch;
   padding: 6px 4px 2px;
   font-size: calc(11px * var(--app-text-scale, 1));
   color: rgba(79, 57, 42, 0.72);
-}
-.chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] :is(.chat-plus-edit-hint, .chat-plus-edit-footer) {
-  align-self: stretch;
-  padding: 4px 4px 2px;
-  font-size: calc(10.5px * var(--app-text-scale, 1));
-  color: rgba(79, 57, 42, 0.66);
-}
-.chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-plus-edit-footer .chat-plus-edit-btn {
-  flex: 0 0 auto;
 }
 .chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] :is(.chat-plus-edit-toggle, .chat-plus-edit-btn) {
   border-color: rgba(255, 255, 255, 0.7);

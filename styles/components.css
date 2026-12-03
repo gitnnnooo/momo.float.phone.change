@@ -1652,6 +1652,17 @@
   border-radius: 0 12px 12px 0;
 }
 
+/* 归位后的横向位置由停靠侧决定（不再用像素 left），避免不同浏览器量出的
+   容器宽度/缩放有细微差异时，悬浮键差几像素贴不到屏幕边缘。 */
+.prompt-viewer-float-button[data-positioned][data-dock-side="right"] {
+  left: auto;
+  right: 0;
+}
+.prompt-viewer-float-button[data-positioned][data-dock-side="left"] {
+  left: 0;
+  right: auto;
+}
+
 .prompt-viewer-float-button::after {
   display: none;
 }
@@ -4137,7 +4148,7 @@
   padding: 0;
 }
 .ui-toggle[data-checked] {
-  background: var(--c-success);
+  background: #6b7d99;
 }
 .ui-toggle-knob {
   position: absolute;

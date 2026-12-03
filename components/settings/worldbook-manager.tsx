@@ -9,6 +9,7 @@ import {
     saveWorldBookFolders,
     createWorldBook,
     parseWorldBookFromJson,
+    parseTavernWorldBookFromJson,
     loadBindingConfig,
     UNSUPPORTED_IMPORT_FORMAT,
 } from "@/lib/settings-storage";
@@ -36,6 +37,10 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
     const [pendingImport, setPendingImport] = useState<{ books: WorldBookConfig[]; folders: WorldBookFolder[] } | null>(null);
     const [importChecked, setImportChecked] = useState<boolean[]>([]);
     const bulkImportInputRef = useRef<HTMLInputElement>(null);
+    /** 导入来源选择：标准格式 / 酒馆世界书（按钮下方悬浮框） */
+    const [importSheetOpen, setImportSheetOpen] = useState(false);
+    const [importMenuPos, setImportMenuPos] = useState<{ top: number; right: number } | null>(null);
+    const tavernInputRef = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
         if (!ioNotice) return;
@@ -278,7 +283,19 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
             <div className="flex items-center gap-2">
                 <button
                     type="button"
-                    onClick={() => fileInputRef.current?.click()}
+                    onClick={(event) => {
+                        const button = event.currentTarget;
+                        const rect = button.getBoundingClientRect();
+                        // 手机壳在部分环境下带 transform，fixed 定位的参照物会变成 .phone-shell-wrap
+                        const wrap = button.closest<HTMLElement>(".phone-shell-wrap");
+                        const wrapActive = !!wrap && getComputedStyle(wrap).transform !== "none";
+                        const wrapRect = wrapActive ? wrap!.getBoundingClientRect() : null;
+                        setImportMenuPos({
+                            top: rect.bottom - (wrapRect?.top ?? 0) + 8,
+                            right: Math.max(12, (wrapRect?.right ?? window.innerWidth) - rect.right),
+                        });
+                        setImportSheetOpen(true);
+                    }}
                     className="inline-flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-[20px] border border-black/10 bg-white px-4 text-xs font-bold text-gray-800 shadow-sm transition-all hover:bg-gray-50 hover:shadow-md active:scale-95 focus:outline-none"
                 >
                     <Upload size={15} strokeWidth={1.8} />
@@ -374,6 +391,29 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
         };
         reader.readAsText(file);
         if (fileInputRef.current) fileInputRef.current.value = "";
+    };
+
+    const handleTavernImport = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = (event) => {
+            try {
+                const text = event.target?.result as string;
+                const parsed = parseTavernWorldBookFromJson(text);
+                if (parsed) {
+                    persist([parsed, ...books]);
+                    setActiveBookId(parsed.id);
+                } else {
+                    setImportError("无法解析酒馆世界书，格式不正确。");
+                }
+            } catch {
+                setImportError("无法解析酒馆世界书，格式不正确。");
+            }
+        };
+        reader.readAsText(file);
+        if (tavernInputRef.current) tavernInputRef.current.value = "";
     };
 
     const handleExport = async (book: WorldBookConfig) => {
@@ -721,6 +761,7 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
     return (
         <div ref={wbContainerRef} className="flex flex-col gap-5 h-full">
             <input type="file" accept=".json" className="hidden" ref={fileInputRef} onChange={handleImport} />
+            <input type="file" accept=".json" className="hidden" ref={tavernInputRef} onChange={handleTavernImport} />
             <input type="file" accept=".json" className="hidden" ref={entryFileInputRef} onChange={handleEntryImportFile} />
             <input type="file" accept=".json" className="hidden" ref={bulkImportInputRef} onChange={handleBulkImportFile} />
             {ioNotice && (
@@ -1163,6 +1204,55 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
                         </button>
                     </div>
                 </BottomSheet>
+            )}
+
+            {importSheetOpen && importMenuPos && (
+                <div
+                    className="fixed inset-0"
+                    style={{ zIndex: 9000 }}
+                    onClick={() => setImportSheetOpen(false)}
+                >
+                    <div
+                        onClick={(event) => event.stopPropagation()}
+                        style={{
+                            position: "absolute",
+                            top: importMenuPos.top,
+                            right: importMenuPos.right,
+                            width: "fit-content",
+                            padding: 8,
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 6,
+                            borderRadius: 12,
+                            background: "var(--c-panel, #fff)",
+                            boxShadow: "0 12px 32px rgba(0, 0, 0, 0.22)",
+                            animation: "modalFadeIn 0.15s ease-out",
+                        }}
+                    >
+                        <button
+                            type="button"
+                            className="ui-btn ui-btn-outline w-full"
+                            style={{ fontSize: 9.5, fontWeight: 400, padding: "7px 10px", minHeight: 0 }}
+                            onClick={() => {
+                                setImportSheetOpen(false);
+                                fileInputRef.current?.click();
+                            }}
+                        >
+                            <Upload size={12} /> 标准世界书
+                        </button>
+                        <button
+                            type="button"
+                            className="ui-btn ui-btn-outline w-full"
+                            style={{ fontSize: 9.5, fontWeight: 400, padding: "7px 10px", minHeight: 0 }}
+                            onClick={() => {
+                                setImportSheetOpen(false);
+                                tavernInputRef.current?.click();
+                            }}
+                        >
+                            <Upload size={12} /> 酒馆世界书
+                        </button>
+                    </div>
+                </div>
             )}
 
             {pendingImport && (

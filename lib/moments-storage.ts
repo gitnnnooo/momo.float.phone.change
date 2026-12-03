@@ -345,6 +345,11 @@ export function removePendingReaction(taskId: string): void {
 const MOMENTS_CONFIG_KEY = "ai_phone_moments_config_v1";
 registerKvMigration(MOMENTS_CONFIG_KEY);
 
+export type MomentsSilenceRule = {
+    start: string;  // "HH:MM"
+    end: string;    // "HH:MM"
+};
+
 export type MomentsInteractionConfig = {
     postIntervalMinHours: number;   // 发帖间隔最小（小时）
     postIntervalMaxHours: number;   // 发帖间隔最大（小时）
@@ -359,6 +364,11 @@ export type MomentsInteractionConfig = {
     bilingualTranslationPrompt: string;
     // 禁止自动发帖的角色（只关调度发帖；评论/点赞/手动立即发帖不受影响）
     autoPostDisabledCharacterIds: string[];
+    // 沉默时间：时段内角色不自动发帖（默认时段 + 按角色覆盖）
+    silenceEnabled: boolean;
+    silenceStart: string;
+    silenceEnd: string;
+    silenceCharacterRules: Record<string, MomentsSilenceRule>;
 };
 
 export const DEFAULT_MOMENTS_CONFIG: MomentsInteractionConfig = {
@@ -374,7 +384,57 @@ export const DEFAULT_MOMENTS_CONFIG: MomentsInteractionConfig = {
     collapseBilingualTranslation: true,
     bilingualTranslationPrompt: DEFAULT_MOMENTS_BILINGUAL_PROMPT,
     autoPostDisabledCharacterIds: [],
+    silenceEnabled: false,
+    silenceStart: "23:00",
+    silenceEnd: "08:00",
+    silenceCharacterRules: {},
 };
+
+/** 解析 "HH:MM" 为当天分钟数；非法返回 null */
+function parseClockMinutes(value: unknown): number | null {
+    if (typeof value !== "string") return null;
+    const match = value.match(/^(\d{1,2}):(\d{2})$/);
+    if (!match) return null;
+    const hours = Number(match[1]);
+    const minutes = Number(match[2]);
+    if (hours > 23 || minutes > 59) return null;
+    return hours * 60 + minutes;
+}
+
+/** 角色生效的沉默时段：单独设置优先，否则用全局默认（未开启时返回 null） */
+function resolveSilenceRule(config: MomentsInteractionConfig, characterId: string): MomentsSilenceRule | null {
+    const override = config.silenceCharacterRules?.[characterId];
+    if (override) return override;
+    return config.silenceEnabled ? { start: config.silenceStart, end: config.silenceEnd } : null;
+}
+
+/** 角色是否处于沉默时间（时段内不自动发帖） */
+export function isCharacterSilenced(characterId: string, at: number = Date.now()): boolean {
+    return getSilenceResumeTime(characterId, at) !== null;
+}
+
+/** 返回沉默结束时可发帖的时间戳；不在沉默时间则返回 null */
+export function getSilenceResumeTime(characterId: string, at: number = Date.now()): number | null {
+    const rule = resolveSilenceRule(loadMomentsConfig(), characterId);
+    if (!rule) return null;
+    const start = parseClockMinutes(rule.start);
+    const end = parseClockMinutes(rule.end);
+    // 起止相同视为未设置，避免整天沉默
+    if (start === null || end === null || start === end) return null;
+
+    const date = new Date(at);
+    const nowMinutes = date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60;
+    const inWindow = start < end
+        ? nowMinutes >= start && nowMinutes < end
+        : nowMinutes >= start || nowMinutes < end;
+    if (!inWindow) return null;
+
+    const resume = new Date(at);
+    // 跨天且已过开始时间时，结束时间落在明天
+    if (start > end && nowMinutes >= start) resume.setDate(resume.getDate() + 1);
+    resume.setHours(Math.floor(end / 60), end % 60, 0, 0);
+    return resume.getTime() > at ? resume.getTime() : null;
+}
 
 export function loadMomentsConfig(): MomentsInteractionConfig {
     if (typeof window === "undefined") return DEFAULT_MOMENTS_CONFIG;
@@ -383,6 +443,11 @@ export function loadMomentsConfig(): MomentsInteractionConfig {
         if (!raw) return DEFAULT_MOMENTS_CONFIG;
         const merged = { ...DEFAULT_MOMENTS_CONFIG, ...JSON.parse(raw) };
         if (!Array.isArray(merged.autoPostDisabledCharacterIds)) merged.autoPostDisabledCharacterIds = [];
+        if (typeof merged.silenceStart !== "string" || parseClockMinutes(merged.silenceStart) === null) merged.silenceStart = DEFAULT_MOMENTS_CONFIG.silenceStart;
+        if (typeof merged.silenceEnd !== "string" || parseClockMinutes(merged.silenceEnd) === null) merged.silenceEnd = DEFAULT_MOMENTS_CONFIG.silenceEnd;
+        if (!merged.silenceCharacterRules || typeof merged.silenceCharacterRules !== "object" || Array.isArray(merged.silenceCharacterRules)) {
+            merged.silenceCharacterRules = {};
+        }
         return merged;
     } catch { return DEFAULT_MOMENTS_CONFIG; }
 }

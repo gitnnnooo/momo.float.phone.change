@@ -810,7 +810,7 @@ const MEETING_INVITE_PROMPT = `邀请见面卡片是全局私聊功能。小卷�
 · 示例数据必须与脚本解析的字段完全一致，默认建议：邀请人、标题、说明、同意反应、拒绝反应、状态=pending。
 · 契约只写卡片的触发逻辑和字段格式，不再要求旧的 [线下见面邀请] 单标记；系统会在发给角色时自动加 [邀请见面]...[/邀请见面] 包裹，包裹不会显示给用户。
 
-写完后告诉用户：可在“聊天 → 我的 → 全局聊天信息 → 邀请见面卡片 CSS 样式”继续修改。`;
+写完后告诉用户：可在“聊天 → 我的 → 全局聊天信息 → 邀请见面卡”继续修改。`;
 
 
 // ── 剧情 APP 尾部方案（状态栏方案 / 小剧场方案）────────
@@ -2111,7 +2111,7 @@ async function handleWriteMeetingInviteCard(args: Record<string, unknown>): Prom
     return {
         name: NAME,
         success: true,
-        data: `已保存并启用全局私聊邀请见面卡片（契约 ${contract.length} 字符、HTML 渲染 ${renderHtml.length} 字符）。可在“聊天 → 我的 → 全局聊天信息 → 邀请见面卡片 CSS 样式”继续修改。`,
+        data: `已保存并启用全局私聊邀请见面卡片（契约 ${contract.length} 字符、HTML 渲染 ${renderHtml.length} 字符）。可在“聊天 → 我的 → 全局聊天信息 → 邀请见面卡”继续修改。`,
     };
 }
 

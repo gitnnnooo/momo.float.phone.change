@@ -8,6 +8,7 @@ import { clearChatOfflineTurns } from "./chat-offline-storage";
 import { clearChatOfflineDraft, clearChatOnlineDraft } from "./chat-draft-storage";
 import { cancelBackgroundGeneration, cancelFollowUp } from "./follow-up-service";
 import { clearTimedWakeSchedule } from "./timed-wake-storage";
+import { clearMeetingAppointments } from "./meeting-appointment-storage";
 import { saveStatusRegionConfig } from "./chat-status-region";
 import { setSessionKeyboardAutoSendDebounce, setSessionKeyboardAutoSendEnabled } from "./keyboard-auto-send-config";
 import { PENDING_REPLY_PREFIX } from "./friend-request-engine";
@@ -23,6 +24,7 @@ export function removeChatSessionCompletely(sessionId: string): void {
     cancelBackgroundGeneration(sessionId);
     cancelFollowUp(sessionId);
     clearTimedWakeSchedule(sessionId);
+    clearMeetingAppointments(sessionId);
 
     // 会话本体 + 线上消息 + 线下记录
     deleteChatSession(sessionId);

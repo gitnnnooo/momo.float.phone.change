@@ -25,6 +25,7 @@ import {
     isSessionStreamingEnabled,
     resolveMeetingInviteCardConfig,
 } from "./chat-storage";
+import { loadMeetingAppointments, removeMeetingAppointment } from "./meeting-appointment-storage";
 import { extractTextToolDirectiveText, stripTextToolDirectives } from "./text-tool-protocol";
 import { applyWithProtectedAvatarDecisionMarkers, findUserAvatarChangeIntent } from "./chat-avatar-intent";
 import { coverRequestPrompt, extractCoverAction, findCoverRequest, protectCoverActions, stripCoverActions, type CoverAction, type CoverRequest } from "./chat-moments-cover-intent";
@@ -95,6 +96,7 @@ import {
     resolveBilingualPrompt,
 } from "./bilingual-prompt-defaults";
 import { parseOfflineResponse, extractThinkingTag, type ParsedOfflineResponse } from "./chat-offline-storage";
+import { buildDanmakuInstruction, dispatchDanmakuGenerated, parseDanmakuBlock } from "./danmaku-engine";
 import { throwIfAborted } from "./abort-utils";
 import { armShortcutContinuation, SHORTCUT_VISION_OFF_NOTE, type ShortcutContinuationHandle, type ShortcutContinuationStyle } from "./shortcut-continuation-client";
 
@@ -2073,15 +2075,35 @@ export async function buildChatPromptMessages(
         });
     }
     if (!session.isGroup && !isOfflineMode && resolvedAppId === "chat") {
-        const meetingInviteConfig = resolveMeetingInviteCardConfig(loadChatAppSettings());
-        llmMessages.push({
-            role: "system",
-            content: [
-                meetingInviteConfig.contract.trim() || "你可以根据当前对话语境，自主决定是否邀请用户线下见面。不要机械邀请，也不要频繁使用。",
-                "只有当你确实想见面时，才把契约要求的字段完整输出，并用 [邀请见面] 与 [/邀请见面] 包住整个字段区块。",
-                "字段内容会被界面按用户自定义 HTML 渲染成邀请卡片；包裹标签和字段不会显示成普通聊天文字。不要解释标签，每轮最多输出一张邀请卡片。",
-            ].join("\n"),
-        });
+        const appSettings = loadChatAppSettings();
+        const meetingInviteConfig = resolveMeetingInviteCardConfig(appSettings);
+        // 全局关闭邀请卡片后不再注入邀请契约，角色就不会再主动发卡
+        if (appSettings.meetingInviteEnabled !== false) {
+            const now = Date.now();
+            const ownAppointments = loadMeetingAppointments().filter(item => item.sessionId === session.id);
+            // 过期预约自动清理：避免到点后残留的预约永久阻止新的邀请卡片
+            ownAppointments.forEach(item => {
+                if (item.fireAt <= now) removeMeetingAppointment(item.id);
+            });
+            const hasPendingMeeting = ownAppointments.some(item => item.fireAt > now);
+            if (hasPendingMeeting) {
+                llmMessages.push({
+                    role: "system",
+                    content: "当前已经有一张用户同意的见面邀请，正在等待约定时间。本轮不要输出新的 [邀请见面] 卡片，也不要再发出邀请。",
+                });
+            } else {
+                llmMessages.push({
+                    role: "system",
+                    content: [
+                        meetingInviteConfig.contract.trim() || "你可以根据当前对话语境，自主决定是否邀请用户线下见面。不要机械邀请，也不要频繁使用。",
+                        "邀请卡片必须同时包含见面时间：见面时间=<给用户看的时间，如 今晚八点半 / 半小时后>，等待分钟=<从现在到见面的纯数字分钟数，如 30>。",
+                        "只有当你确实想见面时，才把契约要求的字段完整输出，并用 [邀请见面] 与 [/邀请见面] 包住整个字段区块。",
+                        "字段内容会被界面按用户自定义 HTML 渲染成邀请卡片；包裹标签和字段不会显示成普通聊天文字。不要解释标签，每轮最多输出一张邀请卡片。",
+                        "当用户明确要求「发一张/再发一张邀请卡片」时，必须立即输出完整字段并用 [邀请见面] 包裹，不要只口头答应或说已经发过。",
+                    ].join("\n"),
+                });
+            }
+        }
         llmMessages.push({
             role: "system",
             content: [
@@ -2120,6 +2142,12 @@ export async function buildChatPromptMessages(
     }
     if (!isOfflineMode && effectiveAppTags?.includes("video")) {
         llmMessages.push({ role: "system", content: videoCallActionInstruction(session.videoCallActions === true) });
+    }
+    // 线上聊天：在同一次回复里附带观众弹幕，由引擎解析后剥离并广播给弹幕面板
+    // （仅注入本次请求，不写入角色预设；自定义 APP 任务不参与）
+    // 会话关闭弹幕时不注入提示词，也不会有弹幕内容
+    if (!isOfflineMode && resolvedAppId === "chat" && !promptProfile && session.danmakuEnabled !== false) {
+        llmMessages.push({ role: "system", content: buildDanmakuInstruction("online", session.danmakuPrompt) });
     }
     appendEmptyGenerateGuardMessage(llmMessages, config, historyForPrompt);
 
@@ -2190,6 +2218,11 @@ export async function generateOfflineChatCompletion(
     if (options?.continuationHint?.trim()) {
         llmMessages.push({ role: "user", content: options.continuationHint.trim() });
     }
+    // 线下模式：让主模型在结构化输出里额外附一个 <danmaku> 字段，随正文一次生成；
+    // 会话关闭弹幕时不注入
+    if (session.danmakuEnabled !== false) {
+        llmMessages.push({ role: "system", content: buildDanmakuInstruction("offline", session.danmakuPrompt) });
+    }
     const summaryTag = preset?.story_summary_tag?.trim() || "summary";
     const thinkingTag = preset?.thinking_tag?.trim() || "thinking";
     const offlineTagEnabled = preset?.offline_thinking_enabled === true;
@@ -2220,6 +2253,9 @@ export async function generateOfflineChatCompletion(
     }
     // 剔除预设配置的文本片段（<思考结束> 等残留标签），不进入记录/提示词
     rawOutput = stripPresetTexts(rawOutput, preset);
+    // 弹幕：从结构化输出中提取并剥离，正文/记录/摘要都不保留该块
+    const danmaku = parseDanmakuBlock(rawOutput);
+    rawOutput = danmaku.cleanedText;
     let parsed = parseOfflineResponse(rawOutput, summaryTag);
     // 思维链：预设开启「线下标签解析」时从正文提取 <thinking> 标签；关闭时走模型原生 reasoning（官方默认行为）
     if (offlineTagEnabled) {
@@ -2261,6 +2297,9 @@ export async function generateOfflineChatCompletion(
             break;
         }
     }
+
+    // 解析到弹幕才广播，没有则静默忽略，不影响聊天与摘要
+    dispatchDanmakuGenerated(session.id, danmaku.items, "offline");
 
     return {
         ...parsed,
@@ -2306,6 +2345,16 @@ async function generateNativeChatCompletion(
     const requestMessages: LlmRequestMessage[] = toLlmRequestMessages(llmMessages);
     const parts: ChatCompletionPart[] = [];
     let coverChange: ChatCompletionResult["coverChange"];
+    // 同一次回复内联生成的弹幕：逐轮收集、去重，最终统一广播给弹幕面板
+    const collectedDanmaku: string[] = [];
+    const collectedDanmakuSeen = new Set<string>();
+    const collectDanmaku = (items: string[]) => {
+        for (const item of items) {
+            if (collectedDanmakuSeen.has(item)) continue;
+            collectedDanmakuSeen.add(item);
+            collectedDanmaku.push(item);
+        }
+    };
     const meta = { characterName: character.name, userName: userIdentity?.name };
     const actionContext = { characterId: session.contactId, sessionId: session.id, sourceEngine: "chat" as const, signal: options?.signal };
     const expandableSourceKeys = new Set(enabledTools.filter(tool => !isNativeSingleTool(tool)).map(nativeToolSourceKey));
@@ -2378,6 +2427,10 @@ async function generateNativeChatCompletion(
         }
         // 剔除预设配置的文本片段（<思考结束> 等残留标签）
         displayContent = stripPresetTexts(displayContent, preset);
+        // 弹幕：从正文中提取并剥离，避免进入气泡/历史/记忆
+        const roundDanmaku = parseDanmakuBlock(displayContent);
+        displayContent = roundDanmaku.cleanedText;
+        collectDanmaku(roundDanmaku.items);
 
         const { cleanText: afterActionStrip, actions } = parseActionTags(displayContent);
         if (actions.length > 0) {
@@ -2607,6 +2660,8 @@ async function generateNativeChatCompletion(
         }
     }
 
+    // 本轮解析到的弹幕统一广播（无内容时静默）
+    dispatchDanmakuGenerated(session.id, collectedDanmaku, "online");
     return { parts, coverChange };
 }
 
@@ -2764,6 +2819,16 @@ async function generateChatCompletionCore(
     // ── Tool calling loop with real-time callbacks ──
     const parts: ChatCompletionPart[] = [];
     let coverChange: ChatCompletionResult["coverChange"];
+    // 同一次回复内联生成的弹幕：逐轮收集、去重，最终统一广播给弹幕面板
+    const collectedDanmaku: string[] = [];
+    const collectedDanmakuSeen = new Set<string>();
+    const collectDanmaku = (items: string[]) => {
+        for (const item of items) {
+            if (collectedDanmakuSeen.has(item)) continue;
+            collectedDanmakuSeen.add(item);
+            collectedDanmaku.push(item);
+        }
+    };
     const meta = { characterName: character.name, userName: userIdentity?.name };
     const actionContext = { characterId: session.contactId, sessionId: session.id, sourceEngine: "chat" as const, signal: options?.signal };
 
@@ -2827,6 +2892,10 @@ async function generateChatCompletionCore(
         }
         // 剔除预设配置的文本片段（<思考结束> 等残留标签），不进入消息/提示词
         filteredOutput = stripPresetTexts(filteredOutput, preset);
+        // 弹幕：从正文中提取并剥离，避免进入气泡/历史/记忆
+        const roundDanmaku = parseDanmakuBlock(filteredOutput);
+        filteredOutput = roundDanmaku.cleanedText;
+        collectDanmaku(roundDanmaku.items);
 
         // Parse actions (朋友圈 etc) — strip from display text but keep tool tags
         const { cleanText: afterActionStrip, actions } = parseActionTags(filteredOutput);
@@ -3041,6 +3110,10 @@ async function generateChatCompletionCore(
                     }
                     // 剔除预设配置的文本片段（<思考结束> 等残留标签）
                     finalOutput = stripPresetTexts(finalOutput, preset);
+                    // 弹幕：从正文中提取并剥离
+                    const finalDanmaku = parseDanmakuBlock(finalOutput);
+                    finalOutput = finalDanmaku.cleanedText;
+                    collectDanmaku(finalDanmaku.items);
                     coverChange = resolveCoverChange(coverRequest, finalOutput);
                     const visibleText = stripCoverActions(finalOutput);
                     await callbacks?.onTextPart?.(visibleText);
@@ -3055,6 +3128,9 @@ async function generateChatCompletionCore(
             }
         }
     }
+
+    // 本轮解析到的弹幕统一广播（无内容时静默）
+    dispatchDanmakuGenerated(session.id, collectedDanmaku, "online");
 
     // Memory: increment event counter + check if summarization needed (non-blocking)
     (async () => {

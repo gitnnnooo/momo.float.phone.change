@@ -142,7 +142,7 @@ const OWNER_FEATURES: MascotFeatureKnowledgeRecord = {
         {
             id: "meeting-invite-card",
             title: "邀请见面卡片 HTML 自定义",
-            location: "聊天 → 我的 → 全局聊天信息 → 邀请见面卡片 CSS 样式",
+            location: "聊天 → 我的 → 全局聊天信息 → 邀请见面卡",
             facts: [
                 "邀请见面卡片支持完整 HTML/CSS/JS，不只是 CSS；可编辑角色邀请触发契约、输出渲染和预览示例数据。",
                 "HTML 通过 window.STATUS_RAW 或 {{RAW}} 读取邀请人、标题、说明和状态；同意/拒绝按钮必须分别使用 data-meeting-action=accept 与 data-meeting-action=decline 才能真实交互。",

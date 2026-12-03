@@ -20,6 +20,7 @@ import {
     DEFAULT_MEETING_INVITE_CONTRACT,
     DEFAULT_MEETING_INVITE_PREVIEW,
     DEFAULT_MEETING_INVITE_RENDER,
+    NATIVE_MEETING_INVITE_CSS,
     resolveMeetingInviteCardConfig,
     type ChatSoundConfig,
     type ChatSoundKind,
@@ -139,6 +140,8 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
     const [visionLimit, setVisionLimit] = useState(() => normalizeVisionImagePromptLimit(initial.globalVisionImagePromptLimit));
     const [status, setStatus] = useState<StatusRegionConfig>(() => getStatusRegionConfig(GLOBAL_CHAT_STATUS_REGION_ID, false));
     const [meetingInvite, setMeetingInvite] = useState<MeetingInviteCardConfig>(() => resolveMeetingInviteCardConfig(initial));
+    const [meetingInviteEnabled, setMeetingInviteEnabled] = useState(initial.meetingInviteEnabled !== false);
+    const [meetingInviteAcceptMode, setMeetingInviteAcceptMode] = useState<"story" | "chat">(initial.meetingInviteAcceptMode === "chat" ? "chat" : "story");
     const [globalThinkingEnabled, setGlobalThinkingEnabled] = useState(initial.globalChineseThinkingPromptEnabled === true);
     const [globalThinkingLength, setGlobalThinkingLength] = useState(() => normalizeChineseThinkingPromptLength(initial.globalChineseThinkingPromptLength));
     const thinkingLengthId = useId();
@@ -168,7 +171,15 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
     const [draftCSS, setDraftCSS] = useState(customCSS);
     const [draftStatus, setDraftStatus] = useState(status);
     const [draftMeetingInvite, setDraftMeetingInvite] = useState(meetingInvite);
+    const [draftMeetingInviteEnabled, setDraftMeetingInviteEnabled] = useState(meetingInviteEnabled);
+    const [draftMeetingInviteAcceptMode, setDraftMeetingInviteAcceptMode] = useState<"story" | "chat">(meetingInviteAcceptMode);
     const [meetingPreviewHtml, setMeetingPreviewHtml] = useState(meetingInvite.renderHtml);
+    /** 预览改为弹出悬浮框，避免内嵌预览被下方内容遮挡 */
+    const [showMeetingPreview, setShowMeetingPreview] = useState(false);
+    /** 预览内容：自定义渲染 / 系统内置卡片 */
+    const [meetingPreviewMode, setMeetingPreviewMode] = useState<"custom" | "native">("custom");
+    /** 系统内置卡片预览：点封面后展开纸张详情 */
+    const [nativePreviewOpen, setNativePreviewOpen] = useState(false);
     const avatarInputRef = useRef<HTMLInputElement>(null);
     const backgroundInputRef = useRef<HTMLInputElement>(null);
 
@@ -323,12 +334,38 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
 
     if (editingMeetingInvite) {
         return (
-            <PageShell title="邀请见面卡片 CSS 样式" onBack={() => setEditingMeetingInvite(false)} className="absolute inset-0 z-[110]">
-                <div className="theme-section-page flex flex-col gap-3">
+            <PageShell title="邀请见面卡" onBack={() => setEditingMeetingInvite(false)} className="absolute inset-0 z-[110]">
+                <div className="theme-section-page flex flex-col gap-3" style={{ paddingBottom: 96 }}>
+                    <div className="menu-group">
+                        <div className="menu-item">
+                            <div className="menu-label-group"><span className="menu-label">启用邀请卡片</span><span className="menu-desc">关闭后角色不会再主动发送邀请见面卡片</span></div>
+                            <Toggle checked={draftMeetingInviteEnabled} onChange={setDraftMeetingInviteEnabled} />
+                        </div>
+                        <div className="menu-item">
+                            <div className="menu-label-group"><span className="menu-label">同意后进入</span><span className="menu-desc">选择同意邀请卡片后打开的场景</span></div>
+                            <div className="menu-right">
+                                <select
+                                    className="ui-input"
+                                    style={{ width: "auto", minHeight: 36, padding: "6px 8px" }}
+                                    value={draftMeetingInviteAcceptMode}
+                                    onChange={event => setDraftMeetingInviteAcceptMode(event.target.value === "chat" ? "chat" : "story")}
+                                >
+                                    <option value="story">剧情线下</option>
+                                    <option value="chat">聊天室线下</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
                     <div className="menu-group">
                         <div className="menu-item">
                             <div className="menu-label-group"><span className="menu-label">启用自定义卡片</span><span className="menu-desc">关闭时使用 Float 默认邀请卡片</span></div>
                             <Toggle checked={draftMeetingInvite.mode === "custom"} onChange={checked => setDraftMeetingInvite(current => ({ ...current, mode: checked ? "custom" : "native" }))} />
+                        </div>
+                    </div>
+                    <div className="menu-group">
+                        <div className="menu-item">
+                            <div className="menu-label-group"><span className="menu-label">系统内置卡片</span><span className="menu-desc">查看不走自定义渲染时的默认信封卡片</span></div>
+                            <button type="button" className="ui-btn ui-btn-outline h-8 px-3 ts-12" onClick={() => { setMeetingPreviewMode("native"); setNativePreviewOpen(false); setShowMeetingPreview(true); }}>查看</button>
                         </div>
                     </div>
                     {draftMeetingInvite.mode === "custom" ? <>
@@ -338,16 +375,11 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
                         <textarea className="ui-textarea font-mono ts-12" style={{ minHeight: 210, resize: "vertical" }} value={draftMeetingInvite.renderHtml} onChange={event => setDraftMeetingInvite(current => ({ ...current, renderHtml: event.target.value }))} placeholder="完整 HTML / CSS / JS；按钮使用 data-meeting-action=accept 或 decline" />
                         <div className="flex items-center justify-between gap-2">
                             <label className="ts-13 font-medium text-[var(--c-text-title)]">预览</label>
-                            <button type="button" className="ui-btn ui-btn-ghost h-8 w-8 p-0" onClick={() => setMeetingPreviewHtml(draftMeetingInvite.renderHtml)} aria-label="运行预览" title="运行预览"><Play size={15} /></button>
+                            <button type="button" className="ui-btn ui-btn-ghost h-8 w-8 p-0" onClick={() => { setMeetingPreviewHtml(draftMeetingInvite.renderHtml); setMeetingPreviewMode("custom"); setShowMeetingPreview(true); }} aria-label="运行预览" title="运行预览"><Play size={15} /></button>
                         </div>
                         <textarea className="ui-textarea font-mono ts-12" style={{ minHeight: 100, resize: "vertical" }} value={draftMeetingInvite.previewRaw} onChange={event => setDraftMeetingInvite(current => ({ ...current, previewRaw: event.target.value }))} placeholder="可编辑的示例数据" />
-                        {meetingPreviewHtml.trim() ? (
-                            <div className="rounded-2xl border border-[var(--c-card-border)] p-3" style={{ maxHeight: "55vh", overflowY: "auto", WebkitOverflowScrolling: "touch" }}>
-                                <CustomStatusFrame html={meetingPreviewHtml} raw={draftMeetingInvite.previewRaw} kind="meeting" title="邀请见面卡片预览" />
-                            </div>
-                        ) : null}
                     </> : null}
-                    <div className="flex gap-2 items-center">
+                    <div className="flex gap-2 items-center" style={{ position: "absolute", left: 0, right: 0, bottom: 0, padding: "10px 16px calc(16px + env(safe-area-inset-bottom, 0px))", background: "var(--c-page-body-bg, #f5f5f5)" }}>
                         <CSSSchemeBar target="meeting_invite_card" currentCSS={meetingInvitePayload} onLoad={loadMeetingInvitePayload} />
                         <button className="ui-btn ui-btn-outline flex-1" onClick={() => {
                             const next = { mode: "native", contract: DEFAULT_MEETING_INVITE_CONTRACT, renderHtml: DEFAULT_MEETING_INVITE_RENDER, previewRaw: DEFAULT_MEETING_INVITE_PREVIEW } as MeetingInviteCardConfig;
@@ -356,10 +388,74 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
                         }}>恢复默认</button>
                         <button className="ui-btn ui-btn-soft-action flex-1" onClick={() => {
                             setMeetingInvite(draftMeetingInvite);
-                            saveSettings({ meetingInviteCard: draftMeetingInvite });
+                            setMeetingInviteEnabled(draftMeetingInviteEnabled);
+                            setMeetingInviteAcceptMode(draftMeetingInviteAcceptMode);
+                            saveSettings({
+                                meetingInviteCard: draftMeetingInvite,
+                                meetingInviteEnabled: draftMeetingInviteEnabled,
+                                meetingInviteAcceptMode: draftMeetingInviteAcceptMode,
+                            });
                             setEditingMeetingInvite(false);
                         }}>应用</button>
                     </div>
+                    {showMeetingPreview && (
+                        <div className="modal-overlay" onClick={() => setShowMeetingPreview(false)} style={{ zIndex: 130 }}>
+                            <div
+                                onClick={event => event.stopPropagation()}
+                                style={{ width: "min(92vw, 380px)", maxHeight: "82vh", overflowY: "auto", padding: 16, display: "flex", flexDirection: "column", gap: 10, borderRadius: 18, background: "var(--c-panel, #fff)", boxShadow: "0 18px 48px rgba(0,0,0,.28)" }}
+                            >
+                                <div className="flex items-center justify-between">
+                                    <span className="ts-13 font-medium text-[var(--c-text-title)]">邀请见面卡片预览</span>
+                                    <button type="button" className="ui-btn ui-btn-ghost h-8 w-8 p-0" onClick={() => setShowMeetingPreview(false)} aria-label="关闭预览" title="关闭预览"><X size={16} /></button>
+                                </div>
+                                {meetingPreviewMode === "native" ? (
+                                    <div className="flex justify-center py-2">
+                                        {nativePreviewOpen ? (
+                                            <section className="meeting-invite-paper" data-status="pending">
+                                                <style>{NATIVE_MEETING_INVITE_CSS}</style>
+                                                <div className="meeting-invite-sheet">
+                                                    <span className="meeting-invite-clip" aria-hidden />
+                                                    <span className="meeting-invite-ornament tl" aria-hidden>❧</span>
+                                                    <span className="meeting-invite-ornament tr" aria-hidden>❧</span>
+                                                    <span className="meeting-invite-ornament bl" aria-hidden>❧</span>
+                                                    <span className="meeting-invite-ornament br" aria-hidden>❧</span>
+                                                    <div className="meeting-invite-salutation">To：你</div>
+                                                    <p className="meeting-invite-desc"><span className="meeting-invite-desc-text">就在楼下车里，暖气打好了，想抱抱你、亲亲你，顺便带你吃宵夜</span></p>
+                                                    <p className="meeting-invite-meet">time：30 分钟后</p>
+                                                    <div className="meeting-invite-actions">
+                                                        <button type="button" className="meeting-invite-decline">拒绝</button>
+                                                        <button type="button" className="meeting-invite-accept">接受</button>
+                                                    </div>
+                                                </div>
+                                            </section>
+                                        ) : (
+                                            <section
+                                                className="meeting-invite-card meeting-invite-cover"
+                                                data-status="pending"
+                                                role="button"
+                                                tabIndex={0}
+                                                aria-label="查看邀请详情"
+                                                onClick={() => setNativePreviewOpen(true)}
+                                                onKeyDown={event => {
+                                                    if (event.key === "Enter" || event.key === " ") {
+                                                        event.preventDefault();
+                                                        setNativePreviewOpen(true);
+                                                    }
+                                                }}
+                                            >
+                                                <style>{NATIVE_MEETING_INVITE_CSS}</style>
+                                                <div className="meeting-invite-eyebrow">OFFLINE INVITATION</div>
+                                            </section>
+                                        )}
+                                    </div>
+                                ) : (
+                                    <div className="rounded-2xl border border-[var(--c-card-border)] p-3">
+                                        <CustomStatusFrame html={meetingPreviewHtml} raw={draftMeetingInvite.previewRaw} kind="meeting" title="邀请见面卡片预览" />
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    )}
                 </div>
             </PageShell>
         );
@@ -368,7 +464,7 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
     if (editingStatus) {
         return (
             <PageShell title="全局私聊状态栏" onBack={() => setEditingStatus(false)} className="absolute inset-0 z-[110]">
-                <div className="theme-section-page flex flex-col gap-3">
+                <div className="theme-section-page flex flex-col gap-3" style={{ paddingBottom: 96 }}>
                     <div className="menu-group">
                         <div className="menu-item">
                             <div className="menu-label-group"><span className="menu-label">启用自定义状态栏</span><span className="menu-desc">关闭时使用 Float 原生状态栏</span></div>
@@ -381,7 +477,7 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
                         <label className="ts-13 font-medium text-[var(--c-text-title)]">渲染 HTML</label>
                         <textarea className="ui-textarea font-mono ts-12" style={{ minHeight: 220, resize: "vertical" }} value={draftStatus.renderHtml} onChange={event => setDraftStatus(current => ({ ...current, renderHtml: event.target.value }))} placeholder="完整 HTML / CSS / JS" />
                     </>}
-                    <div className="flex gap-2 items-center">
+                    <div className="flex gap-2 items-center" style={{ position: "absolute", left: 0, right: 0, bottom: 0, padding: "10px 16px calc(16px + env(safe-area-inset-bottom, 0px))", background: "var(--c-page-body-bg, #f5f5f5)" }}>
                         <CSSSchemeBar target={STATUS_REGION_SCHEME_TARGET} currentCSS={statusPayload} onLoad={loadStatusPayload} />
                         <button className="ui-btn ui-btn-outline flex-1" onClick={() => setDraftStatus({ mode: "native", contract: "", renderHtml: "", previewRaw: "" })}>恢复原生</button>
                         <button className="ui-btn ui-btn-soft-action flex-1" onClick={() => { setStatus(draftStatus); saveStatusRegionConfig(GLOBAL_CHAT_STATUS_REGION_ID, draftStatus); setEditingStatus(false); }}>应用</button>
@@ -398,33 +494,6 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
                 <div className="px-4 pb-2 ts-12 text-[var(--c-text)] opacity-65">单独会话设置优先于这里；这里只改变聊天室，不会修改主页用户资料。状态栏仍仅用于私聊。</div>
                 <div className="menu-group">
                     <button className="menu-item" onClick={()=>setStoryAutomationOpen(true)}><Sparkles size={20}/><div className="menu-label-group"><span className="menu-label">自动进入剧情 · 全局设置</span><span className="menu-desc">允许角色主动带入、检测已见面、低中高强度</span></div><ChevronRight size={16}/></button>
-                    <div className="menu-item">
-                        <Sparkles size={20} className="text-[var(--c-icon)]" />
-                        <div className="menu-label-group">
-                            <span className="menu-label">消息界面风格</span>
-                            <span className="menu-desc">青椒暖色磨砂消息界面</span>
-                        </div>
-                        <div className="menu-right">
-                            <button
-                                type="button"
-                                className="menu-desc"
-                                style={{ margin: 0, padding: 0, border: 0, background: "transparent", cursor: "pointer" }}
-                                onClick={() => handleSwitchUiStyle("qingjiao")}
-                            >
-                                青椒
-                            </button>
-                        </div>
-                    </div>
-                    <div className="menu-item">
-                        <Sparkles size={20} className="text-[var(--c-icon)]" />
-                        <div className="menu-label-group">
-                            <span className="menu-label">全局美化预设</span>
-                            <span className="menu-desc">普通实色气泡</span>
-                        </div>
-                        <div className="menu-right">
-                            <span className="menu-desc">经典模式</span>
-                        </div>
-                    </div>
                     <div className="menu-item">
                         <Moon size={20} className="text-[var(--c-icon)]" />
                         <div className="menu-label-group">
@@ -490,12 +559,14 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
                     </button>
                     <button className="menu-item" onClick={() => {
                         setDraftMeetingInvite(meetingInvite);
+                        setDraftMeetingInviteEnabled(meetingInviteEnabled);
+                        setDraftMeetingInviteAcceptMode(meetingInviteAcceptMode);
                         setMeetingPreviewHtml(meetingInvite.renderHtml);
                         setEditingMeetingInvite(true);
                     }}>
                         <LayoutPanelTop size={20} className="text-[var(--c-icon)]" />
-                        <div className="menu-label-group"><span className="menu-label">邀请见面卡片 CSS 样式</span><span className="menu-desc">自定义输出契约、输出渲染与预览</span></div>
-                        <div className="menu-right"><span className="menu-desc mr-1">{meetingInvite.mode === "custom" ? "自定义" : "默认"}</span><ChevronRight size={16} /></div>
+                        <div className="menu-label-group"><span className="menu-label">邀请见面卡</span><span className="menu-desc">自定义输出契约、输出渲染与预览</span></div>
+                        <div className="menu-right"><span className="menu-desc mr-1">{meetingInviteEnabled ? (meetingInvite.mode === "custom" ? "自定义" : "默认") : "已关闭"}</span><ChevronRight size={16} /></div>
                     </button>
                     <div className="menu-item cursor-pointer" role="button" tabIndex={0} onClick={() => backgroundInputRef.current?.click()} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") backgroundInputRef.current?.click(); }}>
                         <ImageIcon size={20} className="text-[var(--c-icon)]" />

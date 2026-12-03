@@ -703,9 +703,6 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                         className="feed-post-share-btn bg-none border-none p-0 cursor-pointer flex items-center transition-transform hover:scale-105 active:scale-95">
                         <Share2 size={16} strokeWidth={1.75} className="text-[var(--c-icon)]" />
                     </button>
-                    <button onClick={handleDelete} className="feed-post-delete-btn bg-none border-none p-0 cursor-pointer flex items-center transition-transform hover:scale-105 active:scale-95">
-                        <Trash2 size={16} strokeWidth={1.75} className="text-[var(--c-icon)]" />
-                    </button>
                 </div>
             </div>
 

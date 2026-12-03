@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, Search, X } from "lucide-react";
 import { CHAT_MESSAGE_PUSHED_EVENT, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_FOLDERS_UPDATED_EVENT, loadChatAppSettings, loadChatSessions, loadChatContacts, loadChatFolders, loadCollapsedChatFolderIds, createChatFolder, renameChatFolder, setChatSessionFolder, setChatFolderCollapsed, deleteChatSession, ChatSession, ChatFolder, createOrGetSession, createGroupSession, pushChatMessage, addChatContact, loadChatMessages, getLastVisibleSessionMessage, getChatMessagePreview, resolveChatCharacterAvatar } from "@/lib/chat-storage";
 import { loadCharacters } from "@/lib/character-storage";
@@ -10,6 +11,7 @@ import { Character } from "@/lib/character-types";
 import { resolveUserIdentity, USER_IDENTITIES_UPDATED_EVENT } from "@/lib/settings-storage";
 import type { UserIdentity } from "@/components/settings/user-identity";
 import { PENDING_REPLY_PREFIX } from "@/lib/friend-request-engine";
+import { CHAT_OFFLINE_UNREAD_UPDATED_EVENT, getChatOfflineUnread } from "@/lib/chat-offline-unread";
 import { clearRequestsForCharacter, dispatchFriendRequestUpdated } from "@/lib/friend-request-storage";
 import { UserProfilePanel } from "./user-profile-panel";
 import { PageShell } from "@/components/ui/page-shell";
@@ -281,12 +283,14 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
         window.addEventListener("chat-messages-updated", refreshSessions);
         window.addEventListener(CHAT_MESSAGE_PUSHED_EVENT, refreshSessions);
         window.addEventListener("characters-updated", refreshSessions);
+        window.addEventListener(CHAT_OFFLINE_UNREAD_UPDATED_EVENT, refreshSessions);
         window.addEventListener(CHAT_FOLDERS_UPDATED_EVENT, refreshFolders);
         return () => {
             window.removeEventListener("weixin-messages-updated", refreshSessions);
             window.removeEventListener("chat-messages-updated", refreshSessions);
             window.removeEventListener(CHAT_MESSAGE_PUSHED_EVENT, refreshSessions);
             window.removeEventListener("characters-updated", refreshSessions);
+            window.removeEventListener(CHAT_OFFLINE_UNREAD_UPDATED_EVENT, refreshSessions);
             window.removeEventListener(CHAT_FOLDERS_UPDATED_EVENT, refreshFolders);
         };
     }, []);
@@ -547,7 +551,7 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
                             const folderIds = new Set(chatFolders.map(folder => folder.id));
                             const isUngrouped = (session: ChatSession) => !session.folderId || !folderIds.has(session.folderId);
                             const ungroupedSessions = regularSessions.filter(isUngrouped);
-                            const getUnreadTotal = (items: ChatSession[]) => items.reduce((total, session) => total + Math.max(0, Number(session.unreadCount) || 0), 0);
+                            const getUnreadTotal = (items: ChatSession[]) => items.reduce((total, session) => total + Math.max(0, Number(session.unreadCount) || 0) + getChatOfflineUnread(session.id), 0);
                             return (
                                 <>
                                     {showFolderSections ? (
@@ -1094,6 +1098,8 @@ function SessionItem({ session, onSelect, onOpenFolderMenu, isPinned, onDeleted 
     const [swipeDragging, setSwipeDragging] = React.useState(false);
     const swipeOffsetRef = React.useRef(0);
     const swipeRef = React.useRef<{ startX: number; startY: number; axis: "x" | "y" | null; openOffset: number } | null>(null);
+    // 群头像点击后的群成员悬浮卡片（记录锚点位置）
+    const [memberCard, setMemberCard] = React.useState<{ left: number; top?: number; bottom?: number } | null>(null);
     const applySwipeOffset = React.useCallback((value: number) => {
         swipeOffsetRef.current = value;
         setSwipeOffset(value);
@@ -1171,22 +1177,60 @@ function SessionItem({ session, onSelect, onOpenFolderMenu, isPinned, onDeleted 
     const onlinePreview = lastVisibleMessage ? (getChatMessagePreview(lastVisibleMessage) || lastVisibleMessage.content) : "";
     const preview = offlineIsNewer ? getChatOfflineTurnPreview(lastOfflineTurn) : onlinePreview;
     const displayTime = pickLaterTime(lastVisibleMessage?.createdAt, lastOfflineTurn?.createdAt) || session.updatedAt;
+    // 线下消息未读：与线上未读合并显示，存在线下未读时角标用灰橙色
+    const offlineUnread = getChatOfflineUnread(session.id);
+    const totalUnread = Math.max(0, Number(session.unreadCount) || 0) + offlineUnread;
 
     // Group chat: build grid of participant avatars (2×2)
     const isGroup = session.isGroup;
     // 围观群的 user 不在群里，拼图里不能放 user 的头像
     const userIdentity = isGroup && !session.isSpectator ? resolveUserIdentity(undefined, "group_chat") : null;
-    const groupAvatarItems = isGroup
+    const groupMemberItems = isGroup
         ? [
-            ...(userIdentity ? [{ id: "self", name: userIdentity.name || "我", avatar: userIdentity.avatarUrl || "" }] : []),
+            ...(userIdentity ? [{ id: "self", name: userIdentity.name || "我", avatar: userIdentity.avatarUrl || "", isSelf: true }] : []),
             ...((session.participantIds || [])
                 .map(id => chars.find(c => c.id === id))
                 .filter(Boolean) as Character[])
-                .map(c => ({ id: c.id, name: c.name, avatar: resolveChatCharacterAvatar(c) })),
-        ].slice(0, 4)
+                .map(c => ({ id: c.id, name: c.name, avatar: resolveChatCharacterAvatar(c), isSelf: false })),
+        ]
         : [];
+    const groupAvatarItems = groupMemberItems.slice(0, 4);
+
+    const openMemberCard = (event: React.MouseEvent<HTMLDivElement>) => {
+        event.stopPropagation();
+        if (!isGroup) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        const width = Math.min(320, window.innerWidth - 24);
+        const left = Math.min(Math.max(12, rect.left), window.innerWidth - width - 12);
+        // 横向排列，按每行可容纳的成员数估算高度，用于决定向上还是向下展开
+        const perRow = Math.max(1, Math.floor((width - 16) / 34));
+        const rows = Math.ceil(groupMemberItems.length / perRow);
+        const estimatedHeight = Math.min(16 + rows * 40, Math.round(window.innerHeight * 0.55));
+        if (rect.bottom + 8 + estimatedHeight > window.innerHeight - 12) {
+            setMemberCard({ left, bottom: window.innerHeight - rect.top + 8 });
+        } else {
+            setMemberCard({ left, top: rect.bottom + 8 });
+        }
+    };
+
+    React.useEffect(() => {
+        if (!memberCard) return;
+        const close = () => setMemberCard(null);
+        const handleScroll = (event: Event) => {
+            const target = event.target;
+            if (target instanceof Element && target.closest(".chat-member-card")) return;
+            close();
+        };
+        window.addEventListener("resize", close);
+        window.addEventListener("scroll", handleScroll, true);
+        return () => {
+            window.removeEventListener("resize", close);
+            window.removeEventListener("scroll", handleScroll, true);
+        };
+    }, [memberCard]);
 
     return (
+        <>
         <div
             className="chat-session-swipe"
             style={{ overflow: swipeOffset !== 0 || swipeDragging ? "hidden" : "visible" }}
@@ -1243,7 +1287,13 @@ function SessionItem({ session, onSelect, onOpenFolderMenu, isPinned, onDeleted 
             }}
         >
             {isGroup ? (
-                <div className="minimal-avatar-wrapper chat-list-avatar grid grid-cols-2 grid-rows-2 gap-[1px] p-[2px] bg-[var(--c-card-border)] rounded-full overflow-hidden">
+                <div
+                    className="minimal-avatar-wrapper chat-list-avatar grid grid-cols-2 grid-rows-2 gap-[1px] p-[2px] bg-[var(--c-card-border)] rounded-full overflow-hidden"
+                    onClick={openMemberCard}
+                    onPointerDown={event => event.stopPropagation()}
+                    role="button"
+                    aria-label="查看群成员"
+                >
                     {groupAvatarItems.map((c) => (
                         <div key={c.id} className="overflow-hidden rounded-[3px] bg-[var(--c-page-body-bg)]">
                             {c.avatar ? (
@@ -1279,17 +1329,44 @@ function SessionItem({ session, onSelect, onOpenFolderMenu, isPinned, onDeleted 
                     <span className="ts-13 text-[var(--c-text)] opacity-80 truncate font-normal">
                         {preview || getLastNonEmptyPreview(session.id)}
                     </span>
-                    {session.unreadCount > 0 && (
+                    {totalUnread > 0 && (
                         <span
-                            className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#8296aa] text-white text-[10px] leading-[18px] text-center font-semibold shrink-0"
-                            aria-label={`${session.unreadCount} 条未读消息`}
+                            className="min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] leading-[18px] text-center font-semibold shrink-0"
+                            style={{ backgroundColor: offlineUnread > 0 ? "#c08a63" : "#8296aa" }}
+                            aria-label={`${totalUnread} 条未读消息`}
                         >
-                            {session.unreadCount > 99 ? "99+" : session.unreadCount}
+                            {totalUnread > 99 ? "99+" : totalUnread}
                         </span>
                     )}
                 </div>
             </div>
         </div>
         </div>
+        {memberCard && isGroup && typeof document !== "undefined" && createPortal(
+            <div className="chat-member-card-overlay" onClick={() => setMemberCard(null)}>
+                <div
+                    className="chat-member-card"
+                    style={{ left: memberCard.left, top: memberCard.top, bottom: memberCard.bottom }}
+                    onClick={event => event.stopPropagation()}
+                >
+                    <div className="chat-member-card-list">
+                        {groupMemberItems.map(member => (
+                            <div key={member.id} className="chat-member-card-item">
+                                <div className="chat-member-card-avatar">
+                                    {member.avatar ? (
+                                        <img src={member.avatar} alt="" />
+                                    ) : (
+                                        <ChatFallbackAvatar />
+                                    )}
+                                </div>
+                                <span className="chat-member-card-name">{member.name}</span>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            </div>,
+            document.body,
+        )}
+        </>
     );
 }

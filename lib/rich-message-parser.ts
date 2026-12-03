@@ -603,6 +603,33 @@ function parseMeetingInviteFields(raw: string): Record<string, string> {
  * 自定义字段使用不可见的 [邀请见面] 包裹稳定识别；默认五字段格式也允许裸输出，
  * 兼容用户直接给模型看的示例，不要求把控制标签展示在聊天中。
  */
+function parseWaitMinutesFromText(value: string | undefined): number | undefined {
+    const text = (value || "").replace(/\s+/g, "");
+    if (!text) return undefined;
+    if (/一个半小时|一小时半/.test(text)) return 90;
+    if (/半小时|半個小時/.test(text)) return 30;
+    const hourMatch = text.match(/(\d+(?:\.\d+)?)(?:个)?小时/);
+    if (hourMatch) return Math.round(Number(hourMatch[1]) * 60);
+    const minuteMatch = text.match(/(\d+)\s*分钟/);
+    if (minuteMatch) return Number(minuteMatch[1]);
+    if (/^\d+$/.test(text)) return Number(text);
+    return undefined;
+}
+
+/** 优先取「等待分钟」的数字，缺失时从「见面时间」的描述里推断（如“半小时后”“1小时后”）。 */
+function resolveMeetingInviteWaitMinutes(fields: Record<string, string>): number | undefined {
+    const direct = fields["等待分钟"];
+    if (direct) {
+        const bare = direct.replace(/[^\d.]/g, "");
+        const directNumber = bare && /^\d+(?:\.\d+)?$/.test(bare) ? Number(bare) : NaN;
+        if (Number.isFinite(directNumber) && directNumber > 0) return Math.round(directNumber);
+        const parsed = parseWaitMinutesFromText(direct);
+        if (parsed && parsed > 0) return Math.round(parsed);
+    }
+    const fromMeetTime = parseWaitMinutesFromText(fields["见面时间"]);
+    return fromMeetTime && fromMeetTime > 0 ? Math.round(fromMeetTime) : undefined;
+}
+
 function extractMeetingInvite(text: string): MeetingInviteExtraction {
     let raw = "";
     let cleaned = text;
@@ -762,6 +789,8 @@ export function parseAIResponse(rawText: string, previousState: StateValue[]): P
                 meetingInviteDescription: meetingInvite.fields["说明"],
                 meetingInviteAcceptResponse: meetingInvite.fields["同意反应"],
                 meetingInviteDeclineResponse: meetingInvite.fields["拒绝反应"],
+                meetingInviteMeetText: meetingInvite.fields["见面时间"],
+                meetingInviteWaitMinutes: resolveMeetingInviteWaitMinutes(meetingInvite.fields),
             },
         });
     }

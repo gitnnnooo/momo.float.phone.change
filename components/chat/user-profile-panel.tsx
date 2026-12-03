@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef, type CSSProperties } from "react";
+import { useState, useEffect, useMemo, useRef, Fragment, type CSSProperties } from "react";
 import CSSSchemeBar from "@/components/ui/css-scheme-picker";
 import {
     loadFollowUpConfig,
@@ -976,6 +976,8 @@ function InlineMomentsSettings({ onBack }: { onBack: () => void }) {
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const [posting, setPosting] = useState(false);
     const [showAutoPostList, setShowAutoPostList] = useState(false);
+    const [showSilencePicker, setShowSilencePicker] = useState(false);
+    const [showSilenceSettings, setShowSilenceSettings] = useState(false);
 
     const contacts = loadChatContacts();
     const chars = loadCharacters();
@@ -997,6 +999,21 @@ function InlineMomentsSettings({ onBack }: { onBack: () => void }) {
         const next = new Set(config.autoPostDisabledCharacterIds);
         if (enabled) next.delete(characterId); else next.add(characterId);
         update({ autoPostDisabledCharacterIds: [...next] });
+    };
+
+    // 沉默时间：单独设置的角色优先，未设置的角色用默认时段
+    const silenceRuleOf = (characterId: string) => config.silenceCharacterRules[characterId];
+    const silenceOverrideCount = enriched.filter(c => config.silenceCharacterRules[c.characterId]).length;
+    const toggleCharSilence = (characterId: string, enabled: boolean) => {
+        const next = { ...config.silenceCharacterRules };
+        if (enabled) next[characterId] = { start: config.silenceStart, end: config.silenceEnd };
+        else delete next[characterId];
+        update({ silenceCharacterRules: next });
+    };
+    const updateCharSilenceTime = (characterId: string, patch: { start?: string; end?: string }) => {
+        const current = config.silenceCharacterRules[characterId];
+        if (!current) return;
+        update({ silenceCharacterRules: { ...config.silenceCharacterRules, [characterId]: { ...current, ...patch } } });
     };
 
     const openBilingualPromptEditor = () => {
@@ -1256,6 +1273,122 @@ function InlineMomentsSettings({ onBack }: { onBack: () => void }) {
                             ))}
                         </div>
                     )}
+                </div>
+
+                <div className="menu-group">
+                    <div className="menu-item" onClick={() => setShowSilenceSettings(!showSilenceSettings)} style={{ cursor: "pointer" }}>
+                        <ProfileSettingsIcon icon={Moon} color={BINDING_ACCENTS.memory} />
+                        <div className="menu-label-group">
+                            <span className="menu-label">沉默时间</span>
+                            <span className="menu-desc">时段内角色不会自动发帖</span>
+                        </div>
+                        <div className="menu-right">
+                            <div onClick={e => e.stopPropagation()}>
+                                <Toggle
+                                    checked={config.silenceEnabled}
+                                    onChange={checked => update({ silenceEnabled: checked })}
+                                />
+                            </div>
+                        </div>
+                    </div>
+                    {showSilenceSettings && (<>
+                    {config.silenceEnabled && (
+                        <div className="menu-item">
+                            <div className="menu-label-group">
+                                <span className="menu-label">默认时段</span>
+                            </div>
+                            <div className="menu-right flex items-center gap-1">
+                                <input
+                                    type="time"
+                                    className="border-none outline-none bg-transparent ts-13 text-[var(--c-text)]"
+                                    value={config.silenceStart}
+                                    onChange={e => update({ silenceStart: e.target.value })}
+                                />
+                                <span className="ts-13 opacity-60">至</span>
+                                <input
+                                    type="time"
+                                    className="border-none outline-none bg-transparent ts-13 text-[var(--c-text)]"
+                                    value={config.silenceEnd}
+                                    onChange={e => update({ silenceEnd: e.target.value })}
+                                />
+                            </div>
+                        </div>
+                    )}
+                    <div className="menu-item" onClick={() => setShowSilencePicker(!showSilencePicker)} style={{ cursor: "pointer" }}>
+                        <div className="menu-label-group">
+                            <span className="menu-label">选择角色</span>
+                            <span className="menu-desc">
+                                {silenceOverrideCount > 0 ? `已单独设置 ${silenceOverrideCount} 个角色` : "点此选择需要单独设置沉默时间的角色"}
+                            </span>
+                        </div>
+                        <div className="menu-right">
+                            <ChevronRight size={16} style={showSilencePicker ? { transform: "rotate(90deg)" } : undefined} />
+                        </div>
+                    </div>
+                    {showSilencePicker && (
+                        enriched.length > 0 ? (
+                            <div className="flex flex-wrap gap-2 px-2 py-2">
+                                {enriched.map(c => {
+                                    const selected = !!silenceRuleOf(c.characterId);
+                                    return (
+                                        <button
+                                            key={c.characterId}
+                                            type="button"
+                                            className={`ui-btn ts-13 ${selected ? "text-white" : "ui-btn-outline"}`}
+                                            style={selected
+                                                ? { padding: "4px 12px", background: "#6b7d99", borderColor: "#6b7d99" }
+                                                : { padding: "4px 12px" }}
+                                            onClick={() => toggleCharSilence(c.characterId, !selected)}
+                                        >
+                                            {c.char.name}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        ) : (
+                            <div className="menu-item" style={{ cursor: "default" }}>
+                                <div className="menu-label-group"><span className="menu-desc">还没有好友角色</span></div>
+                            </div>
+                        )
+                    )}
+                    {enriched.filter(c => silenceRuleOf(c.characterId)).map(c => {
+                        const rule = config.silenceCharacterRules[c.characterId];
+                        if (!rule) return null;
+                        return (
+                            <Fragment key={c.characterId}>
+                                <div className="menu-item" style={{ cursor: "default" }}>
+                                    <div className="menu-label-group" style={{ minWidth: 0 }}>
+                                        <span className="menu-label" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.char.name}</span>
+                                    </div>
+                                    <div className="menu-right flex items-center gap-1">
+                                        <input
+                                            type="time"
+                                            className="border-none outline-none bg-transparent ts-13 text-[var(--c-text)]"
+                                            value={rule.start}
+                                            onChange={e => updateCharSilenceTime(c.characterId, { start: e.target.value })}
+                                        />
+                                        <span className="ts-13 opacity-60">至</span>
+                                        <input
+                                            type="time"
+                                            className="border-none outline-none bg-transparent ts-13 text-[var(--c-text)]"
+                                            value={rule.end}
+                                            onChange={e => updateCharSilenceTime(c.characterId, { end: e.target.value })}
+                                        />
+                                        <button
+                                            type="button"
+                                            className="ui-bare-btn text-[var(--c-danger)]"
+                                            aria-label="删除该角色的单独设置"
+                                            title="删除后使用系统沉默时间"
+                                            onClick={() => toggleCharSilence(c.characterId, false)}
+                                        >
+                                            <X size={16} />
+                                        </button>
+                                    </div>
+                                </div>
+                            </Fragment>
+                        );
+                    })}
+                    </>)}
                 </div>
 
                 <div className="menu-group">

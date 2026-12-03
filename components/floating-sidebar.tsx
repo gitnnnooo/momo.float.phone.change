@@ -12,6 +12,7 @@ import { DATA_MODULES } from "@/lib/data-management/modules";
 import { createBackupBlob, downloadBackupBlob, formatBytes } from "@/lib/data-management/backup";
 import { loadCloudBackupConfig } from "@/lib/cloud-backup/config";
 import { isAndroidBrowser, isIOSBrowser } from "@/lib/download-utils";
+import { markSidebarTouchActivity } from "@/lib/phone-back";
 
 /** 可在侧边栏里选择的应用（仅收录有独立页面的应用，按此顺序展示） */
 const SIDEBAR_LAUNCHABLE_IDS: IconId[] = [
@@ -284,6 +285,9 @@ export function FloatingSidebar() {
     if (!(parent instanceof HTMLElement)) return;
     const rect = parent.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
+    // 侧边栏贴着屏幕边缘，拖动会被系统当成边缘返回；先登记触摸时间，
+    // 让历史哨兵忽略这次「假返回」，避免连续拖动两次就退出浏览器。
+    markSidebarTouchActivity();
     if (event.pointerType === "touch") event.preventDefault();
     event.stopPropagation();
     dragRef.current = {
@@ -301,6 +305,8 @@ export function FloatingSidebar() {
   function handleTabPointerMove(event: ReactPointerEvent<HTMLButtonElement>) {
     const drag = dragRef.current;
     if (!drag || drag.id !== event.pointerId) return;
+    // 拖动过程中持续刷新，长时间拖动也能覆盖到松手时的系统返回。
+    markSidebarTouchActivity();
     const dx = event.clientX - drag.startX;
     const dy = event.clientY - drag.startY;
     if (!drag.moved && Math.hypot(dx, dy) < 4) return;
@@ -466,6 +472,7 @@ export function FloatingSidebar() {
         <button
           type="button"
           className="floating-sidebar-tab"
+          data-no-back-swipe
           aria-label="展开侧边栏（按住可拖动换边）"
           onPointerDown={handleTabPointerDown}
           onPointerMove={handleTabPointerMove}
@@ -484,7 +491,7 @@ export function FloatingSidebar() {
 
   return (
     <div className="floating-sidebar-anchor" data-side={position.side} style={anchorStyle}>
-      <div className="floating-sidebar-panel" ref={panelRef}>
+      <div className="floating-sidebar-panel" ref={panelRef} data-no-back-swipe>
         <div className="floating-sidebar-list" ref={listRef}>
           {displayIds.filter(id => id !== SIDEBAR_EXPORT_ID).map(appId => {
             const entry = entryById.get(appId);

@@ -24,6 +24,7 @@ import {
     addPendingReaction,
     removePendingReaction,
     loadMomentsConfig,
+    getSilenceResumeTime,
     updateMomentPost,
 } from "./moments-storage";
 import type { MomentPost, MomentComment, PendingReaction } from "./moments-types";
@@ -120,6 +121,17 @@ function pollScheduledPosts() {
         if (disabledIds.has(contact.characterId)) continue;
         const schedule = getOrCreateSchedule(contact.characterId);
         if (schedule.nextPostAfter <= now) {
+            // 沉默时间内不发帖：把排期推到沉默结束后，加最多 30 分钟随机抖动避免所有人同时爆帖
+            const resumeAt = getSilenceResumeTime(contact.characterId, now);
+            if (resumeAt !== null) {
+                const schedules = loadAIMomentSchedule();
+                const entry = schedules.find(s => s.characterId === contact.characterId);
+                if (entry) {
+                    entry.nextPostAfter = resumeAt + Math.random() * 30 * 60 * 1000;
+                    saveAIMomentSchedule(schedules);
+                }
+                continue;
+            }
             isGenerating = true;
             triggerAIPost(contact.characterId)
                 .catch(err => console.error("[Moments] AI post error:", err))

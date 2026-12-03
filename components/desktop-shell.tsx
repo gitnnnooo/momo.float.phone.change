@@ -47,7 +47,7 @@ import { AppMarketApp } from "@/components/app-market/app-market-app";
 import { CustomAppRunner } from "@/components/app-market/custom-app-runner";
 import { CustomAppForegroundBoundary } from "@/components/app-market/custom-app-failure";
 import { hydrateKvDb, kvGet, kvSet, kvRemove, kvKeysWithPrefix } from "@/lib/kv-db";
-import { installEdgeBackGesture, resolveAndTriggerBack } from "@/lib/phone-back";
+import { installEdgeBackGesture, isRecentSidebarTouch, resolveAndTriggerBack } from "@/lib/phone-back";
 import { deleteDatabase } from "@/lib/data-management/idb";
 import { hydrateStoryStorage } from "@/lib/story-storage";
 import { hydrateMomentsStorage } from "@/lib/moments-storage";
@@ -4034,8 +4034,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
   // ── 浏览器返回接管 ────────────────────────────────
   // 手机浏览器从侧边滑动（或返回键）先由浏览器处理，直接退回上一页=退出应用。
   // 应用打开时压入一条同 URL 的哨兵历史记录，把返回消费到应用内部：
-  // 先关弹层/返回子页，再退回桌面；桌面态下哨兵仍保留，只有短时间内连续两次返回才放行退出。
-  const historyGuardRef = useRef(false);
+  // 先关弹层/返回子页，再退回桌面；桌面态下只有 2 秒内连续两次返回才放行退出。
+  //
+  // 关键：返回后必须用 history.forward() 回到哨兵条目，不能重新 pushState。
+  // Chrome 的「历史操纵干预」会把无用户激活的 pushState 记为可跳过，并连带把
+  // 整个文档的历史条目标成可跳过——于是下一次返回会连哨兵带页面一起跳过，
+  // 直接退出浏览器（表现为无论隔多久，再滑一次就退出）。
   const desktopBackAtRef = useRef(0);
 
   useEffect(() => {
@@ -4043,29 +4047,47 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     // 桌面连续两次侧滑的判定窗口：超过这个间隔的返回只当作一次普通返回被吞掉
     const DESKTOP_EXIT_WINDOW_MS = 2000;
 
-    const armSentinel = () => {
-      window.history.pushState({ ...(window.history.state || {}), __phoneShellGuard: true }, "");
-      historyGuardRef.current = true;
-    };
+    const isGuardEntry = () =>
+      Boolean((window.history.state as { __phoneShellGuard?: boolean } | null)?.__phoneShellGuard);
 
-    // 刷新后若仍停在哨兵条目上，直接复用，避免多吞一次返回
-    if (window.history.state?.__phoneShellGuard) {
-      historyGuardRef.current = true;
-    } else {
-      armSentinel();
+    // 首次装载 / 刷新后补哨兵；刷新后若仍在哨兵条目上就复用
+    if (!isGuardEntry()) {
+      window.history.pushState({ ...(window.history.state || {}), __phoneShellGuard: true }, "");
     }
 
+    // 返回落到了哨兵下面的普通条目：前进回哨兵（不新增历史条目，避免被标记为可跳过）
+    let restoringGuard = false;
+    const restoreSentinel = () => {
+      if (isGuardEntry()) return;
+      restoringGuard = true;
+      window.history.forward();
+    };
+
     const handlePopState = () => {
-      if (!historyGuardRef.current) return;
-      historyGuardRef.current = false;
+      // 刚用 forward 前进回哨兵：这次不是用户返回
+      if (restoringGuard) {
+        restoringGuard = false;
+        return;
+      }
+      // 站在哨兵条目上，无需处理
+      if (isGuardEntry()) return;
+
       const root = shellRef.current;
       if (!root) return;
 
+      // 侧边栏贴在屏幕边缘，拖动的横滑会被系统先识别成边缘返回。这类「假返回」
+      // 直接吞掉并恢复哨兵：不计入桌面双击退出，也不关闭当前应用。
+      if (isRecentSidebarTouch()) {
+        desktopBackAtRef.current = 0;
+        restoreSentinel();
+        return;
+      }
+
       if (activeAppRef.current) {
-        // 应用内：先关弹层/返回子页，否则退回桌面；之后补一条哨兵给下一次返回
+        // 应用内：先关弹层/返回子页，否则退回桌面；之后恢复哨兵给下一次返回
         desktopBackAtRef.current = 0;
         if (!resolveAndTriggerBack(root)) closeActiveAppFromBackRef.current();
-        armSentinel();
+        restoreSentinel();
         return;
       }
 
@@ -4077,7 +4099,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
         return;
       }
       desktopBackAtRef.current = now;
-      armSentinel();
+      restoreSentinel();
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);

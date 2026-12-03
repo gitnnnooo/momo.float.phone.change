@@ -34,6 +34,19 @@ const BACK_CONTROL_SELECTOR = [
 const MODAL_SELECTOR = '[data-ui="modal"]';
 const MODAL_CLOSE_SELECTOR = '[aria-label="关闭"], [aria-label="返回"], .modal-header-btn-muted';
 
+/** 悬浮侧边栏贴在屏幕边缘，拖动它时系统会先把手势识别成边缘返回。
+ *  记录最近一次侧边栏触摸，供历史哨兵把这类「假返回」排除掉。 */
+const SIDEBAR_TOUCH_IGNORE_MS = 1500;
+let lastSidebarTouchAt = 0;
+
+export function markSidebarTouchActivity() {
+  lastSidebarTouchAt = Date.now();
+}
+
+export function isRecentSidebarTouch(): boolean {
+  return Date.now() - lastSidebarTouchAt <= SIDEBAR_TOUCH_IGNORE_MS;
+}
+
 /** 元素当前是否真正可见（display:none 的常驻隐藏页面会被排除） */
 function isVisible(element: HTMLElement): boolean {
   if (element.hasAttribute("disabled")) return false;

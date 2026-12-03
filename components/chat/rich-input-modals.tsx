@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect, useCallback } from "react";
 import { CallSttWarningDialog, hideCallSttWarningPermanently, isCallSttWarningHidden } from "./call-stt-warning-dialog";
-import { isAndroidBrowser } from "./voice-input-platform";
+import { isBrowserSpeechRecognitionSupported } from "@/lib/stt-service";
 
 // ── Photo Input Modal ─────────────────────────────
 
@@ -330,10 +330,13 @@ interface VoiceRecordModalProps {
 }
 
 export function VoiceRecordModal({ characterId, onSend, onClose }: VoiceRecordModalProps) {
-    const androidTextInputOnlyRef = useRef(isAndroidBrowser());
-    const androidTextInputOnly = androidTextInputOnlyRef.current;
+    // 只按「浏览器有没有语音识别能力」决定是否降级为纯文字；
+    // 麦克风采集（getUserMedia）在非安全上下文里拿不到，但识别本身可能可用，
+    // 所以不再因为缺少 getUserMedia 就把语音入口整个藏掉。
+    const voiceInputUnsupportedRef = useRef(!isBrowserSpeechRecognitionSupported());
+    const voiceInputUnsupported = voiceInputUnsupportedRef.current;
     const [state, setState] = useState<"idle" | "recording" | "processing" | "done">("idle");
-    const [inputMode, setInputMode] = useState<"voice" | "text">(() => androidTextInputOnly ? "text" : "voice");
+    const [inputMode, setInputMode] = useState<"voice" | "text">(() => voiceInputUnsupported ? "text" : "voice");
     const [interim, setInterim] = useState("");
     const [finalText, setFinalText] = useState("");
     const [manualText, setManualText] = useState("");
@@ -346,7 +349,7 @@ export function VoiceRecordModal({ characterId, onSend, onClose }: VoiceRecordMo
     const gotFinalRef = useRef(false);
 
     const showSttCompatibilityWarning = useCallback(() => {
-        if (androidTextInputOnly) {
+        if (voiceInputUnsupported) {
             setInputMode("text");
             return;
         }
@@ -355,7 +358,7 @@ export function VoiceRecordModal({ characterId, onSend, onClose }: VoiceRecordMo
             return;
         }
         setShowSttWarning(true);
-    }, [androidTextInputOnly]);
+    }, [voiceInputUnsupported]);
 
     const handleNeverShowSttWarning = useCallback(() => {
         hideCallSttWarningPermanently();
@@ -364,7 +367,7 @@ export function VoiceRecordModal({ characterId, onSend, onClose }: VoiceRecordMo
     }, []);
 
     const startRecording = useCallback(async () => {
-        if (androidTextInputOnly) {
+        if (voiceInputUnsupported) {
             setInputMode("text");
             return;
         }
@@ -376,7 +379,7 @@ export function VoiceRecordModal({ characterId, onSend, onClose }: VoiceRecordMo
         gotFinalRef.current = false;
 
         // Start STT (browser Web Speech API) before opening the mic. Unsupported
-        // Android browsers should show the fallback prompt without flashing recording UI.
+        // browsers should show the fallback prompt without flashing recording UI.
         const { createSTTSession } = await import("@/lib/stt-service");
         const stt = createSTTSession({
             onInterim: (t) => setInterim(t),
@@ -391,42 +394,42 @@ export function VoiceRecordModal({ characterId, onSend, onClose }: VoiceRecordMo
             return;
         }
 
-        if (!navigator.mediaDevices?.getUserMedia) {
-            setInterim("无法访问麦克风");
-            showSttCompatibilityWarning();
-            return;
-        }
-
+        // 录制音频是可选的：非安全上下文（例如手机通过局域网 HTTP 打开）里
+        // 没有 getUserMedia，但浏览器语音识别仍可能可用——这时只做识别不录音，
+        // 发出的语音条由发送端按文字合成。
         let stream: MediaStream | null = null;
-        try {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        } catch {
-            setInterim("无法访问麦克风");
-            showSttCompatibilityWarning();
-            return;
-        }
-        streamRef.current = stream;
-
-        // Start recorder
-        const recorder = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "audio/webm" });
-        recorderRef.current = recorder;
-        recorder.ondataavailable = (e) => { if (e.data.size > 0) chunksRef.current.push(e.data); };
-        recorder.onstop = () => {
-            stream!.getTracks().forEach(t => t.stop());
-            if (chunksRef.current.length > 0) {
-                const blob = new Blob(chunksRef.current, { type: "audio/webm" });
-                const reader = new FileReader();
-                reader.onload = () => setAudioDataUrl(reader.result as string);
-                reader.readAsDataURL(blob);
+        if (navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined") {
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            } catch {
+                setInterim("无法访问麦克风");
+                showSttCompatibilityWarning();
+                return;
             }
-        };
-        recorder.start();
+            streamRef.current = stream;
+
+            // Start recorder
+            const mediaStream = stream;
+            const recorder = new MediaRecorder(mediaStream, { mimeType: MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "audio/webm" });
+            recorderRef.current = recorder;
+            recorder.ondataavailable = (e) => { if (e.data.size > 0) chunksRef.current.push(e.data); };
+            recorder.onstop = () => {
+                mediaStream.getTracks().forEach(t => t.stop());
+                if (chunksRef.current.length > 0) {
+                    const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+                    const reader = new FileReader();
+                    reader.onload = () => setAudioDataUrl(reader.result as string);
+                    reader.readAsDataURL(blob);
+                }
+            };
+            recorder.start();
+        }
 
         sttRef.current = stt;
         setState("recording");
         setInterim("🎙️ 正在听...");
         stt.start();
-    }, [androidTextInputOnly, characterId, showSttCompatibilityWarning]);
+    }, [voiceInputUnsupported, characterId, showSttCompatibilityWarning]);
 
     const stopRecording = () => {
         sttRef.current?.stop();
@@ -438,7 +441,7 @@ export function VoiceRecordModal({ characterId, onSend, onClose }: VoiceRecordMo
     useEffect(() => () => { sttRef.current?.abort(); recorderRef.current?.stop(); streamRef.current?.getTracks().forEach(t => t.stop()); }, []);
 
     const switchInputMode = () => {
-        if (androidTextInputOnly) {
+        if (voiceInputUnsupported) {
             setInputMode("text");
             return;
         }
@@ -461,7 +464,7 @@ export function VoiceRecordModal({ characterId, onSend, onClose }: VoiceRecordMo
     return (
         <div className="modal-overlay" onClick={onClose}>
             <div onClick={e => e.stopPropagation()} className="modal-dialog relative">
-                {!androidTextInputOnly && (
+                {!voiceInputUnsupported && (
                     <button
                         type="button"
                         className="voice-input-mode-toggle"
@@ -524,7 +527,7 @@ export function VoiceRecordModal({ characterId, onSend, onClose }: VoiceRecordMo
                         className="ui-btn ui-btn-success flex-1"
                     >发送</button>
                 </div>
-                {!androidTextInputOnly && showSttWarning && (
+                {!voiceInputUnsupported && showSttWarning && (
                     <CallSttWarningDialog
                         title="语音消息提示"
                         message="当前浏览器可能不支持语音识别、系统麦克风权限未开启，或麦克风没有输入。你可以点击右上角 Aa，改用文字输入来发送语音条内容。"

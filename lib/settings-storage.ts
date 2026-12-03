@@ -525,6 +525,35 @@ export function parseWorldBookFromJson(text: string): WorldBookConfig | null {
     }
 }
 
+/**
+ * 酒馆世界书：宽松解析 SillyTavern / 酒馆导出的世界书（entries 为字典、
+ * 带 secondary_keys/extensions/selectiveLogic/originalData 等外部字段）。
+ * 不走标准导入的兼容性黑名单，尽力把可用字段映射成本应用的条目格式。
+ */
+export function parseTavernWorldBookFromJson(text: string): WorldBookConfig | null {
+    try {
+        const obj = JSON.parse(text);
+        if (!obj || typeof obj !== "object") return null;
+        const root = obj as Record<string, unknown>;
+        const nested = root.data && typeof root.data === "object" ? root.data as Record<string, unknown> : null;
+        const rawEntries = root.entries ?? nested?.entries;
+        let list: unknown[] = [];
+        if (Array.isArray(rawEntries)) list = rawEntries;
+        else if (rawEntries && typeof rawEntries === "object") list = Object.values(rawEntries as Record<string, unknown>);
+        if (list.length === 0) return null;
+        const entries = list
+            .filter((item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item))
+            .map(item => parseWorldBookEntry(item));
+        const nameCandidate = typeof root.name === "string" ? root.name.trim() : "";
+        const commentCandidate = entries.find(entry => entry.comment.trim())?.comment.trim() || "";
+        const wb = createWorldBook(nameCandidate || commentCandidate || "导入的世界书");
+        wb.entries = entries;
+        return wb;
+    } catch {
+        return null;
+    }
+}
+
 // --- Regexes ──────────────────────────────────────────
 
 function normalizeRegexRuleTags(tags: unknown): string[] | undefined {
@@ -1076,6 +1105,7 @@ export function removeApiConfigReferences(apiConfigId: string): void {
         "qaApiConfigId",
         "reasoningTranslateApiConfigId",
         "chatScheduleApiConfigId",
+        "danmakuApiConfigId",
     ] as const;
     for (const field of auxFields) {
         if (next[field] === apiConfigId) {
@@ -1162,7 +1192,7 @@ export function resolveBinding(
  * Falls back to global default apiConfigId if not explicitly set.
  */
 export function resolveAuxiliaryApiConfig(
-    field: "memorySummaryApiConfigId" | "embeddingApiConfigId" | "mascotApiConfigId" | "reasoningTranslateApiConfigId" | "qaApiConfigId" | "chatScheduleApiConfigId"
+    field: "memorySummaryApiConfigId" | "embeddingApiConfigId" | "mascotApiConfigId" | "reasoningTranslateApiConfigId" | "qaApiConfigId" | "chatScheduleApiConfigId" | "danmakuApiConfigId"
 ): ApiConfig | null {
     const config = loadBindingConfig();
     const apiConfigs = loadApiConfigs();

@@ -13,6 +13,7 @@ import {
     Image as ImageIcon,
     Languages,
     Layers,
+    MessageSquareText,
     Mic,
     RotateCcw,
     User,
@@ -73,7 +74,7 @@ type AppBindingScope = "global" | "character";
 type SingleBindingField = "apiConfigId" | "imageConfigId" | "voiceConfigId" | "presetId" | "userIdentityId";
 type MultiBindingField = "worldBookIds" | "regexIds";
 type BindingField = SingleBindingField | MultiBindingField;
-type AuxBindingField = "memorySummaryApiConfigId" | "embeddingApiConfigId" | "mascotApiConfigId" | "reasoningTranslateApiConfigId" | "qaApiConfigId" | "chatScheduleApiConfigId";
+type AuxBindingField = "memorySummaryApiConfigId" | "embeddingApiConfigId" | "mascotApiConfigId" | "reasoningTranslateApiConfigId" | "qaApiConfigId" | "chatScheduleApiConfigId" | "danmakuApiConfigId";
 
 const BINDING_FIELD_VISUALS: Record<BindingField, { icon: LucideIcon; color: string }> = {
     apiConfigId: { icon: Code2, color: BINDING_ACCENTS.api },
@@ -92,6 +93,7 @@ const AUX_FIELD_VISUALS: Record<AuxBindingField, { icon: LucideIcon; color: stri
     reasoningTranslateApiConfigId: { icon: Languages, color: BINDING_ACCENTS.voice },
     qaApiConfigId: { icon: Wrench, color: BINDING_ACCENTS.api },
     chatScheduleApiConfigId: { icon: CalendarDays, color: BINDING_ACCENTS.preset },
+    danmakuApiConfigId: { icon: MessageSquareText, color: BINDING_ACCENTS.api },
 };
 
 const APP_OVERRIDE_COLORS = CONTENT_APP_ACCENTS;
@@ -259,6 +261,10 @@ export function BindingManager() {
             }
             if (prev.qaApiConfigId && !validSets.api.has(prev.qaApiConfigId)) {
                 next.qaApiConfigId = undefined;
+                dirty = true;
+            }
+            if (prev.danmakuApiConfigId && !validSets.api.has(prev.danmakuApiConfigId)) {
+                next.danmakuApiConfigId = undefined;
                 dirty = true;
             }
             if (dirty) {
@@ -492,6 +498,7 @@ export function BindingManager() {
             case "reasoningTranslateApiConfigId": return "用于翻译思考过程（思维链）内容";
             case "qaApiConfigId": return "用于工坊答疑、诊断与内容开发";
             case "chatScheduleApiConfigId": return "用于从聊天对话中提取日程与约定";
+            case "danmakuApiConfigId": return "仅用于弹幕面板的「刷新」生成弹幕";
         }
     };
 
@@ -503,6 +510,7 @@ export function BindingManager() {
             case "reasoningTranslateApiConfigId": return "思维链翻译 API";
             case "qaApiConfigId": return "工坊 API";
             case "chatScheduleApiConfigId": return "聊天日程 API";
+            case "danmakuApiConfigId": return "弹幕刷新 API";
         }
     };
 
@@ -1070,6 +1078,7 @@ export function BindingManager() {
                             {renderAuxSelect("qaApiConfigId", "工坊 API")}
                             {renderAuxSelect("reasoningTranslateApiConfigId", "思维链翻译 API")}
                             {renderAuxSelect("chatScheduleApiConfigId", "聊天日程 API")}
+                            {renderAuxSelect("danmakuApiConfigId", "弹幕刷新 API")}
                         </div>
                     </section>
                 </>

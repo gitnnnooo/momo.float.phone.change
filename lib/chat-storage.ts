@@ -77,6 +77,10 @@ export type ChatSession = {
     customCSS?: string;
     isMuted?: boolean;
     bilingualTranslationEnabled?: boolean;
+    /** 弹幕功能开关：未设置视为开启 */
+    danmakuEnabled?: boolean;
+    /** 自定义弹幕提示词；未设置时使用 danmaku-engine 的默认提示词 */
+    danmakuPrompt?: string;
     collapseBilingualTranslation?: boolean;
     /** 丢弃角色输出的无效表情包（名称不在角色表情包与内置表情中时直接滤除该消息） */
     discardInvalidStickers?: boolean;
@@ -282,6 +286,14 @@ export type ChatMessage = {
         meetingInviteAcceptResponse?: string;
         meetingInviteDeclineResponse?: string;
         meetingInviteResolvedAt?: string;
+        /** 给用户看的见面时间描述（如「今晚八点半」）。 */
+        meetingInviteMeetText?: string;
+        /** 从现在到见面的等待分钟数（数字，用于定时触发线下）。 */
+        meetingInviteWaitMinutes?: number;
+        /** 同意后计算出的见面触发时间戳（毫秒）。 */
+        meetingInviteFireAt?: number;
+        /** 已同意的见面被用户取消。 */
+        meetingInviteCancelled?: boolean;
         meetingInviteStorySessionId?: string;
         fileType?: "audio" | "image" | "video" | "file";
         fileName?: string;
@@ -359,24 +371,30 @@ export type MeetingInviteCardConfig = {
 
 export const DEFAULT_MEETING_INVITE_CONTRACT = [
     "当你确实希望与用户线下见面时，才输出一张邀请卡片；不要机械邀请，不要频繁邀请，每轮最多一次。",
+    "邀请一般有见面时间：可以是确定的（如今晚八点半）或估计的（如半小时后）。",
     "卡片内容必须结合当前语境与人设填写，按下面格式逐行输出：",
     "邀请人=<你的名字>",
     "标题=<你给用户的邀请标题>",
     "说明=<本次见面的具体说明>",
+    "见面时间=<给用户看的时间，例如 今晚八点半 / 明天中午 / 半小时后>",
+    "等待分钟=<从现在到见面大约还有多少分钟，纯数字，例如 30>",
     "同意反应=<用户同意后你会说的话>",
     "拒绝反应=<用户拒绝后你会说的话>",
 ].join("\n");
 
-export const DEFAULT_MEETING_INVITE_PREVIEW = "邀请人=江来汛\n标题=江来汛给你递来了一张心动邀请函💌\n说明=就在楼下车里，暖气打好了，想抱抱你、亲亲你，顺便带你吃宵夜\n同意反应=算你有良心！赶紧套好外套下楼，副驾驶已经给你留好了，抱不到五分钟谁也别想走！\n拒绝反应=宝宝你耍我呢……小狗真要在车里冻死了，你真忍心看我一个人在这受冻啊？\n状态=pending";
+export const DEFAULT_MEETING_INVITE_PREVIEW = "邀请人=江来汛\n标题=江来汛给你递来了一张心动邀请函💌\n说明=就在楼下车里，暖气打好了，想抱抱你、亲亲你，顺便带你吃宵夜\n见面时间=二十分钟后\n等待分钟=20\n同意反应=算你有良心！赶紧套好外套下楼，副驾驶已经给你留好了，抱不到五分钟谁也别想走！\n拒绝反应=宝宝你耍我呢……小狗真要在车里冻死了，你真忍心看我一个人在这受冻啊？\n状态=pending";
 
 export const DEFAULT_MEETING_INVITE_RENDER = `<style>
-*{box-sizing:border-box}body{margin:0;background:transparent;color:#47382d;font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}.card{padding:16px;border-radius:16px;background:linear-gradient(145deg,#fffaf2,#fff);border:1px solid rgba(160,120,76,.18);box-shadow:0 8px 24px rgba(82,58,34,.10)}.eyebrow{font-size:10px;letter-spacing:.16em;opacity:.56;margin-bottom:8px}.title{display:block;font-size:15px;line-height:1.45}.desc{margin:7px 0 14px;font-size:12px;opacity:.65}.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.actions button{border-radius:10px;padding:9px 8px;font:inherit}.decline{border:1px solid rgba(71,56,45,.16);background:rgba(255,255,255,.72);color:inherit}.accept{border:0;background:#4b4038;color:#fff}.result{font-size:12px;opacity:.72}
+*{box-sizing:border-box}body{margin:0;background:transparent;color:#47382d;font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}.card{position:relative;padding:76px 16px 16px;border-radius:12px;overflow:hidden;background:rgba(255,252,246,.55);border:1px solid rgba(255,255,255,.7);box-shadow:0 12px 30px rgba(82,58,34,.16),inset 0 1px 0 rgba(255,255,255,.8);backdrop-filter:blur(18px) saturate(160%);-webkit-backdrop-filter:blur(18px) saturate(160%)}.card::before{content:"";position:absolute;top:0;left:0;right:0;height:64px;background:linear-gradient(180deg,rgba(255,255,255,.72),rgba(255,255,255,.28));border-bottom:1px solid rgba(160,120,76,.14);clip-path:polygon(0 0,100% 0,50% 100%);pointer-events:none}.card::after{content:"❤";position:absolute;top:64px;left:50%;transform:translate(-50%,-50%);width:32px;height:32px;border-radius:50%;background:#b6544a;color:#fff;font-size:13px;line-height:32px;text-align:center;box-shadow:0 4px 10px rgba(120,40,30,.35),inset 0 1px 0 rgba(255,255,255,.4);pointer-events:none}.eyebrow{font-size:10px;letter-spacing:.16em;opacity:.56;margin-bottom:8px}.title{display:block;font-size:15px;line-height:1.45}.desc{margin:7px 0 14px;font-size:12px;opacity:.65}.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.actions button{border-radius:10px;padding:6px 8px;font-size:12px}.decline{border:1px solid rgba(255,255,255,.7);background:rgba(255,255,255,.42);color:inherit}.accept{border:1px solid rgba(255,255,255,.4);background:rgba(75,64,56,.82);color:#fff}.result{font-size:12px;opacity:.72}
 </style>
-<section class="card"><div class="eyebrow">OFFLINE INVITATION</div><strong id="title" class="title"></strong><p id="desc" class="desc"></p><div id="actions" class="actions"><button class="decline" data-meeting-action="decline">不同意（不要见面）</button><button class="accept" data-meeting-action="accept">同意</button></div><div id="result" class="result" hidden></div></section>
+<section class="card"><div class="eyebrow">OFFLINE INVITATION</div><strong id="title" class="title"></strong><p id="desc" class="desc"></p><div id="actions" class="actions"><button class="decline" data-meeting-action="decline">拒绝</button><button class="accept" data-meeting-action="accept">接受</button></div><div id="result" class="result" hidden></div></section>
 <script>
 const data={};for(const line of (window.STATUS_RAW||'').split(/\\n+/)){const i=line.indexOf('=');if(i>0)data[line.slice(0,i).trim()]=line.slice(i+1).trim()}
-document.getElementById('title').textContent=data['标题']||((data['邀请人']||'他')+'想邀请你见面，是否同意？');document.getElementById('desc').textContent=data['说明']||'';const status=data['状态']||'pending';if(status!=='pending'){document.getElementById('actions').hidden=true;const result=document.getElementById('result');result.hidden=false;result.textContent=status==='accepted'?(data['同意反应']||'已同意，正在进入见面剧情'):(data['拒绝反应']||'已选择不见面')}
+document.getElementById('title').textContent=(data['标题']||((data['邀请人']||'他')+'想邀请你见面，是否同意？')).replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu,'').trim();document.getElementById('desc').textContent=data['说明']||'';const status=data['状态']||'pending';if(status!=='pending'){document.getElementById('actions').hidden=true;const result=document.getElementById('result');result.hidden=false;result.textContent=status==='accepted'?(data['同意反应']||'已同意，正在进入见面剧情'):(data['拒绝反应']||'已选择不见面')}
 </script>`;
+
+/** 系统内置邀请卡片的样式：原生 React 卡片与设置页「系统内置卡片」预览共用。 */
+export const NATIVE_MEETING_INVITE_CSS = `.meeting-invite-card{position:relative;width:250px;max-width:72vw;padding:76px 16px 16px;border-radius:12px;overflow:hidden;background:rgba(255,252,246,.55);border:1px solid rgba(255,255,255,.7);box-shadow:0 12px 30px rgba(82,58,34,.16),inset 0 1px 0 rgba(255,255,255,.8);color:#47382d;backdrop-filter:blur(18px) saturate(160%);-webkit-backdrop-filter:blur(18px) saturate(160%)}.meeting-invite-card::before{content:"";position:absolute;top:0;left:0;right:0;height:64px;background:linear-gradient(180deg,rgba(255,255,255,.72),rgba(255,255,255,.28));border-bottom:1px solid rgba(160,120,76,.14);clip-path:polygon(0 0,100% 0,50% 100%);pointer-events:none}.meeting-invite-card::after{content:"❤";position:absolute;top:64px;left:50%;transform:translate(-50%,-50%);width:32px;height:32px;border-radius:50%;background:#b6544a;color:#fff;font-size:13px;line-height:32px;text-align:center;box-shadow:0 4px 10px rgba(120,40,30,.35),inset 0 1px 0 rgba(255,255,255,.4);pointer-events:none}.meeting-invite-eyebrow{font-size:11px;letter-spacing:.16em;opacity:.56;margin-bottom:8px}.meeting-invite-title{display:block;font-size:15px;line-height:1.45}.meeting-invite-desc{margin:7px 0 14px;font-size:12px;opacity:.65}.meeting-invite-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.meeting-invite-actions button{border-radius:10px;padding:6px 8px;font-size:12px}.meeting-invite-decline{border:1px solid rgba(255,255,255,.7);background:rgba(255,255,255,.42);color:inherit}.meeting-invite-accept{border:1px solid rgba(255,255,255,.4);background:rgba(75,64,56,.82);color:#fff}.meeting-invite-result{padding-top:3px;font-size:12px;opacity:.72}`;
 
 export function resolveMeetingInviteCardConfig(settings?: ChatAppSettings): MeetingInviteCardConfig {
     const raw = settings?.meetingInviteCard;
@@ -398,6 +416,10 @@ export type ChatAppSettings = {
     globalChatCustomCSS?: string;
     /** 全局私聊的邀请见面卡片输出契约与沙盒渲染。 */
     meetingInviteCard?: MeetingInviteCardConfig;
+    /** 是否允许角色主动发送邀请见面卡片（默认 true；关闭后不再向提示词注入邀请契约）。 */
+    meetingInviteEnabled?: boolean;
+    /** 同意邀请卡片后进入的场景：story=剧情线下；chat=聊天室线下（默认 story）。 */
+    meetingInviteAcceptMode?: "story" | "chat";
     /** 私聊默认传入的最近图片数量；单独会话设置优先 */
     globalVisionImagePromptLimit?: number;
     globalChineseThinkingPromptEnabled?: boolean;

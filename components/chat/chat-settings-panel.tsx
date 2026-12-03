@@ -68,6 +68,7 @@ import { CHAT_SESSION_CSS_EXAMPLE } from "@/lib/css-examples";
 import { Toggle, Input } from "@/components/ui/form";
 import { PageShell } from "@/components/ui/page-shell";
 import { normalizeChineseThinkingPromptLength } from "@/lib/chinese-thinking-prompt";
+import { DEFAULT_DANMAKU_PROMPT } from "@/lib/danmaku-engine";
 
 // 自定义状态栏预填模板：微博主页（契约=「状态栏」章节整段正文，含【逻辑】【格式】与包裹要求）
 // 预览用的默认示例数据：契约没有自带示例时兜底，字段与下面的微博模板对应
@@ -442,6 +443,11 @@ export function ChatSettingsPanel({
     const [visionImagePromptLimit, setVisionImagePromptLimit] = useState(() => resolveVisionImagePromptLimit(session));
     const [visionLimitUsesGlobal, setVisionLimitUsesGlobal] = useState(session.visionImagePromptLimitUsesGlobal !== false);
     const [bilingualTranslationEnabled, setBilingualTranslationEnabled] = useState(session.bilingualTranslationEnabled !== false);
+    // 弹幕：按会话保存开关与自定义提示词，未设置时默认开启/使用默认提示词
+    const [danmakuEnabled, setDanmakuEnabled] = useState(session.danmakuEnabled !== false);
+    const [danmakuPrompt, setDanmakuPrompt] = useState(session.danmakuPrompt || DEFAULT_DANMAKU_PROMPT);
+    const [danmakuPromptDraft, setDanmakuPromptDraft] = useState(session.danmakuPrompt || DEFAULT_DANMAKU_PROMPT);
+    const [editingDanmakuPrompt, setEditingDanmakuPrompt] = useState(false);
     const [offlineSummaryRetry, setOfflineSummaryRetry] = useState(session.offlineSummaryRetry !== false);
     const [collapseBilingualTranslation, setCollapseBilingualTranslation] = useState(session.collapseBilingualTranslation !== false);
     const [discardInvalidStickers, setDiscardInvalidStickers] = useState(session.discardInvalidStickers === true);
@@ -936,6 +942,17 @@ export function ChatSettingsPanel({
             offlineBilingualTranslationPrompt: offlineBilingualPromptDraft,
         });
         setEditingBilingualPrompt(false);
+    };
+
+    const openDanmakuPromptEditor = () => {
+        setDanmakuPromptDraft(danmakuPrompt || DEFAULT_DANMAKU_PROMPT);
+        setEditingDanmakuPrompt(true);
+    };
+
+    const saveDanmakuPromptDraft = () => {
+        setDanmakuPrompt(danmakuPromptDraft);
+        updateSession({ danmakuPrompt: danmakuPromptDraft });
+        setEditingDanmakuPrompt(false);
     };
 
     const handleImageUpload = async (
@@ -1459,6 +1476,34 @@ export function ChatSettingsPanel({
                             </>
                         )}
                         <div className="menu-item">
+                            <ChatInfoIcon icon={MessageSquare} color={CONTENT_APP_ACCENTS.chat} />
+                            <div className="menu-label-group">
+                                <span className="menu-label">弹幕</span>
+                                <span className="menu-desc">AI 回复时附带观众弹幕</span>
+                            </div>
+                            <div className="menu-right">
+                                <Toggle
+                                    checked={danmakuEnabled}
+                                    onChange={c => {
+                                        setDanmakuEnabled(c);
+                                        updateSession({ danmakuEnabled: c });
+                                    }}
+                                />
+                            </div>
+                        </div>
+                        <button className="menu-item" onClick={openDanmakuPromptEditor}>
+                            <ChatInfoIcon icon={MessageSquare} color={BINDING_ACCENTS.memory} />
+                            <div className="menu-label-group">
+                                <span className="menu-label">弹幕提示词</span>
+                            </div>
+                            <div className="menu-right">
+                                <span className="menu-desc mr-1">
+                                    {danmakuPrompt === DEFAULT_DANMAKU_PROMPT ? "默认" : "已自定义"}
+                                </span>
+                                <ChevronRight size={16} />
+                            </div>
+                        </button>
+                        <div className="menu-item">
                             <ChatInfoIcon icon={Smile} color={BINDING_ACCENTS.preset} />
                             <div className="menu-label-group">
                                 <span className="menu-label">丢弃无效表情包</span>
@@ -1545,16 +1590,6 @@ export function ChatSettingsPanel({
 
                 {/* Backgrounds & UI */}
                 <div className="menu-group">
-                    <div className="menu-item">
-                        <ChatInfoIcon icon={Sparkles} color={BINDING_ACCENTS.preset} />
-                        <div className="menu-label-group"><span className="menu-label">消息界面风格</span><span className="menu-desc">青椒暖色磨砂</span></div>
-                        <span className="menu-desc">青椒</span>
-                    </div>
-                    <div className="menu-item">
-                        <ChatInfoIcon icon={Sparkles} color={BINDING_ACCENTS.preset} />
-                        <div className="menu-label-group"><span className="menu-label">气泡美化</span><span className="menu-desc">普通实色气泡</span></div>
-                        <span className="menu-desc">普通气泡</span>
-                    </div>
                     <label className="menu-item">
                         <ChatInfoIcon icon={ImageIcon} color={BINDING_ACCENTS.api} />
                         <div className="menu-label-group"><span className="menu-label">聊天背景</span></div>
@@ -1920,6 +1955,38 @@ export function ChatSettingsPanel({
                                 取消
                             </button>
                             <button onClick={saveBilingualPromptDraft} className="ui-btn ui-btn-success flex-1">
+                                保存
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Modal: Danmaku Prompt */}
+            {editingDanmakuPrompt && (
+                <div className="modal-overlay">
+                    <div className="modal-dialog chat-bilingual-prompt-dialog">
+                        <div className="ts-17 font-semibold text-center text-[var(--c-text)]">弹幕提示词</div>
+                        <div className="chat-bilingual-prompt-stack">
+                            <div className="chat-bilingual-prompt-section">
+                                <textarea
+                                    className="ui-input chat-bilingual-prompt-textarea chat-bilingual-prompt-textarea--split"
+                                    value={danmakuPromptDraft}
+                                    onChange={e => setDanmakuPromptDraft(e.target.value)}
+                                />
+                            </div>
+                        </div>
+                        <div className="flex gap-3 w-full">
+                            <button
+                                onClick={() => setDanmakuPromptDraft(DEFAULT_DANMAKU_PROMPT)}
+                                className="ui-btn ui-btn-outline flex-1"
+                            >
+                                恢复默认
+                            </button>
+                            <button onClick={() => setEditingDanmakuPrompt(false)} className="ui-btn ui-btn-ghost flex-1">
+                                取消
+                            </button>
+                            <button onClick={saveDanmakuPromptDraft} className="ui-btn ui-btn-success flex-1">
                                 保存
                             </button>
                         </div>

@@ -59,6 +59,9 @@ export function cleanStreamText(raw: string, options?: { stripXmlTags?: readonly
     // 单边开标签（还没闭合）也剥掉，避免预览里露出协议残片
     text = text.replace(/\[状态栏\][\s\S]*?$/gi, "");
     text = text.replace(/\[内心\][\s\S]*?$/gi, "");
+    // 弹幕块随正文一起生成，但只进弹幕面板：预览阶段同样整块隐藏（含未闭合的开标签）
+    text = text.replace(/<danmaku\b[^>]*>[\s\S]*?<\/danmaku\s*>/gi, "");
+    text = text.replace(/<danmaku\b[^>]*>[\s\S]*$/gi, "");
     // 工具指令参数允许嵌套数组、括号及字符串里的 ]，复用项目统一解析器，不能用 [^]] 截断。
     text = stripTextToolDirectives(text);
     const incompleteTool = text.match(TOOL_DIRECTIVE_START_RE);

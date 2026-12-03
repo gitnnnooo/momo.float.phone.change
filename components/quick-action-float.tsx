@@ -7,7 +7,6 @@ import { CHAT_APP_SETTINGS_UPDATED_EVENT, loadChatAppSettings } from "@/lib/chat
 import {
     getFloatingDockState,
     subscribeFloatingDockState,
-    expandFloatingDock,
     collapseFloatingDock,
     setFloatingDockAnchor,
     setActiveFloatingTool,
@@ -34,7 +33,7 @@ import { determineBaseUrl, simpleLLMCall } from "@/lib/api-helpers";
 import { generateEmbedding, isEmbeddingModelName } from "@/lib/memory-embedding";
 
 type QuickScope = "global" | "character";
-type FloatingPosition = { left: number; top: number };
+type FloatingPosition = { left: number; top: number; side?: "left" | "right" };
 type PopoverPosition = { left: number; top: number };
 type FloatingDragState = {
     pointerId: number;
@@ -65,6 +64,28 @@ function getStatusSafeTop(element: HTMLElement): number {
 }
 
 const QUICK_ACTION_SECTIONS_KEY = "ai_phone_quick_action_sections_v1";
+/** 悬浮键自己的贴边坐标：不开「悬浮停靠」时也要记住位置，重启浏览器后回到原位 */
+const QUICK_ACTION_POSITION_KEY = "ai_phone_quick_action_position_v1";
+
+function loadQuickActionPosition(): FloatingPosition | null {
+    if (typeof window === "undefined") return null;
+    try {
+        const raw = window.localStorage.getItem(QUICK_ACTION_POSITION_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as { left?: unknown; top?: unknown; side?: unknown };
+        if (typeof parsed?.left === "number" && typeof parsed?.top === "number") {
+            return {
+                left: parsed.left,
+                top: parsed.top,
+                side: parsed.side === "left" || parsed.side === "right" ? parsed.side : undefined,
+            };
+        }
+    } catch {
+        // 忽略读取失败
+    }
+    return null;
+}
+
 type QuickSectionId = "textApi" | "imageApi" | "worldBook";
 type QuickSectionState = Record<QuickSectionId, boolean>;
 
@@ -103,17 +124,24 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
     const imageBusyRef = useRef(false);
     const [imageStatuses, setImageStatuses] = useState<Record<string, { success: boolean; message: string }>>({});
     const [imagePreview, setImagePreview] = useState<{ key: string; url: string } | null>(null);
-    const [floatingPosition, setFloatingPosition] = useState<FloatingPosition | null>(null);
+    const [floatingPosition, setFloatingPosition] = useState<FloatingPosition | null>(loadQuickActionPosition);
     const [popoverPosition, setPopoverPosition] = useState<PopoverPosition | null>(null);
     const [draggingFloatingButton, setDraggingFloatingButton] = useState(false);
     const [floatingDockEnabled, setFloatingDockEnabled] = useState(false);
     const [promptViewerEnabled, setPromptViewerEnabled] = useState(false);
+    /** 自己这一条悬浮键贴的边，与提示词查看器各自独立，互不牵连 */
+    const [quickDockSide, setQuickDockSide] = useState<"left" | "right">("right");
     const [sectionOpen, setSectionOpen] = useState<QuickSectionState>(loadQuickSectionState);
     const dockState = useSyncExternalStore(subscribeFloatingDockState, getFloatingDockState, getFloatingDockState);
     const layerRef = useRef<HTMLDivElement | null>(null);
     const floatingButtonRef = useRef<HTMLButtonElement | null>(null);
     const floatingDragRef = useRef<FloatingDragState | null>(null);
+    const floatingPositionRef = useRef<FloatingPosition | null>(floatingPosition);
     const suppressFloatingClickRef = useRef(false);
+
+    useLayoutEffect(() => {
+        floatingPositionRef.current = floatingPosition;
+    }, [floatingPosition]);
 
     const handleClose = useCallback(() => {
         setOpen(false);
@@ -211,13 +239,33 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
 
     // 贴边坐标是按像素持久化的，换了视口尺寸要先夹回屏幕内，否则球可能落在屏幕外碰不到
     useLayoutEffect(() => {
-        if (!floatingDockEnabled) return;
         const layer = layerRef.current;
         if (!layer) return;
         const apply = () => {
             const rect = layer.getBoundingClientRect();
-            // 两个悬浮键都是 15px 宽的贴边条，按长条尺寸重新吸附
-            clampFloatingDockAnchor(rect.width, rect.height, { size: 15, edge: 0 });
+            if (!(rect.width > 0 && rect.height > 0)) return;
+            if (floatingDockEnabled) {
+                // 两个悬浮键都是 15px 宽的贴边条，按长条尺寸重新吸附
+                clampFloatingDockAnchor(rect.width, rect.height, { size: 15, edge: 0 });
+                return;
+            }
+            // 未开启停靠：按恢复出来的像素坐标重新贴边、夹回视口
+            const pos = floatingPositionRef.current;
+            if (!pos) return;
+            const barWidth = floatingButtonRef.current?.offsetWidth || 15;
+            const barHeight = floatingButtonRef.current?.offsetHeight || 56;
+            const left = pos.left + barWidth / 2 < rect.width / 2 ? 0 : Math.max(0, rect.width - barWidth);
+            const top = Math.min(Math.max(pos.top, 12), Math.max(12, rect.height - barHeight - 12));
+            const side: "left" | "right" = left === 0 ? "left" : "right";
+            if (left === pos.left && top === pos.top && side === pos.side) return;
+            const next = { left, top, side };
+            floatingPositionRef.current = next;
+            setFloatingPosition(next);
+            try {
+                window.localStorage.setItem(QUICK_ACTION_POSITION_KEY, JSON.stringify(next));
+            } catch {
+                // 忽略存储失败
+            }
         };
         apply();
         window.addEventListener("resize", apply);
@@ -235,12 +283,10 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
         const buttonRect = button.getBoundingClientRect();
         const posAnchor = (draggingFloatingButton && floatingPosition)
             ? floatingPosition
-            : (dockState.anchorPosition)
-                ? dockState.anchorPosition
-                : (floatingPosition ?? {
-                    left: buttonRect.left - rect.left,
-                    top: buttonRect.top - rect.top,
-                });
+            : (floatingPosition ?? {
+                left: buttonRect.left - rect.left,
+                top: buttonRect.top - rect.top,
+            });
         const width = Math.min(344, rect.width - 32);
         const statusSafeTop = getStatusSafeTop(layer);
         const estimatedHeight = Math.min(560, Math.max(0, rect.height - statusSafeTop - 12));
@@ -251,7 +297,7 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
             left: Math.min(Math.max(12, left), Math.max(12, rect.width - width - 12)),
             top: Math.min(Math.max(statusSafeTop, top), maxTop),
         });
-    }, [open, floatingPosition, dockState.anchorPosition, draggingFloatingButton]);
+    }, [open, floatingPosition, draggingFloatingButton]);
 
     const currentSlot: BindingSlot = useMemo(() => {
         if (scope === "global") return config.globalDefaults || {};
@@ -483,16 +529,10 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
     }
 
     function handleFloatingPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
-        const isDual = floatingDockEnabled && promptViewerEnabled && enabled;
-        const isQuickPrimary = !isDual || dockState.primaryTool === "quick-action";
-        if (dockState.isExpanded || (isDual && !isQuickPrimary)) {
-            // 展开挑选模式、或并非当前停靠的主球时，不接受拖拽
-            return;
-        }
         event.stopPropagation();
         const button = event.currentTarget;
-        const anchor = isDual ? dockState.anchorPosition : null;
-        const bounds = getFloatingButtonBounds(button, (isDual && anchor) ? anchor : floatingPosition);
+        // 未拖拽时按实际渲染坐标起算：归位后横向由 CSS 贴边，像素坐标可能已经不准
+        const bounds = getFloatingButtonBounds(button, draggingFloatingButton ? floatingPosition : null);
         floatingDragRef.current = {
             pointerId: event.pointerId,
             startClientX: event.clientX,
@@ -522,10 +562,12 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
                 return;
             }
         }
-        setFloatingPosition({
-            left: clampFloatingPosition(drag.left + deltaX, drag.maxLeft),
-            top: clampFloatingPosition(drag.top + deltaY, drag.maxTop),
-        });
+        const top = clampFloatingPosition(drag.top + deltaY, drag.maxTop);
+        // 停靠状态下拖动只沿当前这条边上下滑动，横向始终贴边；松手时才按指针位置决定换边
+        const left = floatingDockEnabled
+            ? (quickDockSide === "left" ? 0 : drag.maxLeft + 12)
+            : clampFloatingPosition(drag.left + deltaX, drag.maxLeft);
+        setFloatingPosition({ left, top });
     }
 
     function handleFloatingPointerEnd(event: ReactPointerEvent<HTMLButtonElement>) {
@@ -534,18 +576,25 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
         event.stopPropagation();
         if (drag.moved) {
             suppressFloatingClickRef.current = true;
+            // Auto-snap to closest edge (left or right)
+            const bounds = getFloatingButtonBounds(event.currentTarget, floatingPosition);
+            const midX = bounds.parentWidth / 2;
+            const currentX = drag.left + (event.clientX - drag.startClientX);
+            const currentTop = drag.top + (event.clientY - drag.startClientY);
+            const isLeft = currentX < midX;
+            const barWidth = event.currentTarget.offsetWidth || 15;
+            const snappedLeft = isLeft ? 0 : Math.max(0, bounds.parentWidth - barWidth);
+            const snappedTop = clampFloatingPosition(currentTop, bounds.maxTop);
+            const newPos = { left: snappedLeft, top: snappedTop, side: isLeft ? "left" as const : "right" as const };
+            setFloatingPosition(newPos);
+            setQuickDockSide(isLeft ? "left" : "right");
+            // 无论是否开启停靠模式都记住位置，重启浏览器后回到原位
+            try {
+                window.localStorage.setItem(QUICK_ACTION_POSITION_KEY, JSON.stringify(newPos));
+            } catch {
+                // 忽略存储失败
+            }
             if (floatingDockEnabled) {
-                // Auto-snap to closest edge (left or right)
-                const bounds = getFloatingButtonBounds(event.currentTarget, floatingPosition);
-                const midX = bounds.parentWidth / 2;
-                const currentX = drag.left + (event.clientX - drag.startClientX);
-                const currentTop = drag.top + (event.clientY - drag.startClientY);
-                const isLeft = currentX < midX;
-                const barWidth = event.currentTarget.offsetWidth || 15;
-                const snappedLeft = isLeft ? 0 : Math.max(0, bounds.parentWidth - barWidth);
-                const snappedTop = clampFloatingPosition(currentTop, bounds.maxTop);
-                const newPos = { left: snappedLeft, top: snappedTop };
-                setFloatingPosition(newPos);
                 setFloatingDockAnchor({ ...newPos, dockSide: isLeft ? "left" : "right" });
                 if (!open) {
                     collapseFloatingDock();
@@ -574,13 +623,6 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
         }
 
         if (floatingDockEnabled) {
-            const isDual = promptViewerEnabled && enabled;
-            const isQuickPrimary = !isDual || dockState.primaryTool === "quick-action";
-            // Dual-ball mode: if currently docked as primary and not expanded, clicking expands both balls!
-            if (isDual && isQuickPrimary && dockState.isDocked && !dockState.isExpanded) {
-                expandFloatingDock();
-                return;
-            }
             setActiveFloatingTool("quick-action");
         }
 
@@ -616,39 +658,32 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
         ? { left: popoverPosition.left, top: popoverPosition.top }
         : undefined;
 
-    const isDual = floatingDockEnabled && promptViewerEnabled && enabled;
-    const isQuickPrimary = !isDual || dockState.primaryTool === "quick-action";
     const isPromptViewerActive = floatingDockEnabled && promptViewerEnabled && dockState.activeTool === "prompt-viewer";
 
-    const isHiddenBehind = isDual && !isQuickPrimary && !open && !dockState.isExpanded;
-    const isDocked = floatingDockEnabled && !open && (
-        isQuickPrimary ? (dockState.isDocked && !draggingFloatingButton) : false
-    );
+    // 快捷操作与提示词查看器各自独立悬浮，不再合并成双条停靠组
+    const isDocked = floatingDockEnabled && !open && dockState.isDocked && !draggingFloatingButton;
     const isOpen = open;
-    const isExpanded = floatingDockEnabled && !open && dockState.isExpanded;
-    const isPaired = isDual && !isQuickPrimary && !open && dockState.isExpanded;
-    const dockSide = dockState.dockSide;
-    const anchor = isDual ? dockState.anchorPosition : null;
+    const dockSide = quickDockSide;
 
     const buttonClass = [
         "prompt-viewer-float-button",
         "quick-action-float-button",
-        isHiddenBehind ? "is-hidden-behind" : "",
         isDocked ? "is-docked" : "",
         isOpen ? "is-open" : "",
-        isExpanded ? "is-expanded" : "",
-        isPaired ? "is-paired" : "",
     ].filter(Boolean).join(" ");
 
+    // 归位后的横向位置交给 CSS 贴边（data-dock-side），不再依赖像素 left：
+    // 不同浏览器量出的容器宽度/缩放有细微差异，px 坐标会差几像素导致贴不到边。
+    const restSide: "left" | "right" | undefined = floatingPosition?.side ?? (floatingDockEnabled ? dockSide : undefined);
+
     let buttonStyle: CSSProperties | undefined;
-    if (draggingFloatingButton && floatingPosition) {
-        buttonStyle = { left: floatingPosition.left, top: floatingPosition.top };
-    } else if (isDual && anchor) {
-        buttonStyle = { left: anchor.left, top: anchor.top };
-    } else if (floatingPosition) {
-        buttonStyle = { left: floatingPosition.left, top: floatingPosition.top };
-    } else if (isDual) {
-        buttonStyle = { bottom: 148, right: 18 };
+    if (floatingPosition) {
+        buttonStyle = floatingPosition.side
+            ? { top: floatingPosition.top }
+            : { left: floatingPosition.left, top: floatingPosition.top };
+    } else if (promptViewerEnabled) {
+        // 两个悬浮键同时开启时默认上下排布，避免叠在同一个位置
+        buttonStyle = { top: "calc(50% + 76px)" };
     }
     if (isPromptViewerActive) {
         buttonStyle = { ...buttonStyle, display: "none" };
@@ -663,9 +698,9 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
                 aria-label="打开快捷操作"
                 aria-hidden={combined || undefined}
                 tabIndex={combined ? -1 : undefined}
-                data-positioned={(isDual ? !!anchor : !!floatingPosition) ? "" : undefined}
+                data-positioned={floatingPosition ? "" : undefined}
                 data-dragging={draggingFloatingButton ? "" : undefined}
-                data-dock-side={floatingDockEnabled ? dockSide : undefined}
+                data-dock-side={restSide}
                 onPointerDown={handleFloatingPointerDown}
                 onPointerMove={handleFloatingPointerMove}
                 onPointerUp={handleFloatingPointerEnd}

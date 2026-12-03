@@ -394,6 +394,8 @@ export type BindingConfig = {
     reasoningTranslateApiConfigId?: string;
     /** Auxiliary API: used to extract schedules/plans from chat conversations (global, not per-character) */
     chatScheduleApiConfigId?: string;
+    /** Auxiliary API: used only when refreshing danmaku in the chat room (global, not per-character) */
+    danmakuApiConfigId?: string;
 };
 
 // --- Chat Toolbox ---

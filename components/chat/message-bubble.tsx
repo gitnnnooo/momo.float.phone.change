@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef, useMemo, memo } from "react";
 import { findCustomStickerByName, resolveCustomStickerUrl } from "@/lib/custom-sticker-storage";
 import { isMediaStoreRef, loadMediaObjectUrl } from "@/lib/media-cache-storage";
 import { getChatImageFromIndexedDB } from "@/lib/chat-asset-storage";
-import { ChatMessage, createOrGetSession, loadChatAppSettings, resolveChatCharacterAvatar, resolveMeetingInviteCardConfig, updateMessageMediaStatus, updateMessageMediaData } from "@/lib/chat-storage";
+import { ChatMessage, createOrGetSession, loadChatAppSettings, resolveChatCharacterAvatar, resolveMeetingInviteCardConfig, updateMessageMediaStatus, updateMessageMediaData, NATIVE_MEETING_INVITE_CSS } from "@/lib/chat-storage";
 import { resolveContactCard } from "@/lib/contact-card";
 import { loadCharacters } from "@/lib/character-storage";
 import { CHAT_OPEN_SESSION_EVENT, dispatchOpenAddContact } from "@/lib/chat-notification-events";
@@ -50,6 +50,8 @@ interface MessageBubbleProps {
     onMusicPlay?: (title: string, artist?: string) => void;
     onActionSelect?: (text: string) => void;
     onMeetingInviteAction?: (msg: ChatMessage, action: "accept" | "decline") => void;
+    /** 在邀请详情里手动修改见面时间（分钟），用于系统生成的时间不合适时调整 */
+    onMeetingInviteTimeChange?: (msg: ChatMessage, waitMinutes: number, meetText: string) => void;
     displayContent?: string;
     defaultTranslationExpanded?: boolean;
     onFavoriteMedia?: (msg: ChatMessage) => void | Promise<void>;
@@ -98,7 +100,7 @@ function PluginKindBubble({ msg, kind }: { msg: ChatMessage; kind: string }) {
  * Renders a message bubble based on its mediaType.
  * Falls back to ReactMarkdown for plain text messages.
  */
-export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charName, userName, onSystemMessage, groupSize, onShowDetail, characterId, onMusicPlay, onActionSelect, onMeetingInviteAction, displayContent, defaultTranslationExpanded = false, onFavoriteMedia, quoteSource, voiceTextVisible = false, onToggleVoiceText }: MessageBubbleProps) {
+export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charName, userName, onSystemMessage, groupSize, onShowDetail, characterId, onMusicPlay, onActionSelect, onMeetingInviteAction, onMeetingInviteTimeChange, displayContent, defaultTranslationExpanded = false, onFavoriteMedia, quoteSource, voiceTextVisible = false, onToggleVoiceText }: MessageBubbleProps) {
     switch (msg.mediaType) {
         case "listening_invite":
             return <ListeningInviteCard msg={msg} />;
@@ -137,7 +139,7 @@ export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charNa
         case "audio":
             return <VoiceMessageBubble msg={msg} characterId={characterId} onUpdate={onUpdate} defaultTranslationExpanded={defaultTranslationExpanded} voiceTextVisible={voiceTextVisible} onToggleVoiceText={onToggleVoiceText} />;
         case "meeting_invite":
-            return <MeetingInviteBubble msg={msg} charName={charName} onAction={onMeetingInviteAction} />;
+            return <MeetingInviteBubble msg={msg} charName={charName} userName={userName} onAction={onMeetingInviteAction} onTimeChange={onMeetingInviteTimeChange} />;
         default: {
             // 聊天插件自定义消息类型：mediaType = "plugin:<kind>"，由注册插件渲染
             if (msg.mediaType?.startsWith("plugin:")) {
@@ -171,6 +173,10 @@ export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charNa
         if (prev.msg.mediaData?.imageGenerationStatus !== next.msg.mediaData?.imageGenerationStatus) return false;
         if (prev.msg.mediaData?.imageGenerationError !== next.msg.mediaData?.imageGenerationError) return false;
         if (prev.msg.mediaData?.meetingInviteStatus !== next.msg.mediaData?.meetingInviteStatus) return false;
+        // 见面时间/等待分钟/预约时间变化时必须重渲染，否则改完时间会显示旧值
+        if (prev.msg.mediaData?.meetingInviteMeetText !== next.msg.mediaData?.meetingInviteMeetText) return false;
+        if (prev.msg.mediaData?.meetingInviteWaitMinutes !== next.msg.mediaData?.meetingInviteWaitMinutes) return false;
+        if (prev.msg.mediaData?.meetingInviteFireAt !== next.msg.mediaData?.meetingInviteFireAt) return false;
         if (prev.msg.mediaData?.momentShare !== next.msg.mediaData?.momentShare) return false;
         if (prev.msg.mediaUrl !== next.msg.mediaUrl) return false;
     }
@@ -189,19 +195,45 @@ export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charNa
 function MeetingInviteBubble({
     msg,
     charName,
+    userName,
     onAction,
+    onTimeChange,
 }: {
     msg: ChatMessage;
     charName?: string;
+    userName?: string;
     onAction?: (msg: ChatMessage, action: "accept" | "decline") => void;
+    onTimeChange?: (msg: ChatMessage, waitMinutes: number, meetText: string) => void;
 }) {
     const status = msg.mediaData?.meetingInviteStatus || "pending";
+    const [detailOpen, setDetailOpen] = useState(false);
+    const [editingTime, setEditingTime] = useState(false);
+    const [draftMinutes, setDraftMinutes] = useState(() => msg.mediaData?.meetingInviteWaitMinutes ?? 30);
+    const timeCommittedRef = useRef(false);
+    // 原位编辑：回车或点卡片其他位置保存，Esc 放弃
+    const commitTimeChange = () => {
+        if (timeCommittedRef.current) return;
+        timeCommittedRef.current = true;
+        const minutes = Math.min(1440, Math.max(1, Math.round(Number(draftMinutes) || 30)));
+        setDraftMinutes(minutes);
+        onTimeChange?.(msg, minutes, `${minutes} 分钟后`);
+        setEditingTime(false);
+    };
+    const startTimeEditing = () => {
+        timeCommittedRef.current = false;
+        setDraftMinutes(msg.mediaData?.meetingInviteWaitMinutes ?? 30);
+        setEditingTime(true);
+    };
     const config = resolveMeetingInviteCardConfig(loadChatAppSettings());
     const inviter = msg.mediaData?.meetingInviteCharacterName || charName || "他";
-    const title = msg.mediaData?.meetingInviteTitle || `${inviter}想邀请你见面，是否同意？`;
+    // 标题里不再显示表情符号（模型常会额外塞一个 💌 之类的小图标）
+    const title = (msg.mediaData?.meetingInviteTitle || `${inviter}想邀请你见面，是否同意？`)
+        .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, "")
+        .trim();
     const description = msg.mediaData?.meetingInviteDescription || "同意后会自动建立新的剧情分线，并从这次见面开始。";
     const acceptResponse = msg.mediaData?.meetingInviteAcceptResponse || "已同意，正在进入见面剧情";
     const declineResponse = msg.mediaData?.meetingInviteDeclineResponse || "已选择不见面";
+    const meetTimeText = msg.mediaData?.meetingInviteMeetText?.trim() || "";
     const resolvedLabel = status === "accepted" ? acceptResponse : declineResponse;
     const storedRaw = msg.mediaData?.meetingInviteRaw?.trim();
     const raw = [
@@ -228,20 +260,122 @@ function MeetingInviteBubble({
         );
     }
     return (
-        <section className="meeting-invite-card" data-status={status}>
-            <style>{`.meeting-invite-card{width:250px;max-width:72vw;padding:16px;border-radius:16px;background:linear-gradient(145deg,#fffaf2,#fff);border:1px solid rgba(160,120,76,.18);box-shadow:0 8px 24px rgba(82,58,34,.10);color:#47382d}.meeting-invite-eyebrow{font-size:11px;letter-spacing:.16em;opacity:.56;margin-bottom:8px}.meeting-invite-title{display:block;font-size:15px;line-height:1.45}.meeting-invite-desc{margin:7px 0 14px;font-size:12px;opacity:.65}.meeting-invite-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.meeting-invite-actions button{border-radius:10px;padding:9px 8px}.meeting-invite-decline{border:1px solid rgba(71,56,45,.16);background:rgba(255,255,255,.72);color:inherit}.meeting-invite-accept{border:0;background:#4b4038;color:#fff}.meeting-invite-result{padding-top:3px;font-size:12px;opacity:.72}`}</style>
-            <div className="meeting-invite-eyebrow">OFFLINE INVITATION</div>
-            <strong className="meeting-invite-title">{title}</strong>
-            <p className="meeting-invite-desc">{description}</p>
-            {status === "pending" ? (
-                <div className="meeting-invite-actions">
-                    <button type="button" className="meeting-invite-decline" onClick={() => onAction?.(msg, "decline")}>不同意（不要见面）</button>
-                    <button type="button" className="meeting-invite-accept" onClick={() => onAction?.(msg, "accept")}>同意</button>
-                </div>
-            ) : (
-                <div className="meeting-invite-result">{resolvedLabel}</div>
+        <>
+            {/* 封面只保留信封外观，点开后再展示邀请详情与同意/不同意 */}
+            <section
+                className="meeting-invite-card meeting-invite-cover"
+                data-status={status}
+                role="button"
+                tabIndex={0}
+                aria-label="查看邀请详情"
+                onClick={() => setDetailOpen(true)}
+                onKeyDown={event => {
+                    if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        setDetailOpen(true);
+                    }
+                }}
+            >
+                <style>{NATIVE_MEETING_INVITE_CSS}</style>
+                <div className="meeting-invite-eyebrow">OFFLINE INVITATION</div>
+            </section>
+            {detailOpen && typeof document !== "undefined" && createPortal(
+                <div
+                    className="modal-overlay chat-invite-overlay"
+                    onClick={() => setDetailOpen(false)}
+                >
+                    {/* 详情用纸张样式：只保留标题、邀请内容与按钮，不再重复信封封面 */}
+                    <section className="meeting-invite-paper" data-status={status} onClick={event => {
+                        event.stopPropagation();
+                        // 点卡片其他位置：保存并退出编辑
+                        if (editingTime) commitTimeChange();
+                    }}>
+                        <style>{NATIVE_MEETING_INVITE_CSS}</style>
+                        {/* 牛皮纸信封 + 露出的白纸邀请函：抬头用户名字、中间内容、下方见面时间 */}
+                        <div className="meeting-invite-sheet">
+                            <span className="meeting-invite-clip" aria-hidden />
+                            {/* 四角花纹，模拟邀请函装饰边框 */}
+                            <span className="meeting-invite-ornament tl" aria-hidden>❧</span>
+                            <span className="meeting-invite-ornament tr" aria-hidden>❧</span>
+                            <span className="meeting-invite-ornament bl" aria-hidden>❧</span>
+                            <span className="meeting-invite-ornament br" aria-hidden>❧</span>
+                            <div className="meeting-invite-salutation">To：{userName || "你"}</div>
+                            <p className="meeting-invite-desc"><span className="meeting-invite-desc-text">{description}</span></p>
+                        {meetTimeText ? (
+                            editingTime ? (
+                                <div className="meeting-invite-meet-edit" onClick={event => event.stopPropagation()}>
+                                    <span className="meeting-invite-meet-edit-label">距现在</span>
+                                    <button
+                                        type="button"
+                                        className="meeting-invite-meet-step"
+                                        aria-label="减少"
+                                        onClick={() => setDraftMinutes(value => Math.max(1, (Number(value) || 1) - 5))}
+                                    >−</button>
+                                    <input
+                                        type="number"
+                                        min={1}
+                                        max={1440}
+                                        value={draftMinutes}
+                                        autoFocus
+                                        onFocus={event => event.currentTarget.select()}
+                                        onChange={event => setDraftMinutes(Number(event.target.value))}
+                                        onKeyDown={event => {
+                                            if (event.key === "Enter") {
+                                                event.preventDefault();
+                                                commitTimeChange();
+                                            } else if (event.key === "Escape") {
+                                                setEditingTime(false);
+                                            }
+                                        }}
+                                        className="meeting-invite-meet-input"
+                                    />
+                                    <button
+                                        type="button"
+                                        className="meeting-invite-meet-step"
+                                        aria-label="增加"
+                                        onClick={() => setDraftMinutes(value => Math.min(1440, (Number(value) || 0) + 5))}
+                                    >+</button>
+                                    <span className="meeting-invite-meet-edit-label">分钟后</span>
+                                </div>
+                            ) : (
+                                <p className="meeting-invite-meet">
+                                    time：
+                                    <span
+                                        className={status !== "declined" && onTimeChange ? "meeting-invite-meet-value" : undefined}
+                                        role={status !== "declined" && onTimeChange ? "button" : undefined}
+                                        tabIndex={status !== "declined" && onTimeChange ? 0 : undefined}
+                                        onClick={() => {
+                                            if (status === "declined" || !onTimeChange) return;
+                                            startTimeEditing();
+                                        }}
+                                        onKeyDown={event => {
+                                            if (status === "declined" || !onTimeChange) return;
+                                            if (event.key === "Enter" || event.key === " ") {
+                                                event.preventDefault();
+                                                startTimeEditing();
+                                            }
+                                        }}
+                                    >
+                                        {meetTimeText}
+                                    </span>
+                                </p>
+                            )
+                        ) : null}
+                        {status === "pending" ? (
+                            <div className="meeting-invite-actions">
+                                <button type="button" className="meeting-invite-decline" onClick={() => { onAction?.(msg, "decline"); setDetailOpen(false); }}>拒绝</button>
+                                <button type="button" className="meeting-invite-accept" onClick={() => { onAction?.(msg, "accept"); setDetailOpen(false); }}>接受</button>
+                            </div>
+                        ) : (
+                            <div className="meeting-invite-result">{resolvedLabel}</div>
+                        )}
+                            <span className="meeting-invite-stamp" aria-hidden>❤</span>
+                        </div>
+                    </section>
+                </div>,
+                (document.querySelector(".chat-room-wrapper") as HTMLElement | null) || document.body,
             )}
-        </section>
+        </>
     );
 }
 
