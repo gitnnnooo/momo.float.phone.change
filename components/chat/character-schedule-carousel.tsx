@@ -1,12 +1,21 @@
 "use client";
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { CalendarDays, ChevronDown } from "lucide-react";
 import { loadCalendarWeekPlan } from "@/lib/calendar-storage";
 import type { CalendarScheduleItem } from "@/lib/calendar-types";
 import { formatIsoDate, getWeekStartIso, timeToMinutes } from "@/lib/calendar-utils";
 
-const ROTATE_INTERVAL_MS = 5000;
+export type ScheduleMember = { id: string; name?: string };
+
+type ActiveScheduleEntry = {
+    /** 角色 id + 日程 id，避免不同角色同 id 冲突 */
+    key: string;
+    ownerId: string;
+    /** 群聊时显示在日程前的角色名 */
+    ownerName?: string;
+    item: CalendarScheduleItem;
+};
 
 function loadActiveScheduleItems(characterId: string, now: Date): CalendarScheduleItem[] {
     const today = formatIsoDate(now);
@@ -22,11 +31,42 @@ function loadActiveScheduleItems(characterId: string, now: Date): CalendarSchedu
     });
 }
 
-export function CharacterScheduleCarousel({ characterId, onHide, visible = true, onAvailabilityChange }: { characterId: string; onHide?: () => void; visible?: boolean; onAvailabilityChange?: (hasActive: boolean) => void }) {
-    const [items, setItems] = useState<CalendarScheduleItem[]>([]);
-    const [selectedId, setSelectedId] = useState<string | null>(null);
+/** 汇总多个角色当前进行中的日程（群聊时使用）；内容完全相同的日程合并为一条 */
+function loadActiveScheduleEntries(members: ScheduleMember[], now: Date): ActiveScheduleEntry[] {
+    const merged = new Map<string, { entry: ActiveScheduleEntry; ownerNames: string[] }>();
+    for (const member of members) {
+        for (const item of loadActiveScheduleItems(member.id, now)) {
+            // 相同的时间、标题、地点视为同一条日程（例如多个角色共同的安排）
+            const signature = [item.date, item.startTime, item.endTime, item.title, item.location || "", item.emoji || ""].join("|");
+            const existing = merged.get(signature);
+            if (existing) {
+                if (member.name && !existing.ownerNames.includes(member.name)) existing.ownerNames.push(member.name);
+                continue;
+            }
+            merged.set(signature, {
+                entry: { key: signature, ownerId: member.id, item },
+                ownerNames: member.name ? [member.name] : [],
+            });
+        }
+    }
+    const entries: ActiveScheduleEntry[] = [];
+    for (const { entry, ownerNames } of merged.values()) {
+        entries.push({
+            ...entry,
+            ownerName: members.length > 1 && ownerNames.length > 0 ? ownerNames.join("、") : undefined,
+        });
+    }
+    return entries.sort((a, b) => timeToMinutes(a.item.startTime) - timeToMinutes(b.item.startTime));
+}
+
+export function CharacterScheduleCarousel({ characterId, members, onHide, visible = true, onAvailabilityChange }: { characterId?: string; members?: ScheduleMember[]; onHide?: () => void; visible?: boolean; onAvailabilityChange?: (hasActive: boolean) => void }) {
+    const memberList = useMemo<ScheduleMember[]>(() => {
+        if (members && members.length > 0) return members;
+        return characterId ? [{ id: characterId }] : [];
+    }, [members, characterId]);
+    const [items, setItems] = useState<ActiveScheduleEntry[]>([]);
+    const [selectedKey, setSelectedKey] = useState<string | null>(null);
     const [expanded, setExpanded] = useState(false);
-    const [reducedMotion, setReducedMotion] = useState(false);
     const [isTruncated, setIsTruncated] = useState(false);
     const containerRef = useRef<HTMLDivElement>(null);
     const triggerRef = useRef<HTMLButtonElement>(null);
@@ -34,11 +74,11 @@ export function CharacterScheduleCarousel({ characterId, onHide, visible = true,
     const detailsId = useId();
 
     const refresh = useCallback(() => {
-        const nextItems = loadActiveScheduleItems(characterId, new Date());
+        const nextItems = loadActiveScheduleEntries(memberList, new Date());
         setItems(nextItems);
-        setSelectedId(current => nextItems.some(item => item.id === current) ? current : nextItems[0]?.id ?? null);
+        setSelectedKey(current => nextItems.some(item => item.key === current) ? current : nextItems[0]?.key ?? null);
         if (nextItems.length === 0) setExpanded(false);
-    }, [characterId]);
+    }, [memberList]);
 
     useEffect(() => {
         setExpanded(false);
@@ -69,16 +109,9 @@ export function CharacterScheduleCarousel({ characterId, onHide, visible = true,
         };
     }, [refresh]);
 
-    useEffect(() => {
-        const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-        const updatePreference = () => setReducedMotion(media.matches);
-        updatePreference();
-        media.addEventListener("change", updatePreference);
-        return () => media.removeEventListener("change", updatePreference);
-    }, []);
-
-    const selectedIndex = Math.max(0, items.findIndex(item => item.id === selectedId));
-    const currentItem = items[selectedIndex];
+    const selectedIndex = Math.max(0, items.findIndex(item => item.key === selectedKey));
+    const currentEntry = items[selectedIndex];
+    const currentItem = currentEntry?.item;
 
     useLayoutEffect(() => {
         const element = copyRef.current;
@@ -92,18 +125,6 @@ export function CharacterScheduleCarousel({ characterId, onHide, visible = true,
         observer.observe(element);
         return () => observer.disconnect();
     }, [currentItem, isTruncated]);
-
-    useEffect(() => {
-        if (expanded || reducedMotion || items.length <= 1) return;
-        const timer = window.setInterval(() => {
-            if (document.hidden) return;
-            setSelectedId(current => {
-                const index = items.findIndex(item => item.id === current);
-                return items[(index + 1 + items.length) % items.length].id;
-            });
-        }, ROTATE_INTERVAL_MS);
-        return () => window.clearInterval(timer);
-    }, [expanded, items, reducedMotion]);
 
     useEffect(() => {
         if (!expanded) return;
@@ -160,12 +181,29 @@ export function CharacterScheduleCarousel({ characterId, onHide, visible = true,
                 className="chat-schedule-trigger"
                 aria-expanded={expanded}
                 aria-controls={detailsId}
-                aria-label={`${expanded ? "收起" : "展开"}日程详情：${currentItem.title}${currentItem.location ? `，地点 ${currentItem.location}` : ""}`}
+                aria-label={items.length > 1
+                    ? `当前第 ${selectedIndex + 1} 条，共 ${items.length} 条；点击切换下一个日程，右侧箭头展开详情`
+                    : `${expanded ? "收起" : "展开"}日程详情：${currentEntry.ownerName ? `${currentEntry.ownerName}的` : ""}${currentItem.title}${currentItem.location ? `，地点 ${currentItem.location}` : ""}`}
                 onClick={(event) => {
+                    const target = event.target as Element;
                     // 点日历图标：隐藏整个日程条（标题栏会出现日历图标用于恢复）
-                    if (onHide && (event.target as Element).closest("[data-schedule-hide]")) {
+                    if (onHide && target.closest("[data-schedule-hide]")) {
                         setExpanded(false);
                         onHide();
+                        return;
+                    }
+                    // 点右侧箭头：展开/收起详情
+                    if (target.closest("[data-schedule-expand]")) {
+                        setExpanded(value => !value);
+                        return;
+                    }
+                    // 多条日程时，点日程条切换下一个（含群聊里不同角色）
+                    if (items.length > 1) {
+                        setExpanded(false);
+                        setSelectedKey(current => {
+                            const index = items.findIndex(item => item.key === current);
+                            return items[(index + 1 + items.length) % items.length].key;
+                        });
                         return;
                     }
                     setExpanded(value => !value);
@@ -175,7 +213,8 @@ export function CharacterScheduleCarousel({ characterId, onHide, visible = true,
                     <CalendarDays className="chat-schedule-icon" size={14} strokeWidth={1.8} aria-hidden="true" />
                 </span>
                 <span className="chat-schedule-live">进行中</span>
-                <span ref={copyRef} key={currentItem.id} className="chat-schedule-copy">
+                <span ref={copyRef} key={currentEntry.key} className="chat-schedule-copy">
+                    {currentEntry.ownerName && <span className="chat-schedule-owner">{currentEntry.ownerName}</span>}
                     <span className="chat-schedule-time">{currentItem.startTime}–{currentItem.endTime}</span>
                     {currentItem.emoji && <span className="chat-schedule-emoji" aria-hidden="true">{currentItem.emoji}</span>}
                     <span className="chat-schedule-summary">
@@ -191,8 +230,17 @@ export function CharacterScheduleCarousel({ characterId, onHide, visible = true,
                 {isTruncated && (
                     <span className="chat-schedule-ellipsis" aria-hidden="true"><i /><i /><i /></span>
                 )}
-                {items.length > 1 && <span className="chat-schedule-count">{selectedIndex + 1}/{items.length}</span>}
-                <ChevronDown className="chat-schedule-chevron" size={14} strokeWidth={1.8} aria-hidden="true" data-expanded={expanded || undefined} />
+                {items.length > 1 && <span className="chat-schedule-count" title="点击日程条切换下一条">{selectedIndex + 1}/{items.length}</span>}
+                <span
+                    className="chat-schedule-expand-hit"
+                    data-schedule-expand=""
+                    role="button"
+                    tabIndex={-1}
+                    aria-label={expanded ? "收起日程详情" : "展开日程详情"}
+                    title={expanded ? "收起日程详情" : "展开日程详情"}
+                >
+                    <ChevronDown className="chat-schedule-chevron" size={14} strokeWidth={1.8} aria-hidden="true" data-expanded={expanded || undefined} />
+                </span>
             </button>
 
             {expanded && (
@@ -202,6 +250,7 @@ export function CharacterScheduleCarousel({ characterId, onHide, visible = true,
                         <strong>{currentItem.title}</strong>
                     </div>
                     <dl>
+                        {currentEntry.ownerName && <div><dt>角色</dt><dd>{currentEntry.ownerName}</dd></div>}
                         <div><dt>日期</dt><dd>{currentItem.date} {currentItem.weekday}</dd></div>
                         <div><dt>时间</dt><dd>{currentItem.startTime}–{currentItem.endTime}</dd></div>
                         <div><dt>地点</dt><dd>{currentItem.location || "地点未定"}</dd></div>

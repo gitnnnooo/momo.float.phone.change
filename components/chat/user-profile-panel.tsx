@@ -1363,14 +1363,16 @@ function InlineMomentsSettings({ onBack }: { onBack: () => void }) {
                                     <div className="menu-right flex items-center gap-1">
                                         <input
                                             type="time"
-                                            className="border-none outline-none bg-transparent ts-13 text-[var(--c-text)]"
+                                            className="border-none outline-none bg-transparent text-[var(--c-text)]"
+                                            style={{ width: 56, flexShrink: 0, fontSize: 12 }}
                                             value={rule.start}
                                             onChange={e => updateCharSilenceTime(c.characterId, { start: e.target.value })}
                                         />
                                         <span className="ts-13 opacity-60">至</span>
                                         <input
                                             type="time"
-                                            className="border-none outline-none bg-transparent ts-13 text-[var(--c-text)]"
+                                            className="border-none outline-none bg-transparent text-[var(--c-text)]"
+                                            style={{ width: 56, flexShrink: 0, fontSize: 12 }}
                                             value={rule.end}
                                             onChange={e => updateCharSilenceTime(c.characterId, { end: e.target.value })}
                                         />

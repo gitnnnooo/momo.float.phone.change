@@ -141,7 +141,7 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
     const [status, setStatus] = useState<StatusRegionConfig>(() => getStatusRegionConfig(GLOBAL_CHAT_STATUS_REGION_ID, false));
     const [meetingInvite, setMeetingInvite] = useState<MeetingInviteCardConfig>(() => resolveMeetingInviteCardConfig(initial));
     const [meetingInviteEnabled, setMeetingInviteEnabled] = useState(initial.meetingInviteEnabled !== false);
-    const [meetingInviteAcceptMode, setMeetingInviteAcceptMode] = useState<"story" | "chat">(initial.meetingInviteAcceptMode === "chat" ? "chat" : "story");
+    const [meetingInviteAcceptMode, setMeetingInviteAcceptMode] = useState<"story" | "chat">(initial.meetingInviteAcceptMode === "story" ? "story" : "chat");
     const [globalThinkingEnabled, setGlobalThinkingEnabled] = useState(initial.globalChineseThinkingPromptEnabled === true);
     const [globalThinkingLength, setGlobalThinkingLength] = useState(() => normalizeChineseThinkingPromptLength(initial.globalChineseThinkingPromptLength));
     const thinkingLengthId = useId();

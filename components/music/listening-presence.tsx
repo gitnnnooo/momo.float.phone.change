@@ -104,11 +104,23 @@ export function ListeningPlayerPresence() {
     useEffect(() => setOpen(false), [room?.id]);
     if (!room) return null;
     const label = room.userJoined === false ? `${presence.name}的一起听` : room.status === "invited" ? `等待${presence.name}加入` : `和${presence.name}一起听`;
+    const endLabel = room.isGroup && room.userJoined === false ? "加入" : room.status === "invited" ? "取消" : room.isGroup ? "退出" : "结束";
+    const handleEnd = () => {
+        if (getListeningRoom()?.id !== room.id) return;
+        if (room.isGroup && room.userJoined === false) { joinGroupListeningAsUser(room.sessionId); setOpen(false); return; }
+        leaveListeningRoom(room.sessionId);
+        pushChatMessage({ sessionId: room.sessionId, role: "system", content: room.status === "invited" ? "用户取消了一起听邀请。" : room.isGroup ? "用户退出了一起听。" : "用户结束了一起听。" });
+        window.dispatchEvent(new CustomEvent("chat-messages-updated", { detail: { sessionId: room.sessionId } }));
+        setOpen(false);
+    };
     return <>
-        <button className="listening-player-presence" onClick={() => setOpen(true)} aria-label={label + "，查看成员"}>
-            <ListeningDuet userAvatar={presence.userAvatar} userName={presence.userName} avatar={presence.avatar} name={presence.name} joined={room.status === "joined"} playing={!!player?.isPlaying} />
-            <span className="listening-presence-copy"><strong>{label}</strong><small>{room.status === "joined" ? <ListeningDuration startedAt={room.startedAt} /> : "等待回应"}</small></span>
-        </button>
+        <div className="listening-player-presence">
+            <button className="listening-presence-trigger" onClick={() => setOpen(true)} aria-label={label + "，查看成员"}>
+                <ListeningDuet userAvatar={presence.userAvatar} userName={presence.userName} avatar={presence.avatar} name={presence.name} joined={room.status === "joined"} playing={!!player?.isPlaying} />
+                <span className="listening-presence-copy"><strong>{label}</strong><small>{room.status === "joined" ? <ListeningDuration startedAt={room.startedAt} /> : "等待回应"}</small></span>
+            </button>
+            <button className="listening-presence-end" onClick={handleEnd} aria-label={endLabel === "结束" ? "结束一起听" : endLabel}>{endLabel}</button>
+        </div>
         {open && <div className="listening-members-overlay" onClick={() => setOpen(false)} onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } }}>
             <div className="listening-members" role="dialog" aria-modal="true" aria-label="一起听成员" onClick={e => e.stopPropagation()} onKeyDown={e => {
                 if (e.key !== "Tab") return;
@@ -120,14 +132,7 @@ export function ListeningPlayerPresence() {
                 <header><strong>一起听</strong><button autoFocus aria-label="关闭成员面板" onClick={() => setOpen(false)}><X size={20} /></button></header>
                 <div className="listening-member"><span className="listening-member-avatar"><ListeningAvatar src={presence.userAvatar} name={presence.userName} /></span><span>{presence.userName}<small>{room.userJoined === false ? "尚未加入" : "你"}</small></span></div>
                 {room.isGroup ? presence.members.map(m => <div className="listening-member" key={m.characterId}><span className="listening-member-avatar"><ListeningAvatar src={m.avatar} name={m.name} /></span><span>{m.name}<small>{m.status === "joined" ? "一起听中" : m.status === "invited" ? "等待加入" : "暂未加入"}</small></span></div>) : <div className="listening-member"><span className="listening-member-avatar"><ListeningAvatar src={presence.avatar} name={presence.name} /></span><span>{presence.name}<small>{room.status === "invited" ? "邀请中" : player?.isPlaying ? "一起听中" : "音乐已暂停"}</small></span></div>}
-                <button className="listening-end" onClick={() => {
-                    if (getListeningRoom()?.id !== room.id) return;
-                    if (room.isGroup && room.userJoined === false) { joinGroupListeningAsUser(room.sessionId); setOpen(false); return; }
-                    leaveListeningRoom(room.sessionId);
-                    pushChatMessage({ sessionId: room.sessionId, role: "system", content: room.status === "invited" ? "用户取消了一起听邀请。" : room.isGroup ? "用户退出了一起听。" : "用户结束了一起听。" });
-                    window.dispatchEvent(new CustomEvent("chat-messages-updated", { detail: { sessionId: room.sessionId } }));
-                    setOpen(false);
-                }}>{room.isGroup && room.userJoined === false ? "加入一起听" : room.status === "invited" ? "取消邀请" : room.isGroup ? "退出一起听" : "结束一起听"}</button>
+                <button className="listening-end" onClick={handleEnd}>{room.isGroup && room.userJoined === false ? "加入一起听" : room.status === "invited" ? "取消邀请" : room.isGroup ? "退出一起听" : "结束一起听"}</button>
             </div>
         </div>}
     </>;

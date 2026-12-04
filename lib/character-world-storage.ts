@@ -366,8 +366,25 @@ export function deleteCharacterWorldRelation(groupId: string, relationId: string
     ));
 }
 
-export function getCharacterWorldGroupId(characterId: string): string | null {
-    return loadCharacterWorldGroups().find(group => group.memberIds.includes(characterId))?.id ?? null;
+/** 修改一条关系的标签；空标签视为无效，保持原样 */
+export function updateCharacterWorldRelationLabel(groupId: string, relationId: string, label: string): void {
+    const trimmedLabel = label.trim();
+    if (!trimmedLabel) return;
+    const now = new Date().toISOString();
+    saveCharacterWorldGroups(loadCharacterWorldGroups().map(group =>
+        group.id === groupId
+            ? {
+                ...group,
+                relations: group.relations.map(relation =>
+                    relation.id === relationId ? { ...relation, label: trimmedLabel } : relation
+                ),
+                updatedAt: now,
+            }
+            : group
+    ));
+}
+
+export function getCharacterWorldGroupId(characterId: string): string | null {    return loadCharacterWorldGroups().find(group => group.memberIds.includes(characterId))?.id ?? null;
 }
 
 export function getCharacterWorldGroup(characterId: string): CharacterWorldGroup | null {

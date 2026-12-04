@@ -7,6 +7,18 @@ import { getAudioBlob, markTrackPlayed } from "./music-storage";
 import { findPlayableMatch, getNeteaseLyrics, getNeteaseLyricData, getNeteasePlayUrl, getNeteasePlayInfo, getNeteaseSongDetail } from "./music-service";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import { registerMusicControlBridge } from "./music-control-bridge";
+import { getListeningPlayScope, clearListeningPlayScope, type ListeningPlayScope } from "./listening-play-scope";
+import { getListeningRoom, leaveListeningRoom } from "./listen-together";
+import { pushChatMessage } from "./chat-storage";
+
+/** 一起听的播放范围播完后：结束一起听并告知聊天 */
+function endListeningScope(scope: ListeningPlayScope) {
+    const room = getListeningRoom();
+    if (!room || room.id !== scope.roomId) return;
+    leaveListeningRoom(room.sessionId);
+    pushChatMessage({ sessionId: room.sessionId, role: "system", content: room.isGroup ? "用户退出了一起听。" : "用户结束了一起听。" });
+    window.dispatchEvent(new CustomEvent("chat-messages-updated", { detail: { sessionId: room.sessionId } }));
+}
 
 // ── Types ──
 
@@ -95,6 +107,8 @@ function persistQueue(q: MusicTrack[]): void {
 export function MusicProvider({ children }: { children: ReactNode }) {
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const blobUrlRef = useRef<string | null>(null);
+    const queueRef = useRef<MusicTrack[]>([]);
+    const loadAndPlayRef = useRef<((track: MusicTrack) => void) | null>(null);
 
     const [currentTrack, setCurrentTrack] = useState<MusicTrack | null>(null);
     const [isPlaying, setIsPlaying] = useState(false);
@@ -108,6 +122,7 @@ export function MusicProvider({ children }: { children: ReactNode }) {
 
     // Persist queue on change.
     useEffect(() => {
+        queueRef.current = queue;
         persistQueue(queue);
     }, [queue]);
 
@@ -178,6 +193,25 @@ export function MusicProvider({ children }: { children: ReactNode }) {
             setQueueRaw(q => {
                 if (q.length === 0) return q;
 
+                // 一起听范围：严格按范围顺序播放，播完最后一首自动结束一起听并停止
+                const scope = getListeningPlayScope();
+                if (scope) {
+                    const scopeIdx = prev ? scope.trackIds.indexOf(prev.id) : -1;
+                    if (scopeIdx >= 0) {
+                        if (scopeIdx < scope.trackIds.length - 1) {
+                            const scopedNext = q.find(t => t.id === scope.trackIds[scopeIdx + 1]) ?? null;
+                            if (scopedNext) setTimeout(() => loadAndPlay(scopedNext), 0);
+                            return q;
+                        }
+                        clearListeningPlayScope();
+                        endListeningScope(scope);
+                        setIsPlaying(false);
+                        return q;
+                    }
+                    // 用户改播了范围外的歌：仅清掉范围，不影响正常播放
+                    clearListeningPlayScope();
+                }
+
                 // Find current index
                 const idx = prev ? q.findIndex(t => t.id === prev.id) : -1;
 
@@ -225,16 +259,32 @@ export function MusicProvider({ children }: { children: ReactNode }) {
         cleanupBlobUrl();
         audio.pause();
 
+        /** 一起听范围内遇到不可播放的歌曲：跳到下一首；最后一首则结束一起听 */
+        const skipScopedTrack = (trackId: string): boolean => {
+            const scope = getListeningPlayScope();
+            if (!scope) return false;
+            const idx = scope.trackIds.indexOf(trackId);
+            if (idx < 0) return false;
+            if (idx < scope.trackIds.length - 1) {
+                const next = queueRef.current.find(t => t.id === scope.trackIds[idx + 1]);
+                if (next) { setTimeout(() => loadAndPlayRef.current?.(next), 0); return true; }
+            }
+            clearListeningPlayScope();
+            endListeningScope(scope);
+            setIsPlaying(false);
+            return true;
+        };
+
         // Netease tracks: fetch play URL from API
         if (track.id.startsWith("netease_")) {
             const nid = parseInt(track.id.replace("netease_", ""), 10);
             const playUrl = await getNeteasePlayUrl(nid);
-            if (!playUrl) return;
+            if (!playUrl) { skipScopedTrack(track.id); return; }
             audio.src = playUrl;
         } else {
             // Local tracks: load blob from IndexedDB
             const blob = await getAudioBlob(track.id);
-            if (!blob) return;
+            if (!blob) { skipScopedTrack(track.id); return; }
             const url = URL.createObjectURL(blob);
             blobUrlRef.current = url;
             audio.src = url;
@@ -257,6 +307,8 @@ export function MusicProvider({ children }: { children: ReactNode }) {
         setFloatDismissed(false);
         loadAndPlay(track);
     }, [loadAndPlay]);
+
+    useEffect(() => { loadAndPlayRef.current = loadAndPlay; }, [loadAndPlay]);
 
     /** Play from a direct URL (for online streaming) */
     const playUrl = useCallback((url: string, track: MusicTrack) => {

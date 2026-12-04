@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, Heart, MessageCircle, X, Send } from "lucide-react";
-import { requestMusicHome } from "@/lib/music-navigation";
+import { requestMusicHome, MUSIC_QUEUE_EVENT, consumeMusicQueueRequest } from "@/lib/music-navigation";
 import privateStyles from "./music-private.module.css";
 import { useMusicPlayer, type PlayMode } from "@/lib/music-context";
 import { createMusicListeningContext, parseTimedLyrics, lyricTimestamp, type MusicListeningContext, type TimedLyric } from "@/lib/music-listening";
@@ -80,6 +80,15 @@ export default function MusicPlayer() {
         (typeof window !== "undefined" && kvGet("music-player-style") === "vinyl") ? "vinyl" : "modern");
     const [showQueue, setShowQueue] = useState(false);
     const [showComments, setShowComments] = useState(false);
+
+    // 外部（聊天里的一起听卡片等）请求打开播放列表
+    useEffect(() => {
+        const onOpenQueue = () => setShowQueue(true);
+        window.addEventListener(MUSIC_QUEUE_EVENT, onOpenQueue);
+        if (consumeMusicQueueRequest()) setShowQueue(true);
+        return () => window.removeEventListener(MUSIC_QUEUE_EVENT, onOpenQueue);
+    }, []);
+
     const [artistView, setArtistView] = useState<{ id: number; name: string } | null>(null);
     const [palette, setPalette] = useState<CoverPalette>(DEFAULT_COVER_PALETTE);
     const [bgCfg, setBgCfg] = useState<MusicBgConfig>(() => loadMusicBg());

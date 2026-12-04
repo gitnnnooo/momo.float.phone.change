@@ -128,18 +128,19 @@ const iconStyle = (color: string): CSSProperties => ({
 
 type CollapsibleSectionKey = "breakdown" | "localProtection" | "mediaCleanup" | "storageSpace" | "exportImport" | "cloudBackup" | "moduleCleanup";
 
-const DATA_SECTIONS_STORAGE_KEY = "ai_phone_data_sections_collapsed_v1";
+// v2：默认从"全部折叠"改为"全部展开"，旧键作废一次，之后继续按用户操作记忆
+const DATA_SECTIONS_STORAGE_KEY = "ai_phone_data_sections_collapsed_v2";
 const DEFAULT_COLLAPSED_SECTIONS: Record<CollapsibleSectionKey, boolean> = {
-  breakdown: true,
-  localProtection: true,
-  mediaCleanup: true,
-  storageSpace: true,
-  exportImport: true,
-  cloudBackup: true,
-  moduleCleanup: true,
+  breakdown: false,
+  localProtection: false,
+  mediaCleanup: false,
+  storageSpace: false,
+  exportImport: false,
+  cloudBackup: false,
+  moduleCleanup: false,
 };
 
-/** 读取上次的折叠状态，默认全部折叠 */
+/** 读取上次的折叠状态，默认全部展开 */
 function loadCollapsedSections(): Record<CollapsibleSectionKey, boolean> {
   if (typeof window === "undefined") return DEFAULT_COLLAPSED_SECTIONS;
   try {
@@ -325,7 +326,7 @@ function buildRestartMessage(summary: string): string {
 
 export function DataManagement({ onNotice }: DataManagementProps) {
   const [snapshot, setSnapshot] = useState<DataSnapshot | null>(null);
-  // 各区块折叠状态记忆（默认全部折叠），写入 localStorage 供下次进入恢复
+  // 各区块折叠状态记忆（默认全部展开），写入 localStorage 供下次进入恢复
   const [collapsedSections, setCollapsedSections] = useState<Record<CollapsibleSectionKey, boolean>>(loadCollapsedSections);
 
   const toggleSection = (key: CollapsibleSectionKey) => {

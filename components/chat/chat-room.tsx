@@ -64,6 +64,8 @@ import { generateGroupChatCompletion, generateGroupOfflineChatCompletion, parseG
 import { appendChatOfflineTurn, clearChatOfflineTurns, deleteChatOfflineTurn, deleteChatOfflineTurnsFrom, extractThinkingTag, loadChatOfflineTurns, parseOfflineResponse, preserveChatOfflineSummaries, saveChatOfflineTurns, updateChatOfflineTurn, type ChatOfflineTurn } from "@/lib/chat-offline-storage";
 import { clearChatOfflineUnread, getChatOfflineUnread, incrementChatOfflineUnread } from "@/lib/chat-offline-unread";
 import { loadMeetingAppointments, makeMeetingAppointmentId, removeMeetingAppointment, saveMeetingAppointment, type MeetingAppointment } from "@/lib/meeting-appointment-storage";
+import { MEETING_OFFLINE_READY_EVENT } from "@/lib/meeting-appointment-service";
+import { OPEN_LISTENING_MUSIC_EVENT } from "@/lib/listen-together";
 import { clearChatOfflineDraft, clearChatOnlineDraft, loadChatOfflineDraft, loadChatOnlineDraft, saveChatOfflineDraft, saveChatOnlineDraft } from "@/lib/chat-draft-storage";
 import { applyDisplayRegex, applyEditRegex } from "@/lib/llm-prompt-assembler";
 import { scheduleFollowUp, cancelFollowUp, cancelBackgroundGeneration, isBackgroundReplyGenerating } from "@/lib/follow-up-service";
@@ -94,7 +96,9 @@ import {
     createPendingChatGeneratedImageData,
     generateAndApplyChatGeneratedImage,
     isPendingChatGeneratedImageMessage,
+    retryChatGeneratedImage,
 } from "@/lib/generated-image-retry";
+import { buildOfflineImagePrompt } from "@/lib/offline-image-prompt";
 import { scrollElementWithinContainer } from "@/lib/dom-scroll";
 import { ChatFallbackAvatar } from "./chat-fallback-avatar";
 import { MomentsFeed } from "./moments-feed";
@@ -1359,6 +1363,21 @@ function DanmakuPanelView({ items, loading, error, onRefresh, sessionId, highlig
         el.scrollTop = top;
     }, [sessionId]);
 
+    // 面板打开期间有新弹幕追加时滚到底部，保证新内容可见
+    const prevCountRef = useRef(items.length);
+    useEffect(() => {
+        const el = listRef.current;
+        if (items.length > prevCountRef.current) {
+            prevCountRef.current = items.length;
+            if (!el) return;
+            el.scrollTop = el.scrollHeight;
+            lastScrollTopRef.current = el.scrollTop;
+            saveDanmakuScrollTop(sessionIdRef.current, el.scrollTop);
+        } else {
+            prevCountRef.current = items.length;
+        }
+    }, [items.length]);
+
     useEffect(() => () => {
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
         saveDanmakuScrollTop(sessionIdRef.current, lastScrollTopRef.current);
@@ -1431,6 +1450,11 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
     danmakuLoading: boolean;
     danmakuError: string | null;
     onRefreshDanmaku: () => void;
+    /** 线下生图：菜单开关 + 生成状态 */
+    showImagePanel: boolean;
+    imageBusy: boolean;
+    onToggleImagePanel: () => void;
+    onGenerateImage: (kind: "scene" | "single" | "group") => void;
 }>(function OfflineTextInputBar({
     sessionId,
     isOfflineGenerating,
@@ -1448,12 +1472,19 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
     danmakuLoading,
     danmakuError,
     onRefreshDanmaku,
+    showImagePanel,
+    imageBusy,
+    onToggleImagePanel,
+    onGenerateImage,
 }, ref) {
     const [inputText, setInputText] = useState(() => loadChatOfflineDraft(sessionId));
     const inputTextRef = useRef(inputText);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const composerRef = useRef<HTMLDivElement | null>(null);
     useChatComposerViewport(composerRef, true);
+    /** 输入法组词中不改 textarea 高度，避免打断组词/收键盘 */
+    const composingRef = useRef(false);
+    const resizeFrameRef = useRef(0);
 
     const resetTextareaHeight = () => {
         if (textareaRef.current) textareaRef.current.style.height = "auto";
@@ -1464,6 +1495,22 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
         if (!ta) return;
         ta.style.height = "auto";
         ta.style.height = Math.min(ta.scrollHeight, 120) + "px";
+    }, []);
+
+    /** 延后到下一帧再改高度，避免在输入事件里同步重排打断移动端输入法 */
+    const scheduleTextareaResize = useCallback((ta: HTMLTextAreaElement) => {
+        if (composingRef.current) return;
+        if (resizeFrameRef.current) window.cancelAnimationFrame(resizeFrameRef.current);
+        resizeFrameRef.current = window.requestAnimationFrame(() => {
+            resizeFrameRef.current = 0;
+            if (textareaRef.current !== ta) return;
+            ta.style.height = "auto";
+            ta.style.height = Math.min(ta.scrollHeight, 120) + "px";
+        });
+    }, []);
+
+    useEffect(() => () => {
+        if (resizeFrameRef.current) window.cancelAnimationFrame(resizeFrameRef.current);
     }, []);
 
     const setTextAndResize = useCallback((text: string) => {
@@ -1487,8 +1534,12 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
     }), [setTextAndResize, sessionId]);
 
     // 生成失败/主动停止后，把刚才发送的内容回填到输入栏（用户已重新输入则不覆盖）
+    // nonce 用于去重：同一次回填只生效一次，避免发送后又被旧草稿填回来
+    const appliedRestoreNonceRef = useRef(0);
     useEffect(() => {
         if (!restoreDraft) return;
+        if (restoreDraft.nonce === appliedRestoreNonceRef.current) return;
+        appliedRestoreNonceRef.current = restoreDraft.nonce;
         if (inputTextRef.current.trim()) return;
         setTextAndResize(restoreDraft.text);
     }, [restoreDraft, setTextAndResize]);
@@ -1511,7 +1562,13 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
 
     const handleSubmit = () => {
         if (isOfflineGenerating) {
-            onSendText(inputTextRef.current);
+            // 生成中再点发送：内容真正被接收时才清空，避免失败回填后残留
+            if (onSendText(inputTextRef.current)) {
+                inputTextRef.current = "";
+                setInputText("");
+                resetTextareaHeight();
+                clearChatOfflineDraft(sessionId);
+            }
             return;
         }
         // 允许空输入发送：表示不带新消息，继续生成角色回复
@@ -1535,6 +1592,20 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
                         sessionId={sessionId}
                         highlightFrom={danmakuHighlightFrom}
                     />
+                </div>
+            )}
+            {showImagePanel && (
+                <div className="chat-image-gen-popover" role="menu">
+                    <button type="button" className="chat-image-gen-option" disabled={imageBusy} onClick={() => onGenerateImage("scene")}>
+                        场景
+                    </button>
+                    <button type="button" className="chat-image-gen-option" disabled={imageBusy} onClick={() => onGenerateImage("single")}>
+                        单人
+                    </button>
+                    <button type="button" className="chat-image-gen-option" disabled={imageBusy} onClick={() => onGenerateImage("group")}>
+                        合照
+                    </button>
+                    {imageBusy && <div className="chat-image-gen-tip">正在生成图片…</div>}
                 </div>
             )}
             <button
@@ -1567,6 +1638,20 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
                     </svg>
                 </button>
             )}
+            <button
+                type="button"
+                onClick={onToggleImagePanel}
+                disabled={imageBusy}
+                className={`ui-bare-btn chat-imagegen-btn text-[var(--c-text)] ${showImagePanel ? "chat-imagegen-active" : ""} ${danmakuEnabled === false ? "chat-imagegen-btn-left" : ""}`}
+                aria-label="生成图片"
+                title="生成图片"
+            >
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3" y="4.5" width="18" height="15" rx="3" />
+                    <circle cx="8.5" cy="9.5" r="1.6" />
+                    <path d="M3.5 16.5 8.8 12l3.4 3.1 3.2-2.6 5.1 4" />
+                </svg>
+            </button>
             <textarea
                 ref={textareaRef}
                 rows={1}
@@ -1574,8 +1659,12 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
                 onChange={e => {
                     inputTextRef.current = e.target.value;
                     setInputText(e.target.value);
-                    e.target.style.height = "auto";
-                    e.target.style.height = Math.min(e.target.scrollHeight, 120) + "px";
+                    scheduleTextareaResize(e.target);
+                }}
+                onCompositionStart={() => { composingRef.current = true; }}
+                onCompositionEnd={e => {
+                    composingRef.current = false;
+                    scheduleTextareaResize(e.currentTarget);
                 }}
                 onKeyDown={e => {
                     if (shouldSendChatInputOnEnter(e, enterToSendEnabled)) {
@@ -1635,6 +1724,11 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [theaterMode, setTheaterMode] = useState(() => kvGet(CHAT_THEATER_MODE_PREFIX + session.id) === "1");
     const [offlineTurns, setOfflineTurns] = useState<ChatOfflineTurn[]>([]);
     const [offlineVisibleCount, setOfflineVisibleCount] = useState(OFFLINE_INITIAL_LOAD);
+    // 线下生图消息：按时间穿插展示在剧情流里
+    const offlineGeneratedImages = useMemo(
+        () => messages.filter(m => m.mediaData?.offlineImage && (m.mediaType === "image" || m.mediaType === "media_file") && !m.isRetracted),
+        [messages],
+    );
     // 邀请卡同意后的倒计时提示需要定期刷新（与消息渲染解耦，每 30 秒一次）
     const [meetingNowTick, setMeetingNowTick] = useState(() => Date.now());
     // 倒计时悬浮卡：长按后可拖动，位置仅当前会话内保留
@@ -1745,6 +1839,18 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [showStickerPanel, setShowStickerPanel] = useState(false);
     // 弹幕面板：把当前对话当成电视剧，由观众视角生成弹幕
     const [showDanmakuPanel, setShowDanmakuPanel] = useState(false);
+    // 线下生图：选择生成场景 / 单人 / 合照
+    const [showOfflineImagePanel, setShowOfflineImagePanel] = useState(false);
+    const [offlineImageBusy, setOfflineImageBusy] = useState(false);
+    // 线下图片详情：查看提示词 / 重新生成
+    const [offlineImageDetail, setOfflineImageDetail] = useState<ChatMessage | null>(null);
+    const [offlineImageRegenerating, setOfflineImageRegenerating] = useState(false);
+    // 右键/长按图片的操作菜单（下载 / 删除）
+    const [offlineImageMenu, setOfflineImageMenu] = useState<{ img: ChatMessage; x: number; y: number } | null>(null);
+    // 长按识别：长按弹出下载/删除菜单，普通单击打开提示词
+    const offlineImageLongPressTimerRef = useRef<number | null>(null);
+    const offlineImageLongPressFiredRef = useRef(false);
+    const offlineImageLongPressStartRef = useRef<{ x: number; y: number } | null>(null);
     // 线上、线下共用一份弹幕列表（按会话持久化）
     const [danmakuItems, setDanmakuItems] = useState<string[]>(() => loadChatDanmaku(session.id));
     /** 最新一批弹幕的起始下标，用于高亮新弹幕 */
@@ -2378,6 +2484,13 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     // Flat array of group characters for components that need it
     const groupCharacters = useMemo(() => [...groupCharMap.values()], [groupCharMap]);
     const groupCharacterNames = useMemo(() => groupCharacters.map(item => item.name).filter(Boolean).join("、"), [groupCharacters]);
+    // 日程条：单聊取当前角色，群聊取全部群成员（显示所有角色进行中的日程）
+    const scheduleMembers = useMemo(
+        () => session.isGroup
+            ? groupCharacters.map(item => ({ id: item.id, name: item.name }))
+            : character ? [{ id: character.id, name: character.name }] : [],
+        [session.isGroup, groupCharacters, character]
+    );
 
     const activeRegexes = useMemo<RegexConfig[]>(() => {
         const bindings = loadBindingConfig();
@@ -5080,21 +5193,27 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const handleMeetingInviteAction = async (invite: ChatMessage, action: "accept" | "decline") => {
         if (invite.mediaData?.meetingInviteStatus && invite.mediaData.meetingInviteStatus !== "pending") return;
         const resolvedAt = new Date().toISOString();
+        const inviteStoredId = (invite as ChatMessage & { displaySourceId?: string }).displaySourceId || invite.id;
         if (action === "decline") {
             const nextMediaData: ChatMessage["mediaData"] = {
                 ...invite.mediaData,
                 meetingInviteStatus: "declined",
                 meetingInviteResolvedAt: resolvedAt,
             };
-            updateMessageMediaData(invite.id, nextMediaData);
-            setMessages((current) => current.map((item) => item.id === invite.id ? { ...item, mediaData: nextMediaData } : item));
+            updateMessageMediaData(inviteStoredId, nextMediaData);
+            setMessages((current) => current.map((item) => {
+                const sourceId = (item as ChatMessage & { displaySourceId?: string }).displaySourceId;
+                return item.id === invite.id || item.id === inviteStoredId || sourceId === inviteStoredId
+                    ? { ...item, mediaData: nextMediaData }
+                    : item;
+            }));
             // 按普通用户消息落库并立即触发回复，让角色真实收到拒绝而不是只改卡片外观。
             handleSendText("不同意", { autoReply: true });
             return;
         }
 
         // 同意后不立刻进入线下：按卡片的等待分钟数预约，到点再由聊天室触发
-        const mode = loadChatAppSettings().meetingInviteAcceptMode === "chat" ? "chat" : "story";
+        const mode = loadChatAppSettings().meetingInviteAcceptMode === "story" ? "story" : "chat";
         const waitMinutes = Math.min(Math.max(Math.round(invite.mediaData?.meetingInviteWaitMinutes ?? 30), 1), 24 * 60);
         const fireAt = Date.now() + waitMinutes * 60_000;
         const characterId = invite.mediaData?.meetingInviteCharacterId || session.contactId;
@@ -5106,7 +5225,6 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             meetingInviteFireAt: fireAt,
         };
         // 投影出来的消息 id 可能不是存储 id；预约记录用 displaySourceId 兜底，方便到点找回卡片
-        const inviteStoredId = (invite as ChatMessage & { displaySourceId?: string }).displaySourceId || invite.id;
         updateMessageMediaData(inviteStoredId, nextMediaData);
         setMessages((current) => current.map((item) => {
             const sourceId = (item as ChatMessage & { displaySourceId?: string }).displaySourceId;
@@ -5477,9 +5595,12 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setShowEmojiPanel(false);
         setShowStickerPanel(false);
         setShowDanmakuPanel(false);
+        setShowOfflineImagePanel(false);
         setRichModal(null);
         setPendingOfflineUserText(currentText);
         offlineGenerationInputRef.current = currentText;
+        // 新一轮生成开始：作废上一轮失败回填的草稿，避免回复成功后又把旧文本塞回输入框
+        setOfflineDraftRestore(null);
         setIsOfflineGenerating(true);
         offlineStreamAccumRef.current = "";
         setOfflineStreamPreview(null);
@@ -5565,6 +5686,163 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         return true;
     };
 
+    /** 线下生图：按最近一段剧情生成场景 / 单人 / 合照 */
+    const handleOfflineGenerateImage = async (kind: "scene" | "single" | "group") => {
+        if (offlineImageBusy) return;
+        // 取最近几轮剧情（含用户发言），让模型据此判断角色当前所处环境
+        const rawContext = offlineTurns
+            .slice(-6)
+            .map(turn => [
+                turn.userContent.trim() ? `用户：${turn.userContent.trim()}` : "",
+                turn.assistantContent.trim(),
+            ].filter(Boolean).join("\n"))
+            .join("\n\n")
+            .trim();
+        if (!rawContext) {
+            showChatToast("还没有可参考的线下剧情");
+            return;
+        }
+        const context = rawContext.length > 3000
+            ? rawContext.slice(-3000)
+            : rawContext;
+        const charName = character?.name || "角色";
+        const canUseReference = !session.isGroup && !!session.contactId;
+        const useCharacterReference = canUseReference && kind !== "scene";
+        const useUserReference = canUseReference && kind === "group";
+
+        setShowOfflineImagePanel(false);
+        setOfflineImageBusy(true);
+        try {
+            // 先用文字模型把剧情转成画面提示词，避免把整段小说原文当成提示词
+            const promptResult = await buildOfflineImagePrompt({
+                characterId: session.isGroup ? undefined : session.contactId,
+                characterName: charName,
+                kind,
+                storyText: context,
+            });
+            const visualPrompt = promptResult.text;
+            // 提示词不合格直接失败，不再用兜底词汇生图
+            if (!visualPrompt) {
+                const reason = (promptResult.error || "").slice(0, 80);
+                showChatToast(`画面提示词生成失败${reason ? `：${reason}` : ""}`, 3200);
+                return;
+            }
+            const description = kind === "scene"
+                ? `空镜，画面中没有任何人，只表现环境、光线与陈设。${visualPrompt}`
+                : kind === "single"
+                    ? `单人画面，画面中只有一个人（${charName}），人物外观与参考图保持一致。${visualPrompt}`
+                    : `双人合照，画面中只有两个人（${charName}与用户），人物外观与参考图保持一致。${visualPrompt}`;
+            const pending = pushChatMessage({
+                sessionId: session.id,
+                role: "assistant",
+                content: "图片",
+                mediaType: "image",
+                mediaData: createPendingChatGeneratedImageData({
+                    label: description,
+                    useReferenceImage: useCharacterReference,
+                    useUserReferenceImage: useUserReference,
+                    offlineImage: kind,
+                }, description),
+            });
+            window.dispatchEvent(new CustomEvent("chat-messages-updated", { detail: { sessionId: session.id, message: pending } }));
+            await generateAndApplyChatGeneratedImage(pending, session.contactId, {
+                description,
+                useReferenceImage: useCharacterReference,
+                useUserReferenceImage: useUserReference,
+            });
+        } catch (error) {
+            showChatToast(error instanceof Error ? error.message : "图片生成失败", 3000);
+        } finally {
+            setOfflineImageBusy(false);
+        }
+    };
+
+    /** 线下图片：清理长按计时 */
+    const clearOfflineImageLongPress = () => {
+        if (offlineImageLongPressTimerRef.current !== null) {
+            window.clearTimeout(offlineImageLongPressTimerRef.current);
+            offlineImageLongPressTimerRef.current = null;
+        }
+    };
+
+    /** 线下图片：按下开始计时，450ms 后弹出下载/删除菜单 */
+    const handleOfflineImagePointerDown = (img: ChatMessage, e: React.PointerEvent) => {
+        if (e.pointerType === "mouse") return;
+        clearOfflineImageLongPress();
+        offlineImageLongPressFiredRef.current = false;
+        offlineImageLongPressStartRef.current = { x: e.clientX, y: e.clientY };
+        const { clientX: x, clientY: y } = e;
+        offlineImageLongPressTimerRef.current = window.setTimeout(() => {
+            offlineImageLongPressTimerRef.current = null;
+            offlineImageLongPressFiredRef.current = true;
+            setOfflineImageMenu({ img, x, y });
+            if (typeof navigator !== "undefined" && "vibrate" in navigator) navigator.vibrate?.(10);
+        }, 450);
+    };
+
+    /** 线下图片：滑动超过 10px 视为滚动，取消长按 */
+    const handleOfflineImagePointerMove = (e: React.PointerEvent) => {
+        const start = offlineImageLongPressStartRef.current;
+        if (!start) return;
+        if (Math.abs(e.clientX - start.x) > 10 || Math.abs(e.clientY - start.y) > 10) clearOfflineImageLongPress();
+    };
+
+    /** 线下图片：单击打开提示词详情（长按已弹菜单时不再触发） */
+    const handleOfflineImageClick = (img: ChatMessage) => {
+        if (offlineImageLongPressFiredRef.current) {
+            offlineImageLongPressFiredRef.current = false;
+            return;
+        }
+        setOfflineImageDetail(img);
+    };
+
+    /** 线下图片：下载原图 */
+    const handleDownloadOfflineImage = (img: ChatMessage) => {
+        if (!img.mediaUrl || typeof document === "undefined") return;
+        const link = document.createElement("a");
+        link.href = img.mediaUrl;
+        link.download = img.mediaData?.fileName || `图片-${Date.now()}.png`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setOfflineImageMenu(null);
+    };
+
+    /** 线下图片：删除这条图片消息 */
+    const handleDeleteOfflineImage = (img: ChatMessage) => {
+        deleteChatMessage(img.id);
+        window.dispatchEvent(new CustomEvent("chat-messages-updated", { detail: { sessionId: session.id } }));
+        setOfflineImageMenu(null);
+        setOfflineImageDetail(prev => (prev?.id === img.id ? null : prev));
+    };
+
+    /** 线下图片详情：按原提示词重新生成 */
+    const handleRegenerateOfflineImage = async () => {
+        const target = offlineImageDetail;
+        if (!target || offlineImageRegenerating) return;
+        const description = target.mediaData?.label?.trim();
+        if (!description) {
+            showChatToast("缺少生图提示词");
+            return;
+        }
+        setOfflineImageRegenerating(true);
+        try {
+            await retryChatGeneratedImage(
+                target,
+                session.isGroup ? undefined : session.contactId,
+                description,
+                target.mediaData?.useReferenceImage === true,
+                target.mediaData?.useUserReferenceImage === true,
+            );
+            setOfflineImageDetail(null);
+            showChatToast("正在重新生成图片…");
+        } catch (error) {
+            showChatToast(error instanceof Error ? error.message : "重新生成失败", 3000);
+        } finally {
+            setOfflineImageRegenerating(false);
+        }
+    };
+
     // 见面预约：到点后自动进入线下（聊天打开期间每 2 分钟检查一次；进入聊天也会立即检查）
     const handleOfflineSendRef = useRef(handleOfflineSend);
     handleOfflineSendRef.current = handleOfflineSend;
@@ -5600,6 +5878,31 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         check();
         const timer = window.setInterval(check, 120_000);
         return () => window.clearInterval(timer);
+    }, [session.id]);
+
+    // 点击一起听卡片封面：打开一起听界面
+    useEffect(() => {
+        const onOpen = (event: Event) => {
+            const detail = (event as CustomEvent<{ sessionId?: string }>).detail;
+            if (detail?.sessionId !== session.id) return;
+            setShowMusicPanel(true);
+        };
+        window.addEventListener(OPEN_LISTENING_MUSIC_EVENT, onOpen);
+        return () => window.removeEventListener(OPEN_LISTENING_MUSIC_EVENT, onOpen);
+    }, [session.id]);
+
+    // 后台预约服务已在到点时生成完线下内容：同步到当前聊天室
+    useEffect(() => {
+        const onReady = (event: Event) => {
+            const detail = (event as CustomEvent<{ sessionId?: string }>).detail;
+            if (detail?.sessionId !== session.id) return;
+            setOfflineTurns(loadChatOfflineTurns(session.id));
+            setOfflineVisibleCount(OFFLINE_INITIAL_LOAD);
+            setOfflineMode(true);
+            showChatToast("到见面时间了，角色已发来线下消息");
+        };
+        window.addEventListener(MEETING_OFFLINE_READY_EVENT, onReady);
+        return () => window.removeEventListener(MEETING_OFFLINE_READY_EVENT, onReady);
     }, [session.id]);
 
     // 线下未读：聊天室可见时视为已读；被列表盖住/后台生成时累计，回到聊天自动清零
@@ -6792,7 +7095,22 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             parts.forEach((part, index) => {
                 const base = batch[Math.min(index, batch.length - 1)] || batch[0];
                 if (!base) return;
-                const sourceId = base.id;
+                // 邀请卡投影必须绑回存储的邀请消息：否则 id 会落到同批次别的消息上，
+                // 用户点接受时状态写进了别的消息，卡片永远停留在 pending 还能再点开。
+                const inviteSource = part.mediaType === "meeting_invite"
+                    ? (base.mediaType === "meeting_invite" ? base : batch.find(m => m.mediaType === "meeting_invite"))
+                    : undefined;
+                // 旧版本把回应状态写到了同批次别的消息上（投影 id 对不上）时，
+                // 从那条消息把状态取回来，顺便修复旧数据。
+                const corruptInviteState = inviteSource
+                    ? batch.find(m => m.mediaType !== "meeting_invite"
+                        && m.mediaData?.meetingInviteStatus
+                        && m.mediaData.meetingInviteStatus !== "pending")?.mediaData
+                    : undefined;
+                const inviteState = inviteSource?.mediaData?.meetingInviteStatus && inviteSource.mediaData.meetingInviteStatus !== "pending"
+                    ? inviteSource.mediaData
+                    : corruptInviteState || inviteSource?.mediaData;
+                const sourceId = inviteSource?.id || base.id;
                 const id = index < batch.length ? sourceId : `${batch[0].id}__display_${index}`;
                 const isMetaSlot = index === displayMetaIdx;
                 const statusPanelHere = isMetaSlot ? (parsed.statusPanel || storedMeta?.statusPanel) : undefined;
@@ -6813,7 +7131,20 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 // 双方都是语音条时按存储值打底、重解析字段覆盖。
                 const mediaData = part.mediaType === "audio" && base.mediaType === "audio" && base.mediaData
                     ? { ...base.mediaData, ...part.mediaData }
-                    : part.mediaData;
+                    : inviteSource && inviteState
+                        // 邀请卡：回应状态、预约时间等以存储为准，重解析的原始节点里永远是 pending
+                        ? {
+                            ...inviteState,
+                            ...part.mediaData,
+                            meetingInviteStatus: inviteState.meetingInviteStatus ?? part.mediaData?.meetingInviteStatus,
+                            meetingInviteResolvedAt: inviteState.meetingInviteResolvedAt,
+                            meetingInviteFireAt: inviteState.meetingInviteFireAt,
+                            meetingInviteCancelled: inviteState.meetingInviteCancelled,
+                            meetingInviteStorySessionId: inviteState.meetingInviteStorySessionId,
+                            meetingInviteWaitMinutes: inviteState.meetingInviteWaitMinutes ?? part.mediaData?.meetingInviteWaitMinutes,
+                            meetingInviteMeetText: inviteState.meetingInviteMeetText ?? part.mediaData?.meetingInviteMeetText,
+                        }
+                        : part.mediaData;
                 projected.push({
                     ...base,
                     id,
@@ -7191,10 +7522,15 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     };
 
     // 聊天室是否真的在屏幕上（被会话列表等盖住时为 false，用于线下未读判定）
+    // 用本聊天室自己的容器判断：会话列表里打开过的其他聊天室会常驻 DOM，
+    // 用 querySelector 可能命中隐藏的旧聊天室，导致永远判为不可见。
     const isChatRoomVisible = () => {
         if (typeof document === "undefined" || document.visibilityState !== "visible") return false;
-        const el = document.querySelector(".chat-room-wrapper");
+        const el = wrapperRef.current;
         if (!el) return false;
+        // display:none / visibility:hidden 的旧聊天室（常驻 DOM）不算可见
+        const checkVisibility = (el as HTMLElement & { checkVisibility?: (options?: { checkVisibilityCSS?: boolean; checkOpacity?: boolean }) => boolean }).checkVisibility;
+        if (typeof checkVisibility === "function" && !checkVisibility.call(el, { checkVisibilityCSS: true, checkOpacity: false })) return false;
         const rect = el.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0;
     };
@@ -7365,9 +7701,9 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     </div>
                 )}
             </header>
-            {!session.isGroup && character && (
+            {scheduleMembers.length > 0 && (
                 <CharacterScheduleCarousel
-                    characterId={character.id}
+                    members={scheduleMembers}
                     visible={showScheduleBar}
                     onHide={() => setScheduleBarVisible(false)}
                     onAvailabilityChange={setHasActiveSchedule}
@@ -7400,6 +7736,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     if (showEmojiPanel) setShowEmojiPanel(false);
                     if (showStickerPanel) setShowStickerPanel(false);
                     if (showDanmakuPanel) setShowDanmakuPanel(false);
+                    if (showOfflineImagePanel) setShowOfflineImagePanel(false);
                     if (showPlusMenu) setShowPlusMenu(false);
                 }}
                 onPointerDownCapture={handleSwipeQuoteDown}
@@ -7437,6 +7774,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             const offlineDisplay = offlineDisplayByTurnId.get(turn.id) ?? getOfflineDisplayText(turn);
                             const assistantHasHtmlPreview = hasOfflineHtmlPreview(offlineDisplay.assistantContent);
                             const timeLabel = formatChatUiTime(turn.createdAt);
+                            const nextTurn = visibleOfflineTurns[turnIdx + 1];
                             return (
                             <div key={turn.id} className="chat-offline-turn">
                                 {offlineDisplay.userContent.trim() ? (
@@ -7557,6 +7895,55 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                     </div>
                                 </div>
                                 ) : null}
+                                {offlineGeneratedImages
+                                    .filter(img => img.createdAt >= turn.createdAt && (!nextTurn || img.createdAt < nextTurn.createdAt))
+                                    .map(img => (
+                                        <div key={img.id} className="chat-offline-entry-row" data-row-role="assistant">
+                                            <div className="chat-offline-entry" data-role="assistant">
+                                                {session.isGroup ? (
+                                                    <div className="chat-offline-avatar" aria-hidden="true">
+                                                        <GroupAvatarGrid items={groupHeaderAvatarItems} />
+                                                    </div>
+                                                ) : character ? renderCharacterAvatar("chat-offline-avatar") : (
+                                                    <div className="chat-offline-avatar" aria-hidden="true">
+                                                        {effectiveCharacterAvatar ? <img src={effectiveCharacterAvatar} alt="" /> : <ChatFallbackAvatar />}
+                                                    </div>
+                                                )}
+                                                <div className="chat-offline-label-row">
+                                                    <div className="chat-offline-label">{session.isGroup ? (session.groupName || "群聊") : (character?.name || "对方")}</div>
+                                                    <div className="chat-offline-time">{formatChatUiTime(img.createdAt)}</div>
+                                                </div>
+                                                <div className="chat-offline-generated-image">
+                                                    {img.mediaData?.imageGenerationStatus === "pending" ? (
+                                                        <div className="chat-offline-generated-image-state">正在生成图片…</div>
+                                                    ) : img.mediaType === "media_file" && img.mediaUrl ? (
+                                                        <button
+                                                            type="button"
+                                                            className="chat-offline-generated-image-btn"
+                                                            title="查看提示词 / 重新生成"
+                                                            onClick={e => { e.stopPropagation(); handleOfflineImageClick(img); }}
+                                                            onPointerDown={e => handleOfflineImagePointerDown(img, e)}
+                                                            onPointerMove={handleOfflineImagePointerMove}
+                                                            onPointerUp={clearOfflineImageLongPress}
+                                                            onPointerLeave={clearOfflineImageLongPress}
+                                                            onPointerCancel={clearOfflineImageLongPress}
+                                                            onContextMenu={e => {
+                                                                e.preventDefault();
+                                                                e.stopPropagation();
+                                                                setOfflineImageMenu({ img, x: e.clientX, y: e.clientY });
+                                                            }}
+                                                        >
+                                                            <img src={img.mediaUrl} alt={img.mediaData?.label || "生成图片"} />
+                                                        </button>
+                                                    ) : img.mediaData?.imageGenerationStatus === "failed" ? (
+                                                        <div className="chat-offline-generated-image-state">生成失败{img.mediaData?.imageGenerationError ? `：${img.mediaData.imageGenerationError}` : ""}</div>
+                                                    ) : (
+                                                        <div className="chat-offline-generated-image-state">正在生成图片…</div>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    ))}
                             </div>
                             );
                         })}
@@ -8285,12 +8672,16 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     restoreDraft={offlineDraftRestore}
                     danmakuEnabled={session.danmakuEnabled !== false}
                     showDanmakuPanel={showDanmakuPanel}
-                    onToggleDanmakuPanel={() => { setShowDanmakuPanel(!showDanmakuPanel); setShowEmojiPanel(false); setShowStickerPanel(false); setShowPlusMenu(false); }}
+                    onToggleDanmakuPanel={() => { setShowDanmakuPanel(!showDanmakuPanel); setShowOfflineImagePanel(false); setShowEmojiPanel(false); setShowStickerPanel(false); setShowPlusMenu(false); }}
                     danmakuItems={danmakuItems}
                     danmakuHighlightFrom={danmakuHighlightFrom}
                     danmakuLoading={danmakuLoading}
                     danmakuError={danmakuError}
                     onRefreshDanmaku={() => { void runDanmakuGeneration("offline"); }}
+                    showImagePanel={showOfflineImagePanel}
+                    imageBusy={offlineImageBusy}
+                    onToggleImagePanel={() => { setShowOfflineImagePanel(v => !v); setShowDanmakuPanel(false); setShowEmojiPanel(false); setShowStickerPanel(false); setShowPlusMenu(false); }}
+                    onGenerateImage={kind => { void handleOfflineGenerateImage(kind); }}
                 />
             ) : (
             <ChatTextInputBar
@@ -8935,6 +9326,59 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 />
             )}
 
+            {offlineImageDetail && typeof document !== "undefined" && createPortal(
+                <div className="modal-overlay" data-ui="modal" role="dialog" aria-modal="true" aria-label="生成的图片" onClick={() => setOfflineImageDetail(null)}>
+                    <div className="modal-dialog chat-offline-image-detail" onClick={e => e.stopPropagation()}>
+                        <div className="chat-offline-image-detail-header">
+                            <span>生成的图片</span>
+                            <button type="button" className="ui-bare-btn" aria-label="关闭" onClick={() => setOfflineImageDetail(null)}>
+                                <X size={18} strokeWidth={2} />
+                            </button>
+                        </div>
+                        <div className="chat-offline-image-detail-body">
+                            {offlineImageDetail.mediaUrl && (
+                                <img src={offlineImageDetail.mediaUrl} alt={offlineImageDetail.mediaData?.label || "生成图片"} />
+                            )}
+                            <div className="chat-offline-image-prompt">
+                                <div className="chat-offline-image-prompt-title">生图提示词</div>
+                                <div>{offlineImageDetail.mediaData?.label || "（无）"}</div>
+                            </div>
+                        </div>
+                        <div className="chat-offline-image-detail-footer">
+                            <button
+                                type="button"
+                                className="chat-offline-image-regenerate"
+                                disabled={offlineImageRegenerating}
+                                onClick={() => { void handleRegenerateOfflineImage(); }}
+                            >
+                                {offlineImageRegenerating ? "生成中…" : "重新生成"}
+                            </button>
+                        </div>
+                    </div>
+                </div>,
+                document.body,
+            )}
+            {offlineImageMenu && typeof document !== "undefined" && createPortal(
+                <div
+                    className="chat-offline-image-menu-overlay"
+                    onClick={() => setOfflineImageMenu(null)}
+                    onContextMenu={e => { e.preventDefault(); setOfflineImageMenu(null); }}
+                >
+                    <div
+                        className="chat-offline-image-menu"
+                        style={{
+                            left: Math.min(offlineImageMenu.x, window.innerWidth - 160),
+                            top: Math.min(offlineImageMenu.y, window.innerHeight - 150),
+                        }}
+                        onClick={e => e.stopPropagation()}
+                    >
+                        <button type="button" onClick={() => handleDownloadOfflineImage(offlineImageMenu.img)}>下载图片</button>
+                        <button type="button" onClick={() => { setOfflineImageDetail(offlineImageMenu.img); setOfflineImageMenu(null); }}>查看提示词</button>
+                        <button type="button" className="danger" onClick={() => handleDeleteOfflineImage(offlineImageMenu.img)}>删除图片</button>
+                    </div>
+                </div>,
+                document.body,
+            )}
             {editingOfflineTarget && (
                 <div className="chat-html-overlay" onClick={() => { setEditingOfflineTarget(null); setEditingOfflineContent(""); }}>
                     <div

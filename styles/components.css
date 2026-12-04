@@ -934,9 +934,10 @@
   box-shadow: 0 4px 14px color-mix(in srgb, var(--c-icon-active) 35%, transparent), inset 0 1px 1px rgba(255,255,255,0.15);
 }
 .ui-btn-success {
-  background: var(--c-success);
+  /* 灰蓝色主操作按钮（原绿色） */
+  background: #5f7d95;
   color: white;
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--c-success) 35%, transparent), inset 0 1px 1px rgba(255,255,255,0.15);
+  box-shadow: 0 4px 14px rgba(95, 125, 149, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.15);
 }
 .ui-btn-danger {
   background: var(--c-danger);

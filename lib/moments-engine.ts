@@ -82,32 +82,53 @@ export function startMomentsService() {
     started = true;
     staggerOverduePosts();
     startReactionPoll(); // unified poll handles both reactions AND scheduled posts
+    if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", handleMomentsVisibilityChange);
+    }
 }
 
 export function stopMomentsService() {
     stopReactionPoll();
+    if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleMomentsVisibilityChange);
+    }
     started = false;
+}
+
+/** 应用从后台恢复（可能挂了一整夜）时同样需要打散积压的发帖排期 */
+function handleMomentsVisibilityChange() {
+    if (document.visibilityState !== "visible") return;
+    staggerDueSchedules();
 }
 
 // ── Scheduling ──
 
+/**
+ * 把多个已到期的排期打散到未来一段时间内（3 分钟起，每个错开 8~18 分钟），
+ * 避免所有角色在同一时刻集中发帖。
+ * 返回是否发生了打散（只有 1 个到期时不处理，交给正常轮询）。
+ */
+function staggerDueSchedules(now = Date.now()): boolean {
+    const contacts = loadChatContacts();
+    if (contacts.length === 0) return false;
+    const disabledIds = new Set(loadMomentsConfig().autoPostDisabledCharacterIds);
+    // 先补齐缺失的排期（内部会自行落盘），再重新读取最新数据，避免用旧快照覆盖
+    for (const c of contacts) getOrCreateSchedule(c.characterId);
+    const schedules = loadAIMomentSchedule();
+    const overdue = schedules.filter(s => (
+        s.nextPostAfter <= now && !disabledIds.has(s.characterId)
+    ));
+    if (overdue.length <= 1) return false;
+    for (let i = 0; i < overdue.length; i++) {
+        overdue[i].nextPostAfter = now + (3 + i * 8 + Math.random() * 10) * 60 * 1000;
+    }
+    saveAIMomentSchedule(schedules);
+    return true;
+}
+
 /** On cold start, stagger overdue posts so they don't all fire at once. */
 function staggerOverduePosts() {
-    const contacts = loadChatContacts();
-    if (contacts.length === 0) return;
-
-    const now = Date.now();
-    const allSchedules = loadAIMomentSchedule();
-    // Ensure all contacts have a schedule
-    for (const c of contacts) getOrCreateSchedule(c.characterId);
-
-    const overdue = allSchedules.filter(s => s.nextPostAfter <= now);
-    if (overdue.length > 1) {
-        for (let i = 0; i < overdue.length; i++) {
-            overdue[i].nextPostAfter = now + (3 + i * 8 + Math.random() * 10) * 60 * 1000;
-        }
-        saveAIMomentSchedule(allSchedules);
-    }
+    staggerDueSchedules();
 }
 
 /** Called by pollPendingReactions every 5s — check if any post is due. */
@@ -117,27 +138,35 @@ function pollScheduledPosts() {
     const contacts = loadChatContacts();
     // 用户关掉自动发帖的角色：跳过调度（评论/点赞/手动立即发帖不受此开关影响）
     const disabledIds = new Set(loadMomentsConfig().autoPostDisabledCharacterIds);
+    const due: typeof contacts = [];
     for (const contact of contacts) {
         if (disabledIds.has(contact.characterId)) continue;
         const schedule = getOrCreateSchedule(contact.characterId);
-        if (schedule.nextPostAfter <= now) {
-            // 沉默时间内不发帖：把排期推到沉默结束后，加最多 30 分钟随机抖动避免所有人同时爆帖
-            const resumeAt = getSilenceResumeTime(contact.characterId, now);
-            if (resumeAt !== null) {
-                const schedules = loadAIMomentSchedule();
-                const entry = schedules.find(s => s.characterId === contact.characterId);
-                if (entry) {
-                    entry.nextPostAfter = resumeAt + Math.random() * 30 * 60 * 1000;
-                    saveAIMomentSchedule(schedules);
-                }
-                continue;
+        if (schedule.nextPostAfter <= now) due.push(contact);
+    }
+    if (due.length === 0) return;
+    // 多个角色同时到期（应用从后台恢复、休眠后唤醒等）：先错峰，不要集中爆帖
+    if (due.length > 1) {
+        staggerDueSchedules(now);
+        return;
+    }
+    const contact = due[0];
+    {
+        // 沉默时间内不发帖：把排期推到沉默结束后，加最多 30 分钟随机抖动避免所有人同时爆帖
+        const resumeAt = getSilenceResumeTime(contact.characterId, now);
+        if (resumeAt !== null) {
+            const schedules = loadAIMomentSchedule();
+            const entry = schedules.find(s => s.characterId === contact.characterId);
+            if (entry) {
+                entry.nextPostAfter = resumeAt + Math.random() * 30 * 60 * 1000;
+                saveAIMomentSchedule(schedules);
             }
-            isGenerating = true;
-            triggerAIPost(contact.characterId)
-                .catch(err => console.error("[Moments] AI post error:", err))
-                .finally(() => { isGenerating = false; });
-            return; // one at a time
+            return;
         }
+        isGenerating = true;
+        triggerAIPost(contact.characterId)
+            .catch(err => console.error("[Moments] AI post error:", err))
+            .finally(() => { isGenerating = false; });
     }
 }
 

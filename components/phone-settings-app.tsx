@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, createContext, type CSSProperties, type ReactNode } from "react";
-import { Activity, Check, ChevronDown, ChevronRight, Clock, Database, FileText, Fingerprint, Globe, HardDrive, Image, Info, KeyRound, Laptop, Layers, LayoutGrid, Link2, Loader2, LogOut, MessagesSquare, MessageSquare, Mic, PanelLeft, SlidersHorizontal, UserCircle, Wrench, X, CloudUpload } from "lucide-react";
+import { Activity, Check, ChevronDown, ChevronRight, Clock, Database, FileText, Fingerprint, Globe, HardDrive, Image, Info, KeyRound, Laptop, Layers, Link2, Loader2, LogOut, MessageSquare, Mic, SlidersHorizontal, UserCircle, Wrench, X, CloudUpload } from "lucide-react";
 import { ConfirmDialog } from "./ui/modal";
 import { useAccount } from "@/lib/account-context";
 import { isSelfHostedModeEnabled } from "@/lib/self-hosting";
@@ -77,19 +77,20 @@ const SETTINGS_MENU = [
     { id: "about", icon: Info, label: "关于与声明", desc: "版本与协议", iconColor: BINDING_ACCENTS.memory , glass: "about" },
 ] as const;
 
-// ── 设置首页分组折叠：默认全部折叠，状态写入 localStorage 供下次进入恢复 ──
+// ── 设置首页分组折叠：默认全部展开，用户手动折叠后写入 localStorage 并继续记忆 ──
 type HomeSectionKey = "apiConfig" | "dataRules" | "imageGeneration" | "connections" | "runtime" | "moderation" | "tools" | "user";
 
-const HOME_SECTIONS_STORAGE_KEY = "ai_phone_settings_home_sections_collapsed_v1";
+// v2：默认从"全部折叠"改为"全部展开"，旧键作废一次，之后继续按用户操作记忆
+const HOME_SECTIONS_STORAGE_KEY = "ai_phone_settings_home_sections_collapsed_v2";
 const DEFAULT_HOME_SECTIONS: Record<HomeSectionKey, boolean> = {
-    apiConfig: true,
-    dataRules: true,
-    imageGeneration: true,
-    connections: true,
-    runtime: true,
-    moderation: true,
-    tools: true,
-    user: true,
+    apiConfig: false,
+    dataRules: false,
+    imageGeneration: false,
+    connections: false,
+    runtime: false,
+    moderation: false,
+    tools: false,
+    user: false,
 };
 
 function loadHomeSections(): Record<HomeSectionKey, boolean> {
@@ -179,14 +180,13 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
     const [promptViewerEnabled, setPromptViewerEnabled] = useState(false);
     const [quickActionEnabled, setQuickActionEnabled] = useState(false);
     const [roleplayDiscussionEnabled, setRoleplayDiscussionEnabled] = useState(false);
-    const [combinedFloatingTools, setCombinedFloatingTools] = useState(false);
     const [floatingDockEnabled, setFloatingDockEnabled] = useState(false);
     const [floatingDockSheetOpen, setFloatingDockSheetOpen] = useState(false);
     const [floatingSidebarEnabled, setFloatingSidebarEnabled] = useState(false);
     const [floatingSidebarAppIds, setFloatingSidebarAppIds] = useState<string[]>([]);
     const [floatingSidebarPickerOpen, setFloatingSidebarPickerOpen] = useState(false);
     const [keepAlive, setKeepAlive] = useState(false);
-    // 设置首页各分组的折叠状态（默认折叠并记忆）
+    // 设置首页各分组的折叠状态（默认展开，操作后记忆）
     const [homeSections, setHomeSections] = useState<Record<HomeSectionKey, boolean>>(loadHomeSections);
     const toggleHomeSection = (key: HomeSectionKey) => {
         setHomeSections((prev) => {
@@ -459,7 +459,6 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
         setFloatingSidebarEnabled(settings.floatingSidebarEnabled === true);
         setFloatingSidebarAppIds(Array.isArray(settings.floatingSidebarAppIds) ? settings.floatingSidebarAppIds : DEFAULT_SIDEBAR_APP_IDS);
         setRoleplayDiscussionEnabled(settings.roleplayDiscussionEnabled === true);
-        setCombinedFloatingTools(settings.combinedFloatingTools === true);
         setKeepAlive(loadKeepAlive());
     }, []);
 
@@ -634,7 +633,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                     </span>
                                 </div>
                                 <div className="menu-item settings-tools-menu-item">
-                                    <span className="card-icon card-icon-glass"><MessagesSquare size={20} /></span>
+                                    <span className="card-icon card-icon-glass"><GlassIcon name="agent-computer" /></span>
                                     <span className="settings-tools-menu-copy">
                                         <span className="menu-label appearance-menu-item-label">破壁聊天</span>
                                         <span className="menu-desc settings-tools-menu-desc">带着当前场景和模型聊角色扮演</span>
@@ -647,20 +646,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                     </span>
                                 </div>
                                 <div className="menu-item settings-tools-menu-item">
-                                    <span className="card-icon card-icon-glass"><LayoutGrid size={20} /></span>
-                                    <span className="settings-tools-menu-copy">
-                                        <span className="menu-label appearance-menu-item-label">三合一悬浮球</span>
-                                        <span className="menu-desc settings-tools-menu-desc">点主球扇形展开已开启的工具</span>
-                                    </span>
-                                    <span className="menu-right settings-tools-menu-toggle">
-                                        <Toggle checked={combinedFloatingTools} onChange={next => {
-                                            setCombinedFloatingTools(next);
-                                            saveChatAppSettings({ ...loadChatAppSettings(), combinedFloatingTools: next });
-                                        }} className="settings-toggle-control" />
-                                    </span>
-                                </div>
-                                <div className="menu-item settings-tools-menu-item">
-                                    <span className="card-icon card-icon-glass"><PanelLeft size={20} /></span>
+                                    <span className="card-icon card-icon-glass"><GlassIcon name="icons" /></span>
                                     <span
                                         className="settings-tools-menu-copy"
                                         role="button"
@@ -674,7 +660,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                             }
                                         }}
                                     >
-                                        <span className="menu-label appearance-menu-item-label">悬浮侧边栏</span>
+                                        <span className="menu-label appearance-menu-item-label">应用导航</span>
                                         <span className="menu-desc settings-tools-menu-desc">左侧可收起的快捷栏，点这里选择要放置的应用</span>
                                     </span>
                                     <span className="menu-right settings-tools-menu-toggle" style={{ display: "flex", alignItems: "center", gap: 2 }}>

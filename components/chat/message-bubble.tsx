@@ -4,7 +4,8 @@ import { useState, useEffect, useCallback, useRef, useMemo, memo } from "react";
 import { findCustomStickerByName, resolveCustomStickerUrl } from "@/lib/custom-sticker-storage";
 import { isMediaStoreRef, loadMediaObjectUrl } from "@/lib/media-cache-storage";
 import { getChatImageFromIndexedDB } from "@/lib/chat-asset-storage";
-import { ChatMessage, createOrGetSession, loadChatAppSettings, resolveChatCharacterAvatar, resolveMeetingInviteCardConfig, updateMessageMediaStatus, updateMessageMediaData, NATIVE_MEETING_INVITE_CSS } from "@/lib/chat-storage";
+import { ChatMessage, createOrGetSession, loadChatAppSettings, loadChatMessages, resolveChatCharacterAvatar, resolveMeetingInviteCardConfig, updateMessageMediaStatus, updateMessageMediaData, NATIVE_MEETING_INVITE_CSS } from "@/lib/chat-storage";
+import { loadMeetingAppointments } from "@/lib/meeting-appointment-storage";
 import { resolveContactCard } from "@/lib/contact-card";
 import { loadCharacters } from "@/lib/character-storage";
 import { CHAT_OPEN_SESSION_EVENT, dispatchOpenAddContact } from "@/lib/chat-notification-events";
@@ -205,10 +206,25 @@ function MeetingInviteBubble({
     onAction?: (msg: ChatMessage, action: "accept" | "decline") => void;
     onTimeChange?: (msg: ChatMessage, waitMinutes: number, meetText: string) => void;
 }) {
-    const status = msg.mediaData?.meetingInviteStatus || "pending";
+    const storedId = (msg as ChatMessage & { displaySourceId?: string }).displaySourceId || msg.id;
+    // 投影消息的 mediaData 可能被重新解析成 pending，以存储里的回应状态为准，
+    // 避免已接受/已拒绝的卡片还能点开详情。
+    const resolveInviteStatus = useCallback(() => {
+        const own = msg.mediaData?.meetingInviteStatus || "pending";
+        if (own !== "pending" || typeof window === "undefined") return own;
+        if (loadMeetingAppointments().some(item => item.inviteMessageId === storedId && item.fireAt > Date.now())) return "accepted";
+        const stored = loadChatMessages(msg.sessionId).find(item => item.id === storedId);
+        return stored?.mediaData?.meetingInviteStatus || own;
+    }, [msg.mediaData?.meetingInviteStatus, msg.sessionId, storedId]);
+    const status = useMemo(
+        () => resolveInviteStatus(),
+        [resolveInviteStatus, msg.mediaData?.meetingInviteResolvedAt],
+    );
     const [detailOpen, setDetailOpen] = useState(false);
     const [editingTime, setEditingTime] = useState(false);
     const [draftMinutes, setDraftMinutes] = useState(() => msg.mediaData?.meetingInviteWaitMinutes ?? 30);
+    /** 详情浮层挂到当前这张卡所在的聊天室，不能取页面上第一个（其他打开过的会话也常驻在 DOM 里） */
+    const coverRef = useRef<HTMLElement | null>(null);
     const timeCommittedRef = useRef(false);
     // 原位编辑：回车或点卡片其他位置保存，Esc 放弃
     const commitTimeChange = () => {
@@ -263,13 +279,18 @@ function MeetingInviteBubble({
         <>
             {/* 封面只保留信封外观，点开后再展示邀请详情与同意/不同意 */}
             <section
+                ref={coverRef}
                 className="meeting-invite-card meeting-invite-cover"
                 data-status={status}
-                role="button"
-                tabIndex={0}
-                aria-label="查看邀请详情"
-                onClick={() => setDetailOpen(true)}
+                role={status === "pending" ? "button" : undefined}
+                tabIndex={status === "pending" ? 0 : undefined}
+                aria-label={status === "pending" ? "查看邀请详情" : undefined}
+                onClick={() => {
+                    if (resolveInviteStatus() !== "pending") return;
+                    setDetailOpen(true);
+                }}
                 onKeyDown={event => {
+                    if (resolveInviteStatus() !== "pending") return;
                     if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
                         setDetailOpen(true);
@@ -373,7 +394,9 @@ function MeetingInviteBubble({
                         </div>
                     </section>
                 </div>,
-                (document.querySelector(".chat-room-wrapper") as HTMLElement | null) || document.body,
+                (coverRef.current?.closest(".chat-room-wrapper") as HTMLElement | null)
+                    || (document.querySelector(".chat-room-wrapper") as HTMLElement | null)
+                    || document.body,
             )}
         </>
     );

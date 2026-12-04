@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { loadChatContacts, resolveChatCharacterAvatar } from "@/lib/chat-storage";
+import { loadChatContacts, loadChatSessions, resolveChatCharacterAvatar } from "@/lib/chat-storage";
+import type { ChatSession } from "@/lib/chat-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import { characterMatchesChatScope, resolveChatScopeUserIdentity } from "@/lib/chat-scope-storage";
 import { Character } from "@/lib/character-types";
@@ -11,9 +12,11 @@ import { ChatFallbackAvatar } from "./chat-fallback-avatar";
 type GroupCreateModalProps = {
     onClose: () => void;
     onCreate: (groupName: string, participantIds: string[], isSpectator: boolean) => void;
+    /** 点击已有同成员群聊：直接进入该群 */
+    onOpenExistingGroup?: (session: ChatSession) => void;
 };
 
-export function GroupCreateModal({ onClose, onCreate }: GroupCreateModalProps) {
+export function GroupCreateModal({ onClose, onCreate, onOpenExistingGroup }: GroupCreateModalProps) {
     const [step, setStep] = useState<"pick" | "name">("pick");
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const [groupName, setGroupName] = useState("");
@@ -42,6 +45,18 @@ export function GroupCreateModal({ onClose, onCreate }: GroupCreateModalProps) {
     const defaultName = isSpectator
         ? selectedChars.map(c => c.name).join("、")
         : [...selectedChars.map(c => c.name), userName].join("、");
+
+    // 已存在的群聊里，成员与当前所选完全一致（含用户是否在群内，即围观模式）的群
+    const duplicateGroups = selectedChars.length > 0
+        ? loadChatSessions().filter(session => {
+            if (!session.isGroup) return false;
+            // user 也算成员：围观群里用户不在群内，普通群用户在群内
+            if ((session.isSpectator === true) !== isSpectator) return false;
+            const members = session.participantIds ?? [];
+            return members.length === selectedChars.length
+                && selectedChars.every(char => members.includes(char.id));
+        })
+        : [];
 
     return (
         <div className="modal-overlay" onClick={onClose}>
@@ -98,6 +113,25 @@ export function GroupCreateModal({ onClose, onCreate }: GroupCreateModalProps) {
                                 className="ui-input w-full"
                             />
                         </div>
+                        {duplicateGroups.length > 0 && (
+                            <div className="w-full rounded-lg bg-[var(--c-input)] px-3 py-2">
+                                <div className="ts-12 text-[var(--c-icon)] mb-1">
+                                    已有包含这些成员的群聊，避免重复建群：
+                                </div>
+                                {duplicateGroups.map(group => (
+                                    <button
+                                        key={group.id}
+                                        type="button"
+                                        className="flex items-center justify-between gap-2 w-full py-1 text-left bg-transparent border-0 p-0"
+                                        onClick={() => onOpenExistingGroup?.(group)}
+                                        disabled={!onOpenExistingGroup}
+                                    >
+                                        <span className="ts-13 text-[var(--c-text)] truncate">{group.groupName || "未命名群聊"}</span>
+                                        <span className="ts-11 text-[var(--c-icon)] shrink-0">{group.participantIds?.length ?? 0} 人</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
                         <div className="chat-contact-list">
                             {selectedChars.map(c => (
                                 <div key={c.id} className="chat-contact-item">

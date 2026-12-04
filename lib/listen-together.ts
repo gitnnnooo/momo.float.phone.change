@@ -2,7 +2,11 @@ import { addListeningTime, sampleListeningRank, takeListeningRankFacts, finishLi
 import { loadCharacters } from "./character-storage";
 import { getMusicControlBridge } from "./music-control-bridge";
 import { pushChatMessage, loadChatSessions, updateMessageMediaData, loadChatMessages, CHAT_REQUEST_REPLY_EVENT } from "./chat-storage";
+import { takePendingListenTogether, clearPendingListenTogether, setListeningPlayScope } from "./listening-play-scope";
 export { CHARACTER_LISTENING_INVITE_PROTOCOL } from "./music-sharing-protocol";
+
+/** 点击一起听卡片封面时打开一起听界面（detail: { sessionId }） */
+export const OPEN_LISTENING_MUSIC_EVENT = "chat-open-listening-music";
 
 export type ListeningRoom = {
     id: string; identityId: string | null; sessionId: string; characterId: string;
@@ -71,6 +75,7 @@ function startRanks() {
 
 function endRoom(current: ListeningRoom) {
     settleListeningTime();
+    clearPendingListenTogether(current.id);
     for (const id of joinedIds(current)) if (!current.isGroup || current.members?.find(m => m.characterId === id)?.rankStarted) rankingEvent(current, id, "end");
     if (joinedIds(current).length && typeof finishListeningHistory === "function") finishListeningHistory(current.id, current.sessionId, joinedIds(current));
     stopAccounting();
@@ -381,10 +386,21 @@ export function applyListeningRoomReply(text: string, sessionId: string, actorId
                 startRanks();
                 beginAccounting();
                 const bridge = typeof getMusicControlBridge === "function" ? getMusicControlBridge() : null;
-                const state = bridge?.getState?.();
-                if (bridge && state && !state.isPlaying && state.currentTrack && typeof bridge.resume === "function") {
-                    try { bridge.resume(); } catch { /* ignore */ }
+                const pending = takePendingListenTogether(current.id);
+                if (pending && pending.tracks.length > 0) {
+                    // 从音乐页发起的一起听：角色接受后按用户选的单曲/歌单播放
+                    setListeningPlayScope({ roomId: current.id, sessionId, trackIds: pending.tracks.map(track => track.id) });
+                    if (bridge) {
+                        void bridge.addToQueue(pending.tracks, { replace: true, playFirst: true }).catch(() => { /* ignore */ });
+                    }
+                } else {
+                    const state = bridge?.getState?.();
+                    if (bridge && state && !state.isPlaying && state.currentTrack && typeof bridge.resume === "function") {
+                        try { bridge.resume(); } catch { /* ignore */ }
+                    }
                 }
+            } else {
+                clearPendingListenTogether(current.id);
             }
             notice = accept ? "对方加入了一起听。" : "对方拒绝了一起听邀请。";
             const history = typeof loadChatMessages === "function" ? loadChatMessages(sessionId) : [];

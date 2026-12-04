@@ -29,6 +29,7 @@ import {
   moveCharacterToWorld,
   renameCharacterWorldGroup,
   updateCharacterWorldDescription,
+  updateCharacterWorldRelationLabel,
   updateCharacterWorldUserNodePosition,
   CHARACTER_WORLD_USER_NODE_ID,
   getCharacterWorldUserIdentityId,
@@ -39,12 +40,13 @@ import {
 } from "@/lib/character-world-storage";
 import { WorldTabStrip, WorldCaseSheet, NewWorldSheet } from "@/components/character/world-tabs";
 import { AvatarCropDialog } from "@/components/ui/avatar-crop-dialog";
-import { RelationLinkDialog, RelationPairSheet } from "@/components/character/relation-dialogs";
+import { RelationCreateDialog, RelationLinkDialog, RelationPairSheet } from "@/components/character/relation-dialogs";
+import { SwipeActionRow, useSwipeActions } from "@/components/ui/swipe-actions";
 import { loadMomentsConfig, saveMomentsConfig } from "@/lib/moments-storage";
 import type { CanvasBgItem } from "@/lib/character-types";
 import { PageShell } from "@/components/ui/page-shell";
 import { ConfirmDialog } from "@/components/ui/modal";
-import { AlertCircle, Check, Download, History, Plus, UserPlus, X } from "lucide-react";
+import { AlertCircle, Check, ChevronDown, Download, History, LayoutGrid, List as ListIcon, Plus, UserPlus, X } from "lucide-react";
 import {
   backupCharacterVersion,
   clearCharacterVersions,
@@ -259,7 +261,7 @@ export function PhoneCharacterApp({ onClose, onNotice }: PhoneCharacterAppProps)
   }
 
   // Handle clicking a polaroid
-  function handleSelectChar(char: Character, e: React.MouseEvent<HTMLDivElement>) {
+  function handleSelectChar(char: Character, e: React.MouseEvent<HTMLElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
 
     setTransition({
@@ -522,7 +524,7 @@ function CharListView({
   onUpdateChars: (next: Character[]) => void;
   onUpdateBgItems: (next: CanvasBgItem[]) => void;
   onClose: () => void;
-  onSelect: (char: Character, e: React.MouseEvent<HTMLDivElement>) => void;
+  onSelect: (char: Character, e: React.MouseEvent<HTMLElement>) => void;
   onCreate: (polaroidStyle: number) => void;
   pendingPlacementChar: Character | null;
   onStartCharPlacement: (char: Character) => void;
@@ -536,6 +538,13 @@ function CharListView({
   const [userIdentities, setUserIdentities] = useState<UserIdentity[]>(() => loadUserIdentities());
   const [showIdentityActions, setShowIdentityActions] = useState(false);
   const [showIdentityImport, setShowIdentityImport] = useState(false);
+  // 卷宗展示方式：关系图 / 列表（记忆选择）
+  const [boardMode, setBoardMode] = useState<"graph" | "list">(() => (typeof window !== "undefined" && kvGet("ai_phone_char_board_mode") === "list" ? "list" : "graph"));
+  function switchBoardMode(next: "graph" | "list") {
+    if (next === boardMode) return;
+    setBoardMode(next);
+    try { kvSet("ai_phone_char_board_mode", next); } catch { }
+  }
   const [identityDraft, setIdentityDraft] = useState<UserIdentity | null>(null);
   const [identityEditorMode, setIdentityEditorMode] = useState<"create" | "edit">("edit");
   const [bindingIdentityId, setBindingIdentityId] = useState<string | null>(null);
@@ -589,6 +598,14 @@ function CharListView({
     return [...pairs.values()];
   })();
 
+  // 列表查看：涉及用户身份的关系排在最上面
+  const isUserRelationLine = (line: CanvasRelationLine) =>
+    Boolean(getCharacterWorldUserIdentityId(line.aId) || getCharacterWorldUserIdentityId(line.bId))
+    || line.aId === CHARACTER_WORLD_USER_NODE_ID || line.bId === CHARACTER_WORLD_USER_NODE_ID;
+  const listRelationLines = [...relationLines].sort(
+    (a, b) => Number(isUserRelationLine(b)) - Number(isUserRelationLine(a))
+  );
+
   // ── 世界卷宗：弹层与交互状态 ──
   const [showWorldEditor, setShowWorldEditor] = useState(false);
   const [showNewWorld, setShowNewWorld] = useState(false);
@@ -597,9 +614,46 @@ function CharListView({
   const [linkFromId, setLinkFromId] = useState<string | null>(null);
   const [linkTo, setLinkTo] = useState<{ fromId: string; toId: string } | null>(null);
   const [pairSheet, setPairSheet] = useState<{ aId: string; bId: string } | null>(null);
+  // 列表查看：角色 / 关系分区折叠（默认展开，操作后记忆）
+  const [collapsedSections, setCollapsedSections] = useState<{ characters: boolean; relations: boolean }>(() => {
+    if (typeof window === "undefined") return { characters: false, relations: false };
+    try {
+      const raw = kvGet("ai_phone_char_list_sections_collapsed");
+      if (!raw) return { characters: false, relations: false };
+      const parsed = JSON.parse(raw) as Partial<{ characters: boolean; relations: boolean }>;
+      return { characters: Boolean(parsed.characters), relations: Boolean(parsed.relations) };
+    } catch {
+      return { characters: false, relations: false };
+    }
+  });
+  function toggleSectionCollapsed(key: "characters" | "relations") {
+    setCollapsedSections(prev => {
+      const next = { ...prev, [key]: !prev[key] };
+      try { kvSet("ai_phone_char_list_sections_collapsed", JSON.stringify(next)); } catch { }
+      return next;
+    });
+  }
+  // 列表视图：手动新增关系
+  const [showAddRelation, setShowAddRelation] = useState(false);
+  // 列表视图：角色卡左滑删除
+  const swipe = useSwipeActions(62);
+  // 左滑展开时，点击这一行之外的地方让卡片归位
+  useEffect(() => {
+    const openId = swipe.openId;
+    if (!openId) return;
+    function handleOutsidePointerDown(event: PointerEvent) {
+      const target = event.target as HTMLElement | null;
+      const wrap = target?.closest("[data-swipe-id]");
+      if (wrap?.getAttribute("data-swipe-id") === openId) return;
+      swipe.close();
+    }
+    document.addEventListener("pointerdown", handleOutsidePointerDown, true);
+    return () => document.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [swipe.openId]);
 
   // 切世界/退出编辑时收起拉线状态
-  useEffect(() => { setLinkFromId(null); setLinkTo(null); setPairSheet(null); }, [currentWorldId]);
+  useEffect(() => { setLinkFromId(null); setLinkTo(null); setPairSheet(null); setShowAddRelation(false); }, [currentWorldId]);
 
   /** 编辑模式下点拍立得：起线/落线 */
   function handleCharEditTap(charId: string) {
@@ -788,6 +842,12 @@ function CharListView({
   const [ghostPos, setGhostPos] = useState<{ x: number; y: number }>({ x: -9999, y: -9999 });
   const [importError, setImportError] = useState<string | null>(null);
   const placementActive = !!(pendingPlacementChar || pendingBgType);
+
+  // 新建/放置角色需要画布，列表模式下自动切回关系图
+  useEffect(() => {
+    if (placementActive && boardMode === "list") switchBoardMode("graph");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [placementActive, boardMode]);
 
   useEffect(() => {
     if (!deleteConfirm) {
@@ -1220,7 +1280,7 @@ function CharListView({
         className="[&_.page-body]:pb-0"
         rightAction={
           <div className="flex items-center gap-2">
-            {isEditing && (
+            {boardMode === "graph" && isEditing && (
               <button
                 className="flex items-center justify-center w-[34px] h-[34px] rounded-full bg-black/5 text-[#666] hover:bg-black/10 transition-colors"
                 onClick={() => resetViewToFit()}
@@ -1230,16 +1290,28 @@ function CharListView({
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"></path><path d="M21 8V5a2 2 0 0 0-2-2h-3"></path><path d="M3 16v3a2 2 0 0 0 2 2h3"></path><path d="M16 21h3a2 2 0 0 0 2-2v-3"></path><circle cx="12" cy="12" r="2.5"></circle></svg>
               </button>
             )}
+            {boardMode === "graph" && (
+              <button
+                className={`flex items-center justify-center w-[34px] h-[34px] rounded-full transition-colors ${
+                  isEditing
+                    ? 'bg-[#111111] text-white shadow-md'
+                    : 'bg-black/5 text-[#666] hover:bg-black/10'
+                }`}
+                onClick={() => toggleEditing()}
+                aria-label="编辑排版"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
+              </button>
+            )}
             <button
-              className={`flex items-center justify-center w-[34px] h-[34px] rounded-full transition-colors ${
-                isEditing
-                  ? 'bg-[#111111] text-white shadow-md'
-                  : 'bg-black/5 text-[#666] hover:bg-black/10'
-              }`}
-              onClick={() => toggleEditing()}
-              aria-label="编辑排版"
+              className="flex items-center justify-center w-[34px] h-[34px] rounded-full bg-black/5 text-[#666] hover:bg-black/10 transition-colors"
+              onClick={() => switchBoardMode(boardMode === "graph" ? "list" : "graph")}
+              aria-label={boardMode === "graph" ? "切换为列表查看" : "切换为关系图查看"}
+              title={boardMode === "graph" ? "列表查看" : "关系图查看"}
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
+              {boardMode === "graph"
+                ? <ListIcon width={18} height={18} strokeWidth={2.2} />
+                : <LayoutGrid width={18} height={18} strokeWidth={2.2} />}
             </button>
           </div>
         }
@@ -1308,7 +1380,7 @@ function CharListView({
             onClearPendingPlacement();
           }
         }}
-        style={{ touchAction: 'none', WebkitUserSelect: 'none', cursor: placementActive ? 'crosshair' : undefined }}
+        style={{ touchAction: 'none', WebkitUserSelect: 'none', cursor: placementActive ? 'crosshair' : undefined, display: boardMode === "list" ? 'none' : undefined }}
       >
         {/* 拉线进行中的提示纸条 */}
         {linkFromId && (
@@ -1569,6 +1641,163 @@ function CharListView({
         </div>
 
       </div>
+
+      {/* 列表查看：角色 / 关系 两大类 */}
+      {boardMode === "list" && (
+        <div className="char-archive-list">
+          <section className="char-archive-section">
+            <div
+              className="char-archive-section-head"
+              role="button"
+              tabIndex={0}
+              aria-expanded={!collapsedSections.characters}
+              onClick={() => toggleSectionCollapsed("characters")}
+              onKeyDown={e => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  toggleSectionCollapsed("characters");
+                }
+              }}
+            >
+              <span>角色</span>
+              <span className="char-archive-section-count">{worldCharacters.length + visibleUserIdentities.length}</span>
+              <ChevronDown
+                size={14}
+                className={`char-archive-section-caret ${collapsedSections.characters ? "is-collapsed" : ""}`}
+              />
+            </div>
+            {!collapsedSections.characters && (
+              <>
+                {visibleUserIdentities.map(identity => {
+                  const userName = identity.name?.trim() || "用户";
+                  return (
+                    <button
+                      key={identity.id}
+                      type="button"
+                      className="char-archive-row"
+                      onClick={() => openEditIdentity(identity)}
+                    >
+                      <span className="char-archive-avatar">
+                        {identity.avatarUrl
+                          ? <img src={identity.avatarUrl} alt={userName} draggable={false} />
+                          : <CharAvatarFallback name={userName} size="100%" />}
+                      </span>
+                      <span className="char-archive-main">
+                        <span className="char-archive-name">{userName}</span>
+                        <span className="char-archive-desc">{identity.occupation || identity.bio || "当前用户身份"}</span>
+                      </span>
+                      <span className="char-archive-badge">USER</span>
+                    </button>
+                  );
+                })}
+                {worldCharacters.map(char => (
+                  <SwipeActionRow
+                    key={char.id}
+                    controller={swipe}
+                    id={char.id}
+                    actions={
+                      <button
+                        type="button"
+                        className="ui-swipe-action"
+                        data-variant="delete"
+                        onClick={() => {
+                          swipe.close();
+                          setDeleteConfirm({ id: char.id, type: "char" });
+                        }}
+                      >
+                        删除
+                      </button>
+                    }
+                  >
+                    <button
+                      type="button"
+                      className="char-archive-row"
+                      onClick={(e) => {
+                        if (swipe.consumeClickSuppression()) return;
+                        // 已左滑展开时，点卡片本身先归位
+                        if (swipe.isOpen(char.id)) { swipe.close(); return; }
+                        onSelect(char, e);
+                      }}
+                    >
+                      <span className="char-archive-avatar">
+                        {char.avatar
+                          ? <img src={char.avatar} alt={char.name} draggable={false} />
+                          : <CharAvatarFallback name={char.name} size="100%" />}
+                      </span>
+                      <span className="char-archive-main">
+                        <span className="char-archive-name">{char.name || "UNNAMED"}</span>
+                        <span className="char-archive-desc">
+                          {(char.briefPersona || char.persona || "暂无档案描述").replace(/\s+/g, " ").trim().slice(0, 60)}
+                        </span>
+                      </span>
+                      <span className="char-archive-chevron">›</span>
+                    </button>
+                  </SwipeActionRow>
+                ))}
+                {worldCharacters.length === 0 && visibleUserIdentities.length === 0 && (
+                  <div className="char-archive-empty">这份卷宗还没有角色</div>
+                )}
+              </>
+            )}
+          </section>
+
+          <section className="char-archive-section">
+            <div
+              className="char-archive-section-head"
+              role="button"
+              tabIndex={0}
+              aria-expanded={!collapsedSections.relations}
+              onClick={() => toggleSectionCollapsed("relations")}
+              onKeyDown={e => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  toggleSectionCollapsed("relations");
+                }
+              }}
+            >
+              <span>关系</span>
+              <span className="char-archive-section-count">{listRelationLines.length}</span>
+              <button
+                type="button"
+                className="char-archive-add-btn"
+                onClick={e => { e.stopPropagation(); setShowAddRelation(true); }}
+                aria-label="新增关系"
+                title="新增关系"
+              >
+                ＋
+              </button>
+              <ChevronDown
+                size={14}
+                className={`char-archive-section-caret ${collapsedSections.relations ? "is-collapsed" : ""}`}
+              />
+            </div>
+            {!collapsedSections.relations && (
+              <>
+                {listRelationLines.map(line => (
+                  <button
+                    key={line.key}
+                    type="button"
+                    className="char-archive-relation-row"
+                    onClick={() => setPairSheet({ aId: line.aId, bId: line.bId })}
+                  >
+                    <span className="char-archive-relation-names">
+                      {nameById.get(line.aId) ?? "?"}
+                      <span className="char-archive-relation-arrow">⇄</span>
+                      {nameById.get(line.bId) ?? "?"}
+                    </span>
+                    <span className="char-archive-relation-labels">
+                      {line.labels.map(label => (
+                        <span key={label} className="char-archive-relation-label">{label}</span>
+                      ))}
+                    </span>
+                  </button>
+                ))}
+                {relationLines.length === 0 && <div className="char-archive-empty">还没有建立关系</div>}
+              </>
+            )}
+          </section>
+        </div>
+      )}
       </PageShell>
 
       {deleteConfirm && (
@@ -1691,7 +1920,29 @@ function CharListView({
           )}
           nameById={nameById}
           onDelete={relationId => deleteCharacterWorldRelation(currentGroup.id, relationId)}
+          onUpdateLabel={(relationId, label) => updateCharacterWorldRelationLabel(currentGroup.id, relationId, label)}
           onClose={() => setPairSheet(null)}
+        />
+      )}
+
+      {/* 新增关系：选择两个节点（角色/用户） */}
+      {showAddRelation && currentGroup && (
+        <RelationCreateDialog
+          options={[
+            ...visibleUserIdentities.map(identity => ({
+              id: getCharacterWorldUserNodeId(identity.id),
+              name: identity.name?.trim() || "用户",
+            })),
+            ...worldCharacters.map(char => ({ id: char.id, name: char.name || "未命名" })),
+          ]}
+          relations={currentGroup.relations ?? []}
+          nameById={nameById}
+          onCreate={(fromId, toId, label) => {
+            addCharacterWorldRelation(currentGroup.id, fromId, toId, label);
+            setShowAddRelation(false);
+            onNotice("已建立关系");
+          }}
+          onCancel={() => setShowAddRelation(false)}
         />
       )}
 

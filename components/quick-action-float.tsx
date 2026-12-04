@@ -145,6 +145,8 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
 
     const handleClose = useCallback(() => {
         setOpen(false);
+        // 关闭面板后清掉生图测试结果，下次打开不再显示上次的测试图
+        setImagePreview(null);
         if (floatingDockEnabled) {
             collapseFloatingDock();
         }
@@ -187,7 +189,11 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
             setEnabled(nextEnabled);
             setPromptViewerEnabled(typeof detail?.promptViewerEnabled === "boolean" ? detail.promptViewerEnabled : settings.promptViewerEnabled === true);
             setFloatingDockEnabled(typeof detail?.floatingDockEnabled === "boolean" ? detail.floatingDockEnabled : settings.floatingDockEnabled === true);
-            if (!nextEnabled) setOpen(false);
+            if (!nextEnabled) {
+                setOpen(false);
+                // 关闭快捷操作时一并清掉生图测试结果，避免下次打开还显示旧图
+                setImagePreview(null);
+            }
         };
         syncEnabled();
         window.addEventListener(CHAT_APP_SETTINGS_UPDATED_EVENT, syncEnabled);

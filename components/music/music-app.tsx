@@ -19,7 +19,7 @@ import {
     getRecommendResource, getToplists, getUserRecordWithCounts,
     getPlaylistDetail, getUserDetail, subscribePlaylist,
     getDjSublist, getDjPrograms, getAlbumSublist, getAlbumTracks,
-    getUserEvents, getRecentSongs, getIntelligenceList,
+    getUserEvents, getRecentSongs,
     type NeteaseHotSearch, type NeteaseSearchResult,
     type NeteasePlaylist, type NeteaseToplist, type MusicApiConfig,
     type NeteasePlaylistDetail, type NeteaseUserDetail, type NeteasePlayRecord,
@@ -32,6 +32,11 @@ import {
     MUSIC_BG_EVENT, type MusicBgConfig, type MusicPlayerBgMode,
 } from "@/lib/music-bg";
 import ListeningLibrary from "./listening-library";
+import { ListeningChatPicker } from "./listening-chat-picker";
+import { LISTEN_TOGETHER_REQUEST_EVENT, setPendingListenTogether, requestListenTogether, neteaseSongToMusicTrack } from "@/lib/listening-play-scope";
+import { inviteListeningRoom, requestListeningReply } from "@/lib/listen-together";
+import { pushChatMessage, type ChatSession } from "@/lib/chat-storage";
+import type { Character } from "@/lib/character-types";
 import { ChevronLeft, ChevronRight, Settings, Headphones, Search, Music, Sun, Moon, Monitor } from "lucide-react";
 import {
     loadMusicThemeMode, saveMusicThemeMode, resolveMusicTheme,
@@ -56,6 +61,7 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
     const [playlists, setPlaylists] = useState<NeteasePlaylist[]>([]);
     const [playlistsLoading, setPlaylistsLoading] = useState(true);
     const [musicToast, setMusicToast] = useState<string | null>(null);
+    const [listenPickerTracks, setListenPickerTracks] = useState<MusicTrack[] | null>(null);
     const [pendingPlayTrackId, setPendingPlayTrackId] = useState<string | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const musicToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -179,6 +185,49 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
             }, duration);
         }
     }, []);
+
+    // 点击歌曲/歌单后的「一起听」→ 弹出选择聊天
+    useEffect(() => {
+        const onRequest = (event: Event) => {
+            const detail = (event as CustomEvent<{ tracks?: MusicTrack[] }>).detail;
+            if (!detail?.tracks?.length) return;
+            setListenPickerTracks(detail.tracks);
+        };
+        window.addEventListener(LISTEN_TOGETHER_REQUEST_EVENT, onRequest);
+        return () => window.removeEventListener(LISTEN_TOGETHER_REQUEST_EVENT, onRequest);
+    }, []);
+
+    /** 用户发送一起听邀请：聊天里出现用户邀请卡，随后触发角色接受并自动回复 */
+    const startListenTogether = useCallback((session: ChatSession, character: Character | undefined, tracks: MusicTrack[]) => {
+        if (tracks.length === 0) return;
+        try {
+            const song = { title: tracks[0].title, artist: tracks[0].artist, coverUrl: tracks[0].coverUrl };
+            const room = inviteListeningRoom(session.id, session.contactId || "", song);
+            // 角色接受前先暂存曲目，接受后按顺序播放并在一首/整张歌单播完后结束一起听
+            setPendingListenTogether(room.id, session.id, tracks);
+            pushChatMessage({
+                sessionId: session.id,
+                role: "user",
+                content: `邀请你一起听《${tracks[0].title}》。`,
+                mediaType: "listening_invite",
+                mediaData: {
+                    listeningInvite: {
+                        roomId: room.id,
+                        initiator: "user",
+                        title: tracks[0].title,
+                        artist: tracks[0].artist,
+                        coverUrl: tracks[0].coverUrl,
+                    },
+                },
+            });
+            window.dispatchEvent(new CustomEvent("chat-messages-updated", { detail: { sessionId: session.id } }));
+            requestListeningReply(session.id);
+            showMusicToast(`已向${character?.name || "TA"}发送一起听邀请，等待对方接受`, 2600);
+        } catch (error) {
+            showMusicToast(error instanceof Error ? error.message : "一起听邀请发送失败", 2600);
+        }
+        setListenPickerTracks(null);
+    }, [showMusicToast]);
 
     const beginMusicLoadingToast = useCallback((trackId: string) => {
         if (musicToastTimerRef.current) clearTimeout(musicToastTimerRef.current);
@@ -361,6 +410,14 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
                         ) : musicToast}
                     </div>
                 </div>
+            )}
+
+            {listenPickerTracks && (
+                <ListeningChatPicker
+                    tracks={listenPickerTracks}
+                    onClose={() => setListenPickerTracks(null)}
+                    onPick={(session, character) => startListenTogether(session, character, listenPickerTracks)}
+                />
             )}
 
             {/* Header */}
@@ -756,6 +813,12 @@ function DailySongsPage({ songs, player, formatTime, onPlayNetease, onPlayAll }:
                                 <div className="music-song-artist">{r.artists}{r.album ? ` · ${r.album}` : ""}</div>
                             </div>
                             <div className="music-song-duration">{formatTime(r.duration / 1000)}</div>
+                            <button
+                                className="music-listen-btn"
+                                onClick={e => { e.stopPropagation(); requestListenTogether([neteaseSongToMusicTrack(r)]); }}
+                            >
+                                一起听
+                            </button>
                         </div>
                     );
                 })}
@@ -788,7 +851,7 @@ function MineTab({ player, formatTime, onPlayNetease, onPlayAll, activePlaylist,
     const [mineSub, setMineSub] = useState<"recent" | "created" | "collected" | "album">("recent");
     const [openRadioId, setOpenRadioId] = useState<number | null>(null);
     const [radioPrograms, setRadioPrograms] = useState<Record<number, NeteaseDjProgram[]>>({});
-    const [heartBusy, setHeartBusy] = useState(false);
+    const [likeListenBusy, setLikeListenBusy] = useState(false);
 
     useEffect(() => {
         let cancelled = false;
@@ -859,22 +922,6 @@ function MineTab({ player, formatTime, onPlayNetease, onPlayAll, activePlaylist,
     const createdPlaylists = playlists.filter(pl => !pl.subscribed && pl !== likePlaylist);
     const collectedPlaylists = playlists.filter(pl => pl.subscribed);
     const recentList = recentSongs.length > 0 ? recentSongs : weekRecords.map(r => r.song);
-
-    const startHeartMode = async () => {
-        if (!likePlaylist || heartBusy) return;
-        setHeartBusy(true);
-        try {
-            const likeTracks = await getPlaylistTracks(likePlaylist.id);
-            const seed = likeTracks[0];
-            if (!seed) { onToast("喜欢列表是空的，先收藏几首歌"); return; }
-            const smart = await getIntelligenceList(seed.id, likePlaylist.id);
-            if (smart.length === 0) { onToast("心动模式接口不可用"); return; }
-            onPlayAll([seed, ...smart.filter(track => track.id !== seed.id)]);
-            onToast("心动模式已开启");
-        } finally {
-            setHeartBusy(false);
-        }
-    };
 
     const openRadio = async (radio: NeteaseDjRadio) => {
         if (openRadioId === radio.id) { setOpenRadioId(null); return; }
@@ -1026,16 +1073,16 @@ function MineTab({ player, formatTime, onPlayNetease, onPlayAll, activePlaylist,
                                         </div>
                                     </div>
                                     <button
-                                        className="music-heart-btn"
-                                        disabled={heartBusy}
-                                        onClick={e => { e.stopPropagation(); void startHeartMode(); }}
+                                        className="music-listen-btn"
+                                        disabled={likeListenBusy}
+                                        onClick={async e => { e.stopPropagation(); setLikeListenBusy(true); await requestPlaylistListenTogether(likePlaylist, onToast); setLikeListenBusy(false); }}
                                     >
-                                        {heartBusy ? "..." : "♥ 心动模式"}
+                                        {likeListenBusy ? "加载中" : "一起听"}
                                     </button>
                                 </div>
                             )}
                             {createdPlaylists.map(pl => (
-                                <MinePlaylistRow key={pl.id} playlist={pl} onOpen={setActivePlaylist} />
+                                <MinePlaylistRow key={pl.id} playlist={pl} onOpen={setActivePlaylist} onToast={onToast} />
                             ))}
                         </div>
                     )}
@@ -1043,7 +1090,7 @@ function MineTab({ player, formatTime, onPlayNetease, onPlayAll, activePlaylist,
                     {mineSub === "collected" && (
                         <div className="music-mine-pl-list">
                             {collectedPlaylists.map(pl => (
-                                <MinePlaylistRow key={pl.id} playlist={pl} onOpen={setActivePlaylist} />
+                                <MinePlaylistRow key={pl.id} playlist={pl} onOpen={setActivePlaylist} onToast={onToast} />
                             ))}
                         </div>
                     )}
@@ -1125,7 +1172,19 @@ function MineTab({ player, formatTime, onPlayNetease, onPlayAll, activePlaylist,
     );
 }
 
-function MinePlaylistRow({ playlist, onOpen }: { playlist: NeteasePlaylist; onOpen: (pl: NeteasePlaylist) => void }) {
+/** 歌单「一起听」：拉取全部曲目后交给选择器 */
+async function requestPlaylistListenTogether(playlist: NeteasePlaylist, onToast: (text: string) => void) {
+    try {
+        const songs = await getPlaylistTracks(playlist.id);
+        if (songs.length === 0) { onToast("歌单内没有歌曲"); return; }
+        requestListenTogether(songs.map(neteaseSongToMusicTrack));
+    } catch {
+        onToast("歌单加载失败，请稍后重试");
+    }
+}
+
+function MinePlaylistRow({ playlist, onOpen, onToast }: { playlist: NeteasePlaylist; onOpen: (pl: NeteasePlaylist) => void; onToast: (text: string) => void }) {
+    const [listenBusy, setListenBusy] = useState(false);
     return (
         <div className="music-mine-pl-row" onClick={() => onOpen(playlist)}>
             <div className="music-mine-pl-cover">
@@ -1137,6 +1196,13 @@ function MinePlaylistRow({ playlist, onOpen }: { playlist: NeteasePlaylist; onOp
                     {playlist.trackCount} 首{typeof playlist.playCount === "number" ? " · " + formatMusicCount(playlist.playCount) + "次播放" : ""}
                 </div>
             </div>
+            <button
+                className="music-listen-btn"
+                disabled={listenBusy}
+                onClick={async e => { e.stopPropagation(); setListenBusy(true); await requestPlaylistListenTogether(playlist, onToast); setListenBusy(false); }}
+            >
+                {listenBusy ? "加载中" : "一起听"}
+            </button>
         </div>
     );
 }
@@ -1189,6 +1255,12 @@ function NeteaseSongRow({ song, index, formatTime, onPlay }: {
                 <div className="music-song-artist">{song.artists}{song.album ? ` · ${song.album}` : ""}</div>
             </div>
             <div className="music-song-duration">{formatTime(song.duration / 1000)}</div>
+            <button
+                className="music-listen-btn"
+                onClick={e => { e.stopPropagation(); requestListenTogether([neteaseSongToMusicTrack(song)]); }}
+            >
+                一起听
+            </button>
         </div>
     );
 }
@@ -1227,6 +1299,12 @@ function SongList({ tracks, player, formatTime, onDelete, onPlay }: {
                         </div>
                         <div className="music-song-duration">{formatTime(track.duration)}</div>
                         <div className="music-song-actions">
+                            <button
+                                className="music-listen-btn"
+                                onClick={(e) => { e.stopPropagation(); requestListenTogether([track]); }}
+                            >
+                                一起听
+                            </button>
                             <button className="music-song-action-btn" data-danger="" onClick={(e) => { e.stopPropagation(); setDeleteTarget(track); }}>
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                                     <polyline points="3 6 5 6 21 6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
@@ -1492,6 +1570,12 @@ function PlaylistsTab({ player, formatTime, onPlayNetease, onPlayAll, activePlay
                                     <div className="music-song-artist">{r.artists}{r.album ? ` · ${r.album}` : ""}</div>
                                 </div>
                                 <div className="music-song-duration">{formatTime(r.duration / 1000)}</div>
+                                <button
+                                    className="music-listen-btn"
+                                    onClick={e => { e.stopPropagation(); requestListenTogether([neteaseSongToMusicTrack(r)]); }}
+                                >
+                                    一起听
+                                </button>
                             </div>
                             );
                         })}

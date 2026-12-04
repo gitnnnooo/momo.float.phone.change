@@ -306,6 +306,8 @@ export type ChatMessage = {
         imageGenerationUsedReference?: boolean;
         imageGenerationStatus?: "pending" | "failed" | "generated";
         imageGenerationError?: string;
+        /** 线下生图：标记来源类型，用于在线下剧情流中展示 */
+        offlineImage?: "scene" | "single" | "group";
         mediaCompressedAt?: string;
         mediaCleanedAt?: string;
         readingBookTitle?: string; // 阅读讨论所属书名，用于 prompt 短期记忆边界
@@ -370,7 +372,7 @@ export type MeetingInviteCardConfig = {
 };
 
 export const DEFAULT_MEETING_INVITE_CONTRACT = [
-    "当你确实希望与用户线下见面时，才输出一张邀请卡片；不要机械邀请，不要频繁邀请，每轮最多一次。",
+    "当对话发展到线下见面（约见、约饭、约喝酒、约出门、当面聊、接你等），或你确实想和用户见面时，就输出一张邀请卡片；不要只在文字里口头答应，也不要机械重复，每轮最多一次。",
     "邀请一般有见面时间：可以是确定的（如今晚八点半）或估计的（如半小时后）。",
     "卡片内容必须结合当前语境与人设填写，按下面格式逐行输出：",
     "邀请人=<你的名字>",
@@ -418,7 +420,7 @@ export type ChatAppSettings = {
     meetingInviteCard?: MeetingInviteCardConfig;
     /** 是否允许角色主动发送邀请见面卡片（默认 true；关闭后不再向提示词注入邀请契约）。 */
     meetingInviteEnabled?: boolean;
-    /** 同意邀请卡片后进入的场景：story=剧情线下；chat=聊天室线下（默认 story）。 */
+    /** 同意邀请卡片后进入的场景：story=剧情线下；chat=聊天室线下（默认 chat）。 */
     meetingInviteAcceptMode?: "story" | "chat";
     /** 私聊默认传入的最近图片数量；单独会话设置优先 */
     globalVisionImagePromptLimit?: number;

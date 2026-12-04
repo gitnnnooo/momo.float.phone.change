@@ -1,11 +1,12 @@
 "use client";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertCircle,
   AppWindow,
   Bookmark,
   CheckCircle2,
+  ChevronDown,
   Code2,
   Download,
   LayoutGrid,
@@ -192,6 +193,63 @@ function isThemeSection(value: string): value is ThemeSection {
   return THEME_SECTIONS.has(value);
 }
 
+// ── 外观首页分组折叠：默认全部展开，用户操作后写入 localStorage 继续记忆 ──
+type ThemeMenuGroupKey = "appearance" | "systemSettings" | "themePresets" | "advanced" | "system";
+
+const THEME_MENU_GROUPS_KEY = "ai_phone_theme_menu_groups_collapsed_v1";
+const DEFAULT_THEME_MENU_GROUPS: Record<ThemeMenuGroupKey, boolean> = {
+  appearance: false,
+  systemSettings: false,
+  themePresets: false,
+  advanced: false,
+  system: false,
+};
+
+function loadThemeMenuGroups(): Record<ThemeMenuGroupKey, boolean> {
+  if (typeof window === "undefined") return DEFAULT_THEME_MENU_GROUPS;
+  try {
+    const raw = window.localStorage.getItem(THEME_MENU_GROUPS_KEY);
+    if (!raw) return DEFAULT_THEME_MENU_GROUPS;
+    return { ...DEFAULT_THEME_MENU_GROUPS, ...(JSON.parse(raw) as Partial<Record<ThemeMenuGroupKey, boolean>>) };
+  } catch {
+    return DEFAULT_THEME_MENU_GROUPS;
+  }
+}
+
+function ThemeMenuGroup({
+  title,
+  collapsed,
+  onToggle,
+  children,
+}: {
+  title: string;
+  collapsed: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div>
+      <div
+        className="flex w-full cursor-pointer items-center gap-2"
+        role="button"
+        tabIndex={0}
+        aria-expanded={!collapsed}
+        onClick={onToggle}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            onToggle();
+          }
+        }}
+      >
+        <h3 className="appearance-menu-section-title">{title}</h3>
+        <ChevronDown size={16} className={`ml-auto shrink-0 ${collapsed ? "-rotate-90" : ""}`} />
+      </div>
+      {!collapsed ? <div className="mt-2.5">{children}</div> : null}
+    </div>
+  );
+}
+
 export function PhoneThemeApp({
   draft,
   onDraftChange,
@@ -216,6 +274,19 @@ export function PhoneThemeApp({
     return "menu";
   });
   const [showStatusBarAdjust, setShowStatusBarAdjust] = useState(false);
+  // 外观首页各分组折叠状态（默认展开，操作后记忆）
+  const [menuGroups, setMenuGroups] = useState<Record<ThemeMenuGroupKey, boolean>>(loadThemeMenuGroups);
+  const toggleMenuGroup = (key: ThemeMenuGroupKey) => {
+    setMenuGroups(prev => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem(THEME_MENU_GROUPS_KEY, JSON.stringify(next));
+      } catch {
+        // 存储不可用时仅保留本次会话状态
+      }
+      return next;
+    });
+  };
   const [systemBarShown, setSystemBarShown] = useState(() => typeof document !== "undefined" && readPwaDisplayPreference(document.cookie) === "standalone");
   const [showTextAdjust, setShowTextAdjust] = useState(false);
   const [showThemeTransfer, setShowThemeTransfer] = useState(false);
@@ -363,9 +434,8 @@ export function PhoneThemeApp({
         {section === "menu" ? (
           <div className="page-menu appearance-main-menu">
             {/* Section 1: 外观定制 — 2x2 card grid */}
-            <div>
-              <h3 className="appearance-menu-section-title">Appearance</h3>
-              <div className="card-grid mt-2.5">
+            <ThemeMenuGroup title="Appearance" collapsed={menuGroups.appearance} onToggle={() => toggleMenuGroup("appearance")}>
+              <div className="card-grid">
                 {MENU_ITEMS.filter(item => ["palette", "wallpaper", "icons", "widgets"].includes(item.section)).map((item) => (
                   <button
                     key={item.section}
@@ -388,12 +458,11 @@ export function PhoneThemeApp({
                   </button>
                 ))}
               </div>
-            </div>
+            </ThemeMenuGroup>
 
             {/* Section 2: 系统设置 — Glass list group (has toggle) */}
-            <div>
-              <h3 className="appearance-menu-section-title">System Settings</h3>
-              <div className="menu-group mt-2.5">
+            <ThemeMenuGroup title="System Settings" collapsed={menuGroups.systemSettings} onToggle={() => toggleMenuGroup("systemSettings")}>
+              <div className="menu-group">
                 {/* 状态栏开关 + 位置调节 */}
                 {(() => {
                   const caseItem = MENU_ITEMS.find(i => i.section === "case")!;
@@ -442,16 +511,15 @@ export function PhoneThemeApp({
                   </button>
                 ))}
               </div>
-            </div>
+            </ThemeMenuGroup>
 
             {/* Section 3: 高级 — Featured card for CSS */}
             {(() => {
               const presetItem = MENU_ITEMS.find(i => i.section === "presets")!;
               return (
-                <div>
-                  <h3 className="appearance-menu-section-title">Theme Presets</h3>
+                <ThemeMenuGroup title="Theme Presets" collapsed={menuGroups.themePresets} onToggle={() => toggleMenuGroup("themePresets")}>
                   <button
-                    className="app-card card-featured mt-2.5"
+                    className="app-card card-featured"
                     type="button"
                     onClick={openThemePresets}
                   >
@@ -464,7 +532,7 @@ export function PhoneThemeApp({
                     </div>
                     <span className="card-featured-chevron"><IconChevronRight /></span>
                   </button>
-                </div>
+                </ThemeMenuGroup>
               );
             })()}
 
@@ -472,10 +540,9 @@ export function PhoneThemeApp({
             {(() => {
               const cssItem = MENU_ITEMS.find(i => i.section === "css")!;
               return (
-                <div>
-                  <h3 className="appearance-menu-section-title">Advanced</h3>
+                <ThemeMenuGroup title="Advanced" collapsed={menuGroups.advanced} onToggle={() => toggleMenuGroup("advanced")}>
                   <button
-                    className="app-card card-featured mt-2.5"
+                    className="app-card card-featured"
                     type="button"
                     onClick={() => setSection("css")}
                   >
@@ -488,14 +555,13 @@ export function PhoneThemeApp({
                     </div>
                     <span className="card-featured-chevron"><IconChevronRight /></span>
                   </button>
-                </div>
+                </ThemeMenuGroup>
               );
             })()}
 
             {/* Section 5: 系统 — 2-column card grid */}
-            <div>
-              <h3 className="appearance-menu-section-title">System</h3>
-              <div className="card-grid mt-2.5">
+            <ThemeMenuGroup title="System" collapsed={menuGroups.system} onToggle={() => toggleMenuGroup("system")}>
+              <div className="card-grid">
                 {MENU_ITEMS.filter(item => ["transfer", "reset"].includes(item.section)).map((item) => (
                   <button
                     key={item.section}
@@ -520,7 +586,7 @@ export function PhoneThemeApp({
                   </button>
                 ))}
               </div>
-            </div>
+            </ThemeMenuGroup>
           </div>
         ) : section === "wallpaper" ? (
           <WallpaperPage

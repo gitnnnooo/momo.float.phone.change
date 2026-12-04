@@ -1,10 +1,11 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Search, X, Music, Play, Loader2 } from "lucide-react";
+import { Search, X, Music, Play, Loader2, ChevronDown } from "lucide-react";
 import {
     searchNetease, getDailyRecommendSongs, getNeteasePlayInfo, getNeteaseLyricData,
-    type NeteaseSearchResult
+    getUserPlaylists, getPlaylistTracks, loadNeteaseUser,
+    type NeteaseSearchResult, type NeteasePlaylist
 } from "@/lib/music-service";
 import { loadAllTracks, type MusicTrack } from "@/lib/music-storage";
 
@@ -19,6 +20,12 @@ export function ListeningSongPicker({ onClose, onSelectTrack }: Props) {
     const [loadingRecommend, setLoadingRecommend] = useState(true);
     const [searchResults, setSearchResults] = useState<NeteaseSearchResult[]>([]);
     const [recommendSongs, setRecommendSongs] = useState<NeteaseSearchResult[]>([]);
+    const [recommendOpen, setRecommendOpen] = useState(false);
+    const [accountPlaylists, setAccountPlaylists] = useState<NeteasePlaylist[]>([]);
+    const [loadingAccount, setLoadingAccount] = useState(false);
+    const [openPlaylistId, setOpenPlaylistId] = useState<number | null>(null);
+    const [playlistTracks, setPlaylistTracks] = useState<Record<number, NeteaseSearchResult[]>>({});
+    const [loadingPlaylistId, setLoadingPlaylistId] = useState<number | null>(null);
     const [localTracks, setLocalTracks] = useState<MusicTrack[]>([]);
     const [selectingId, setSelectingId] = useState<string | null>(null);
 
@@ -33,8 +40,39 @@ export function ListeningSongPicker({ onClose, onSelectTrack }: Props) {
             setLocalTracks(local.slice(0, 6));
             setLoadingRecommend(false);
         });
+
+        // 账号收藏：登录后展示账号下的全部歌单分组
+        void (async () => {
+            if (!loadNeteaseUser()) return;
+            setLoadingAccount(true);
+            try {
+                const playlists = await getUserPlaylists();
+                if (active) setAccountPlaylists(playlists);
+            } catch { /* 未登录或接口异常时静默 */ } finally {
+                if (active) setLoadingAccount(false);
+            }
+        })();
+
         return () => { active = false; };
     }, []);
+
+    const toggleAccountPlaylist = async (playlist: NeteasePlaylist) => {
+        if (openPlaylistId === playlist.id) {
+            setOpenPlaylistId(null);
+            return;
+        }
+        setOpenPlaylistId(playlist.id);
+        if (playlistTracks[playlist.id]) return;
+        setLoadingPlaylistId(playlist.id);
+        try {
+            const tracks = await getPlaylistTracks(playlist.id);
+            setPlaylistTracks(prev => ({ ...prev, [playlist.id]: tracks }));
+        } catch {
+            setPlaylistTracks(prev => ({ ...prev, [playlist.id]: [] }));
+        } finally {
+            setLoadingPlaylistId(null);
+        }
+    };
 
     const handleSearch = useCallback(async () => {
         const q = query.trim();
@@ -257,10 +295,30 @@ export function ListeningSongPicker({ onClose, onSelectTrack }: Props) {
                                 </div>
                             ) : recommendSongs.length > 0 ? (
                                 <div style={{ marginTop: localTracks.length > 0 ? "8px" : "0" }}>
-                                    <div style={{ fontSize: "12px", color: "var(--c-music-accent)", margin: "4px 0 8px 4px", fontWeight: "500" }}>
-                                        推荐曲目
-                                    </div>
-                                    {recommendSongs.map(song => (
+                                    <button
+                                        type="button"
+                                        onClick={() => setRecommendOpen(value => !value)}
+                                        style={{
+                                            width: "100%",
+                                            display: "flex",
+                                            alignItems: "center",
+                                            justifyContent: "space-between",
+                                            border: "none",
+                                            background: "none",
+                                            padding: "4px 4px 8px",
+                                            cursor: "pointer",
+                                        }}
+                                    >
+                                        <span style={{ fontSize: "12px", color: "var(--c-music-accent)", fontWeight: "500" }}>
+                                            推荐曲目
+                                        </span>
+                                        <ChevronDown
+                                            size={14}
+                                            color="var(--c-music-accent)"
+                                            style={{ transform: recommendOpen ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}
+                                        />
+                                    </button>
+                                    {recommendOpen && recommendSongs.map(song => (
                                         <button
                                             key={song.id}
                                             type="button"
@@ -308,6 +366,125 @@ export function ListeningSongPicker({ onClose, onSelectTrack }: Props) {
                                     <div className="music-empty-text">在上方输入歌曲名快速选歌</div>
                                 </div>
                             )}
+
+                            {/* 账号收藏：账号下的全部分组（歌单） */}
+                            <div style={{ marginTop: "8px" }}>
+                                <div style={{ fontSize: "12px", color: "var(--c-music-accent)", margin: "4px 0 8px 4px", fontWeight: "500" }}>
+                                    账号收藏
+                                </div>
+                                {loadingAccount ? (
+                                    <div className="music-empty" style={{ padding: "12px 0" }}>
+                                        <div className="music-empty-text">加载账号歌单...</div>
+                                    </div>
+                                ) : accountPlaylists.length > 0 ? (
+                                    accountPlaylists.map(playlist => {
+                                        const opened = openPlaylistId === playlist.id;
+                                        const tracks = playlistTracks[playlist.id];
+                                        return (
+                                            <div key={`account_pl_${playlist.id}`} style={{ margin: "4px 0" }}>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void toggleAccountPlaylist(playlist)}
+                                                    style={{
+                                                        width: "100%",
+                                                        display: "flex",
+                                                        alignItems: "center",
+                                                        gap: "10px",
+                                                        padding: "8px 10px",
+                                                        border: "none",
+                                                        background: "var(--c-music-surface, rgba(0,0,0,0.03))",
+                                                        borderRadius: "12px",
+                                                        cursor: "pointer",
+                                                        textAlign: "left",
+                                                    }}
+                                                >
+                                                    <div style={{ width: "38px", height: "38px", borderRadius: "8px", overflow: "hidden", flexShrink: 0, background: "rgba(0,0,0,0.06)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                                                        {playlist.coverUrl ? (
+                                                            <img src={playlist.coverUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                                                        ) : (
+                                                            <Music size={18} color="var(--c-music-accent)" />
+                                                        )}
+                                                    </div>
+                                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                                        <div style={{ fontSize: "13px", fontWeight: "600", color: "var(--c-music-text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                                            {playlist.name}
+                                                        </div>
+                                                        <div style={{ fontSize: "11px", color: "var(--c-music-accent)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}>
+                                                            {playlist.trackCount} 首{playlist.subscribed ? " · 收藏" : ""}
+                                                        </div>
+                                                    </div>
+                                                    <ChevronDown
+                                                        size={16}
+                                                        color="var(--c-music-accent)"
+                                                        style={{ transform: opened ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}
+                                                    />
+                                                </button>
+                                                {opened && (
+                                                    <div style={{ marginTop: "4px", paddingLeft: "12px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                                                        {loadingPlaylistId === playlist.id ? (
+                                                            <div className="music-empty" style={{ padding: "10px 0" }}>
+                                                                <div className="music-empty-text">加载曲目...</div>
+                                                            </div>
+                                                        ) : tracks && tracks.length > 0 ? (
+                                                            tracks.map(song => (
+                                                                <button
+                                                                    key={`account_${playlist.id}_${song.id}`}
+                                                                    type="button"
+                                                                    onClick={() => void handlePickNetease(song)}
+                                                                    disabled={selectingId === `netease_${song.id}`}
+                                                                    style={{
+                                                                        width: "100%",
+                                                                        display: "flex",
+                                                                        alignItems: "center",
+                                                                        gap: "10px",
+                                                                        padding: "8px 10px",
+                                                                        border: "none",
+                                                                        background: "var(--c-music-surface, rgba(0,0,0,0.03))",
+                                                                        borderRadius: "12px",
+                                                                        cursor: "pointer",
+                                                                        textAlign: "left",
+                                                                    }}
+                                                                >
+                                                                    <div style={{ width: "34px", height: "34px", borderRadius: "8px", overflow: "hidden", flexShrink: 0, background: "rgba(0,0,0,0.06)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                                                                        {song.coverUrl ? (
+                                                                            <img src={song.coverUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                                                                        ) : (
+                                                                            <Music size={16} color="var(--c-music-accent)" />
+                                                                        )}
+                                                                    </div>
+                                                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                                                        <div style={{ fontSize: "13px", fontWeight: "600", color: "var(--c-music-text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                                                            {song.name}
+                                                                        </div>
+                                                                        <div style={{ fontSize: "11px", color: "var(--c-music-accent)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}>
+                                                                            {song.artists}
+                                                                        </div>
+                                                                    </div>
+                                                                    {selectingId === `netease_${song.id}` ? (
+                                                                        <Loader2 size={18} className="animate-spin" color="var(--c-music-primary, #fa2d55)" />
+                                                                    ) : (
+                                                                        <Play size={18} fill="currentColor" color="var(--c-music-primary, #fa2d55)" />
+                                                                    )}
+                                                                </button>
+                                                            ))
+                                                        ) : (
+                                                            <div className="music-empty" style={{ padding: "10px 0" }}>
+                                                                <div className="music-empty-text">这个歌单还没有歌曲</div>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })
+                                ) : (
+                                    <div className="music-empty" style={{ padding: "12px 0" }}>
+                                        <div className="music-empty-text">
+                                            {loadNeteaseUser() ? "账号下还没有歌单" : "登录网易云账号后可查看账号歌单"}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
                         </>
                     )}
                 </div>

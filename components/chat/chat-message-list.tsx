@@ -195,7 +195,13 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
     const [folderNameError, setFolderNameError] = useState("");
     const [listFilter, setListFilter] = useState("");
     const [showListSearch, setShowListSearch] = useState(false);
+    const [searchCharacterIds, setSearchCharacterIds] = useState<string[]>([]);
     const searchInputRef = useRef<HTMLInputElement>(null);
+    const closeListSearch = () => {
+        setListFilter("");
+        setSearchCharacterIds([]);
+        setShowListSearch(false);
+    };
     useEffect(() => {
         if (showListSearch) {
             setTimeout(() => searchInputRef.current?.focus(), 50);
@@ -375,12 +381,33 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
         }
     };
 
+    // 搜索时可按角色（单个/多个）定位聊天：候选为当前账号范围内有会话的角色
+    const searchCharacterOptions = React.useMemo(() => {
+        if (!showListSearch || inspection) return [] as Character[];
+        if (sessions.length === 0) return [] as Character[];
+        const characterMap = new Map(loadCharacters().map(character => [character.id, character] as const));
+        const ids = new Set<string>();
+        for (const session of sessions) {
+            if (!sessionMatchesChatScope(session, chatScope)) continue;
+            if (session.isGroup) {
+                if (!groupMatchesChatScope(session.participantIds, chatScope)) continue;
+                for (const id of session.participantIds ?? []) ids.add(id);
+            } else if (session.contactId && characterMatchesChatScope(session.contactId, chatScope)) {
+                ids.add(session.contactId);
+            }
+        }
+        return [...ids]
+            .map(id => characterMap.get(id))
+            .filter((character): character is Character => Boolean(character));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [showListSearch, inspection, sessions, chatScope]);
+
     return (
         <div className="relative flex-1 h-full">
             <PageShell
                 leftAction={
                     showListSearch ? (
-                        <button className="page-back-btn shrink-0" type="button" onClick={() => { setListFilter(""); setShowListSearch(false); }} aria-label="取消搜索">
+                        <button className="page-back-btn shrink-0" type="button" onClick={closeListSearch} aria-label="取消搜索">
                             <ChevronLeft size={24} strokeWidth={1.5} />
                         </button>
                     ) : (
@@ -401,10 +428,7 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
                                 value={listFilter}
                                 onChange={(e) => setListFilter(e.target.value)}
                                 onKeyDown={(e) => {
-                                    if (e.key === "Escape") {
-                                        setListFilter("");
-                                        setShowListSearch(false);
-                                    }
+                                    if (e.key === "Escape") closeListSearch();
                                 }}
                             />
                             {listFilter && (
@@ -438,7 +462,7 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
                         <button
                             className="page-back-btn chat-header-search-cancel"
                             type="button"
-                            onClick={() => { setListFilter(""); setShowListSearch(false); }}
+                            onClick={closeListSearch}
                         >
                             取消
                         </button>
@@ -470,6 +494,37 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
                 }
             >
                 <div className="px-5 pt-2 flex flex-col gap-2">
+                    {showListSearch && !inspection && searchCharacterOptions.length > 0 && (
+                        <div className="chat-search-char-row" role="group" aria-label="按角色筛选聊天">
+                            {searchCharacterOptions.map(character => {
+                                const active = searchCharacterIds.includes(character.id);
+                                const avatarUrl = resolveChatCharacterAvatar(character);
+                                return (
+                                    <button
+                                        key={character.id}
+                                        type="button"
+                                        className={`chat-search-char-chip${active ? " is-active" : ""}`}
+                                        aria-pressed={active}
+                                        title={character.name}
+                                        onClick={() => setSearchCharacterIds(prev => (
+                                            prev.includes(character.id)
+                                                ? prev.filter(id => id !== character.id)
+                                                : [...prev, character.id]
+                                        ))}
+                                    >
+                                        <span className="chat-search-char-avatar">
+                                            {avatarUrl ? (
+                                                <img src={avatarUrl} alt="" />
+                                            ) : (
+                                                <span className="chat-search-char-initial">{character.name.slice(0, 1)}</span>
+                                            )}
+                                        </span>
+                                        <span className="chat-search-char-name">{character.name}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
                     {(() => {
                             const altAccount = findChatAltAccount(chatScope.chatAccountId);
                             const contactIds = new Set(altAccount ? altAccount.friendCharacterIds : loadChatContacts().map(c => c.characterId));
@@ -477,7 +532,9 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
                             const characterById = new Map(allChars.map(character => [character.id, character] as const));
                             const keyword = listFilter.trim().toLowerCase();
                             const searchTerms = keyword ? keyword.split(/\s+/).filter(Boolean) : [];
+                            const selectedCharacterIds = new Set(searchCharacterIds);
                             const showMascot = !inspection && mascotSettings.chatEnabled
+                                && searchCharacterIds.length === 0
                                 && listTab !== "group"
                                 && (!keyword || (mascotSettings.nickname || "AI助手").toLowerCase().includes(keyword));
                             const listableSessions = [...sessions].filter(s => {
@@ -494,6 +551,10 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
                             });
                             const regularSessions = listableSessions
                             .filter(s => {
+                                if (selectedCharacterIds.size > 0) {
+                                    const involvedIds = s.isGroup ? (s.participantIds ?? []) : [s.contactId];
+                                    if (!involvedIds.some(id => id && selectedCharacterIds.has(id))) return false;
+                                }
                                 if (listTab === "private" && s.isGroup) return false;
                                 if (listTab === "group" && !s.isGroup) return false;
                                 if (searchTerms.length === 0) return true;
@@ -540,11 +601,11 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
                             const visibleChatFolders = hasActiveChatScope
                                 ? sortedChatFolders.filter(folder => regularSessions.some(session => session.folderId === folder.id))
                                 : sortedChatFolders;
-                            const showFolderSections = !inspection && !keyword && visibleChatFolders.length > 0;
+                            const showFolderSections = !inspection && !keyword && searchCharacterIds.length === 0 && visibleChatFolders.length > 0;
                             if (!showMascot && regularSessions.length === 0 && !showFolderSections) {
                                 return (
                                     <div className="px-5 py-10 text-center text-[var(--c-icon)] ts-14">
-                                        {inspection ? "当前没有获准查看的聊天会话" : keyword ? "未找到相关聊天" : "暂无聊天记录，点击右上角「+」发起聊天"}
+                                        {inspection ? "当前没有获准查看的聊天会话" : (keyword || searchCharacterIds.length > 0) ? "未找到相关聊天" : "暂无聊天记录，点击右上角「+」发起聊天"}
                                     </div>
                                 );
                             }
@@ -969,6 +1030,10 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
             {showGroupCreate && (
                 <GroupCreateModal
                     onClose={() => setShowGroupCreate(false)}
+                    onOpenExistingGroup={(group) => {
+                        setShowGroupCreate(false);
+                        onSelectSession(group);
+                    }}
                     onCreate={(groupName, participantIds, isSpectator) => {
                         const newSession = createGroupSession(groupName, participantIds, { isSpectator });
                                         const userName = resolveChatScopeUserIdentity(undefined, "group_chat")?.name ?? "用户";

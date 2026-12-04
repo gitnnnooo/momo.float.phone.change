@@ -9,6 +9,7 @@ import { CHAT_APP_SETTINGS_UPDATED_EVENT, loadChatAppSettings } from "@/lib/chat
 import { kvGet, kvSet } from "@/lib/kv-db";
 import { getMascotContext, subscribeMascotContext, type MascotPageContext } from "@/lib/mascot-context";
 import { OPEN_FLOATING_TOOL } from "@/lib/roleplay-discussion";
+import { markSidebarTouchActivity } from "@/lib/phone-back";
 import { focusWithoutScroll } from "@/lib/focus-without-scroll";
 
 const BALL_SIZE = 48;
@@ -115,6 +116,109 @@ function useBallDrag(key: string, onActivate: () => void, onDragStart?: () => vo
   };
 }
 
+type DockedTabPosition = { side: "left" | "right"; y: number };
+
+function clampDockY(value: number) {
+  return Math.min(0.88, Math.max(0.12, value));
+}
+
+function loadDockedTabPosition(key: string, legacyKey: string): DockedTabPosition {
+  try {
+    const raw: unknown = JSON.parse(kvGet(key) || "null");
+    if (raw && typeof raw === "object" && "side" in raw && "y" in raw) {
+      const side = (raw as { side?: unknown }).side === "right" ? "right" : "left";
+      const y = (raw as { y?: unknown }).y;
+      if (typeof y === "number" && Number.isFinite(y)) return { side, y: clampDockY(y) };
+    }
+  } catch {
+    // 读取失败时按旧位置或默认位置处理
+  }
+  // 兼容旧版漂浮球的位置：贴左/贴右 + 纵向比例
+  const legacy = loadBallPosition(legacyKey);
+  if (legacy) return { side: legacy.x < 0.5 ? "left" : "right", y: clampDockY(legacy.y) };
+  return { side: "right", y: 0.62 };
+}
+
+/** 贴边小把手（与应用导航侧边栏同款）：只上下移动，松手吸附到最近的左右边缘 */
+function useDockedTab(key: string, legacyKey: string, onActivate: () => void) {
+  const [position, setPosition] = useState<DockedTabPosition>(() => loadDockedTabPosition(key, legacyKey));
+  const drag = useRef<{
+    id: number; startX: number; startY: number; moved: boolean; rect: DOMRect; last: DockedTabPosition;
+  } | null>(null);
+  const suppressClick = useRef(false);
+
+  function onPointerDown(event: PointerEvent<HTMLButtonElement>) {
+    if (!event.isPrimary || event.button !== 0) return;
+    const parent = event.currentTarget.parentElement?.offsetParent;
+    if (!(parent instanceof HTMLElement)) return;
+    const rect = parent.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    // 贴着屏幕边缘拖动容易被系统识别成返回手势
+    markSidebarTouchActivity();
+    if (event.pointerType === "touch") event.preventDefault();
+    event.stopPropagation();
+    suppressClick.current = false;
+    drag.current = {
+      id: event.pointerId, startX: event.clientX, startY: event.clientY,
+      moved: false, rect, last: position,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function onPointerMove(event: PointerEvent<HTMLButtonElement>) {
+    const state = drag.current;
+    if (!state || state.id !== event.pointerId) return;
+    markSidebarTouchActivity();
+    const dx = event.clientX - state.startX;
+    const dy = event.clientY - state.startY;
+    if (!state.moved && Math.hypot(dx, dy) < 4) return;
+    state.moved = true;
+    const next: DockedTabPosition = {
+      side: event.clientX - state.rect.left < state.rect.width / 2 ? "left" : "right",
+      y: clampDockY((event.clientY - state.rect.top) / state.rect.height),
+    };
+    state.last = next;
+    setPosition(next);
+  }
+
+  function onPointerEnd(event: PointerEvent<HTMLButtonElement>) {
+    const state = drag.current;
+    if (!state || state.id !== event.pointerId) return;
+    drag.current = null;
+    if (state.moved) {
+      suppressClick.current = true;
+      kvSet(key, JSON.stringify(state.last));
+    } else if (event.type === "pointerup" && event.pointerType === "touch") {
+      // 触摸在 pointer capture 下可能不会触发原生 click
+      event.stopPropagation();
+      suppressClick.current = true;
+      onActivate();
+    }
+  }
+
+  function onClick(event: MouseEvent<HTMLButtonElement>) {
+    event.stopPropagation();
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      return;
+    }
+    onActivate();
+  }
+
+  return {
+    position,
+    anchorStyle: {
+      top: `${position.y * 100}%`,
+      left: position.side === "left" ? 0 : "auto",
+      right: position.side === "right" ? 0 : "auto",
+    },
+    handlers: {
+      onPointerDown, onPointerMove, onPointerUp: onPointerEnd, onPointerCancel: onPointerEnd,
+      onLostPointerCapture: onPointerEnd, onClick,
+    },
+  };
+}
+
 const floatItems = [
   { id: "prompt-viewer", label: "提示词查看器", Icon: FileText, offset: [82, 0] },
   { id: "quick-action", label: "快捷操作", Icon: SlidersHorizontal, offset: [58, 58] },
@@ -133,7 +237,11 @@ export function FloatingTools() {
   const launcher = useRef<HTMLButtonElement>(null);
   const radialKey = "ai_phone_combined_ball_position_v1";
   const { style: radialStyle, position: radialPosition, dragging: radialDragging, setPosition: setRadialPosition, handlers: radialDrag } = useBallDrag(radialKey, toggleRadial, () => setExpanded(null));
-  const { style: discussionStyle, handlers: discussionDrag } = useBallDrag("ai_phone_discussion_ball_position_v1", () => setDiscussion(context));
+  const discussionTab = useDockedTab(
+    "ai_phone_discussion_tab_position_v1",
+    "ai_phone_discussion_ball_position_v1",
+    () => setDiscussion(context),
+  );
 
   useEffect(() => {
     if (!hasCombinedBall || expanded || radialDragging || radialPosition?.x === 0 || radialPosition?.x === 1) return;
@@ -210,11 +318,20 @@ export function FloatingTools() {
         {expanded ? <X size={21} /> : <Ellipsis size={25} />}
       </button>
     </div>}
-    {!combined && settings.roleplayDiscussionEnabled && !discussion && <div className="phone-tools-anchor" style={discussionStyle}>
-      <button ref={launcher} type="button" className="phone-tools-drag-handle" aria-label="打开破壁聊天" {...discussionDrag}>
-        <MessagesSquare size={21} />
-      </button>
-    </div>}
+    {!combined && settings.roleplayDiscussionEnabled && !discussion && (
+      <div className="floating-sidebar-anchor" data-side={discussionTab.position.side} style={discussionTab.anchorStyle}>
+        <button
+          ref={launcher}
+          type="button"
+          className="floating-sidebar-tab"
+          data-no-back-swipe
+          aria-label="打开破壁聊天（按住可拖动换边）"
+          {...discussionTab.handlers}
+        >
+          <MessagesSquare size={13} strokeWidth={2} />
+        </button>
+      </div>
+    )}
     {discussion && <RoleplayDiscussionDialog context={discussion} onClose={closeDiscussion} />}
   </>;
 }

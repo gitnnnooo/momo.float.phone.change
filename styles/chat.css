@@ -122,9 +122,10 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  width: 100%;
+  width: calc(100% - 16px);
+  max-width: 360px;
   height: 32px;
-  margin: 0;
+  margin: 0 auto;
   padding: 0 10px;
   border: 1px solid rgba(255, 255, 255, 0.52);
   border-radius: 8px;
@@ -182,6 +183,16 @@
   animation: chat-schedule-item-in 180ms ease-out;
 }
 
+.chat-schedule-owner {
+  margin-right: 6px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.32);
+  color: #4c5158;
+  font-size: calc(10px * var(--app-text-scale, 1));
+  font-weight: 600;
+}
+
 .chat-schedule-time {
   margin-right: 6px;
   color: #62676e;
@@ -237,6 +248,17 @@
   flex: none;
   color: #767b82;
   transition: transform 160ms ease;
+}
+
+.chat-schedule-expand-hit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin: -4px -2px -4px 2px;
+  padding: 4px 2px;
+  border-radius: 6px;
+  cursor: pointer;
 }
 
 .chat-schedule-chevron[data-expanded] {
@@ -473,6 +495,69 @@
   font-size: calc(14px * var(--app-text-scale, 1));
   color: var(--c-icon, #8a8a8e);
   font-weight: 400;
+}
+
+/* 搜索：按角色定位聊天（可多选） */
+.chat-search-char-row {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 2px 0 4px;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+.chat-search-char-row::-webkit-scrollbar {
+  display: none;
+}
+.chat-search-char-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.chat-search-char-avatar {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--c-input, rgba(120, 120, 128, 0.12));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid transparent;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.chat-search-char-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.chat-search-char-initial {
+  font-size: calc(15px * var(--app-text-scale, 1));
+  color: var(--c-text-title);
+}
+.chat-search-char-name {
+  max-width: 56px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11px * var(--app-text-scale, 1));
+  color: var(--c-icon);
+  line-height: 1.2;
+}
+.chat-search-char-chip.is-active .chat-search-char-avatar {
+  border-color: var(--c-accent, #3b82f6);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-accent, #3b82f6) 18%, transparent);
+}
+.chat-search-char-chip.is-active .chat-search-char-name {
+  color: var(--c-text-title);
+  font-weight: 600;
 }
 
 .chat-list-tabs {
@@ -867,6 +952,11 @@
   border-radius: 8px;
   cursor: pointer;
   transition: transform 0.15s ease;
+}
+/* 已回应（接受/拒绝）的邀请卡不再可点开 */
+.meeting-invite-card.meeting-invite-cover[data-status="accepted"],
+.meeting-invite-card.meeting-invite-cover[data-status="declined"] {
+  cursor: default;
 }
 .meeting-invite-card.meeting-invite-cover::before {
   height: 32px;
@@ -2113,6 +2203,139 @@
 
 .chat-offline-entry[data-role="user"] .chat-offline-text {
   color: var(--c-text);
+}
+/* 线下生图：穿插在剧情流中的图片 */
+.chat-offline-generated-image {
+  grid-column: 2 / -1;
+  padding-top: 8px;
+}
+.chat-offline-generated-image img {
+  display: block;
+  width: 100%;
+  max-width: 280px;
+  border-radius: 14px;
+  object-fit: cover;
+  cursor: pointer;
+}
+.chat-offline-generated-image-btn {
+  display: block;
+  width: 100%;
+  max-width: 280px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  line-height: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+.chat-offline-generated-image-btn img {
+  width: 100%;
+  display: block;
+  border-radius: 14px;
+  object-fit: cover;
+}
+/* 线下图片详情：查看提示词 / 重新生成 */
+.chat-offline-image-detail {
+  width: min(86vw, 380px);
+  overflow: hidden;
+}
+.chat-offline-image-detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px 10px;
+  font-size: calc(14px * var(--app-text-scale, 1));
+  color: var(--c-text-title);
+}
+.chat-offline-image-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 16px 6px;
+  max-height: 58vh;
+  overflow-y: auto;
+}
+.chat-offline-image-detail-body img {
+  display: block;
+  width: 100%;
+  border-radius: 14px;
+}
+.chat-offline-image-prompt {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--c-text) 6%, transparent);
+  color: var(--c-text);
+  font-size: calc(12px * var(--app-text-scale, 1));
+  line-height: 1.65;
+  word-break: break-word;
+}
+.chat-offline-image-prompt-title {
+  margin-bottom: 4px;
+  font-size: calc(11px * var(--app-text-scale, 1));
+  opacity: 0.55;
+}
+.chat-offline-image-detail-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 16px 16px;
+}
+.chat-offline-image-regenerate {
+  border: 0;
+  border-radius: 999px;
+  padding: 9px 20px;
+  background: var(--c-text-title);
+  color: var(--c-panel);
+  font-size: calc(13px * var(--app-text-scale, 1));
+}
+.chat-offline-image-regenerate:disabled {
+  opacity: 0.5;
+}
+/* 线下图片右键菜单：下载 / 查看提示词 / 删除 */
+.chat-offline-image-menu-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10001;
+}
+.chat-offline-image-menu {
+  position: fixed;
+  min-width: 148px;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--c-card-border) 70%, transparent);
+  background: color-mix(in srgb, var(--c-panel) 96%, transparent);
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--c-text) 16%, transparent);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  display: flex;
+  flex-direction: column;
+}
+.chat-offline-image-menu button {
+  border: 0;
+  background: transparent;
+  padding: 9px 12px;
+  border-radius: 10px;
+  text-align: left;
+  font-size: calc(13px * var(--app-text-scale, 1));
+  color: var(--c-text);
+}
+.chat-offline-image-menu button:active {
+  background: color-mix(in srgb, var(--c-text) 8%, transparent);
+}
+.chat-offline-image-menu button.danger {
+  color: #e5484d;
+}
+.chat-offline-generated-image-state {
+  max-width: 280px;
+  padding: 18px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--c-text) 6%, transparent);
+  color: var(--c-text);
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: center;
+  opacity: 0.7;
 }
 
 .chat-offline-menu-trigger {
@@ -4314,16 +4537,9 @@
   color: var(--c-text);
 }
 
-/* 最新一批弹幕：底色与文字更亮，和旧弹幕区分 */
-.chat-danmaku-item.is-new {
-  background: color-mix(in srgb, var(--c-icon-active) 16%, transparent);
-}
+/* 最新一批弹幕：仅文字稍加深，不加粗、不改背景 */
 .chat-danmaku-item.is-new .chat-danmaku-item-text {
   color: var(--c-text-title);
-  font-weight: 600;
-}
-.chat-danmaku-item.is-new .chat-danmaku-item-mark {
-  opacity: 1;
 }
 
 .chat-danmaku-item-mark {
@@ -9055,12 +9271,12 @@
   font-weight: 600;
   letter-spacing: 0.2px;
 }
-.chat-app .chat-room-wrapper[data-qingjiao] .qj-header-actions { flex: none; display: flex; align-items: center; gap: 2px; }
+.chat-app .chat-room-wrapper[data-qingjiao] .qj-header-actions { flex: none; display: flex; align-items: center; gap: 0; }
 .chat-app .chat-room-wrapper[data-qingjiao] .qj-header-action {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -9460,6 +9676,8 @@
   min-height: 0;
   margin: 0;
   z-index: 30;
+  /* 定位依赖 translateX(-50%)，展开动画会覆盖它导致左右跳动，这里关闭 */
+  animation: none;
 }
 /* 线下模式：弹幕面板同样浮在输入栏上方，不挤压底栏；
    外观与线上一致：磨砂卡片 + 圆角 + 阴影 */
@@ -9469,6 +9687,8 @@
   bottom: calc(100% + 46px);
   width: calc(75% - 12px);
   height: 46vh;
+  /* 浮层本身已绝对定位，展开动画会覆盖定位 transform 造成抖动闪烁，这里关闭 */
+  animation: none;
   max-height: calc(100vh - 200px);
   max-height: calc(100dvh - 200px);
   margin: 0;
@@ -9492,6 +9712,14 @@
   background: transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  /* 占满固定高度的浮层，列表在内部滚动，避免面板比浮层高导致底部被裁掉 */
+  height: 100%;
+  min-height: 0;
+}
+.chat-danmaku-panel-float .chat-danmaku-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
 }
 .chat-offline-input-bar > .chat-danmaku-active {
   color: var(--c-text-title);
@@ -9513,6 +9741,76 @@
 }
 .chat-app .chat-room-wrapper[data-qingjiao] .chat-offline-input-bar > .chat-danmaku-btn {
   color: #7a5c48;
+}
+/* 线下生图按钮：紧贴弹幕按钮右侧 */
+.chat-offline-input-bar > .chat-imagegen-btn {
+  position: absolute;
+  left: 38px;
+  bottom: calc(100% + 2px);
+  z-index: 12;
+  color: var(--c-icon);
+  opacity: 0.6;
+}
+/* 弹幕功能关闭时，生图按钮回到最左侧 */
+.chat-offline-input-bar > .chat-imagegen-btn.chat-imagegen-btn-left {
+  left: 12px;
+}
+.chat-offline-input-bar > .chat-imagegen-btn > svg {
+  width: 21px;
+  height: 21px;
+}
+.chat-offline-input-bar > .chat-imagegen-active {
+  color: var(--c-text-title);
+}
+.chat-offline-input-bar > .chat-imagegen-btn:disabled {
+  opacity: 0.35;
+}
+.chat-app .chat-room-wrapper[data-qingjiao] .chat-offline-input-bar > .chat-imagegen-btn {
+  color: #7a5c48;
+}
+/* 生图菜单：浮在输入栏上方 */
+.chat-image-gen-popover {
+  position: absolute;
+  left: 34px;
+  bottom: calc(100% + 30px);
+  z-index: 40;
+  width: max-content;
+  max-width: calc(100% - 48px);
+  padding: 6px;
+  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--c-card-border) 70%, transparent);
+  background: color-mix(in srgb, var(--c-panel) 94%, transparent);
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--c-text) 12%, transparent);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+}
+.chat-image-gen-option {
+  display: block;
+  width: 100%;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--c-text);
+  text-align: left;
+  white-space: nowrap;
+  font-size: calc(13px * var(--app-text-scale, 1));
+}
+.chat-image-gen-option:active {
+  background: color-mix(in srgb, var(--c-text) 8%, transparent);
+}
+.chat-image-gen-option:disabled {
+  opacity: 0.4;
+}
+.chat-image-gen-tip {
+  padding: 6px 10px 2px;
+  font-size: 11px;
+  opacity: 0.6;
+}
+.chat-app .chat-room-wrapper[data-qingjiao] .chat-image-gen-popover {
+  border-color: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 251, 246, 0.94);
+  box-shadow: 0 12px 28px rgba(140, 105, 80, 0.14);
 }
 /* 功能列表：收藏夹分组 + 长按排序 */
 .chat-app .chat-room-wrapper[data-qingjiao] .chat-input-bar[data-compact-composer] .chat-plus-menu-group-title {
