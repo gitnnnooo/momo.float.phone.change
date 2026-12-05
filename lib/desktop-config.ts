@@ -11,6 +11,7 @@ export type IconId =
   | "game"
   | "appmarket"
   | "xiaohongshu"
+  | "forum"
   | "dwelling"
   | "checkphone"
   | "shopping"
@@ -64,6 +65,7 @@ export const PAGE_2_DEFAULT: IconId[] = [
   "game",
   "appmarket",
   "xiaohongshu",
+  "forum",
   "dwelling",
   "story",
   "vnmode",
@@ -100,6 +102,7 @@ export const ICONS: Record<IconId, IconMeta> = {
     placeholder: false
   },
   shopping: { id: "shopping", label: "\u8D2D\u7269", tone: "var(--c-icon-amber)", placeholder: false },
+  forum: { id: "forum", label: "校园论坛", tone: "var(--c-icon-teal)", placeholder: false },
   calendar: { id: "calendar", label: "\u65E5\u5386", tone: "var(--c-icon-rose)", placeholder: true },
   interview_magazine: { id: "interview_magazine", label: "在场", tone: "var(--c-icon-lilac)", placeholder: false },
   facing: { id: "facing", label: "面对面", tone: "var(--c-icon-lilac)", placeholder: false },

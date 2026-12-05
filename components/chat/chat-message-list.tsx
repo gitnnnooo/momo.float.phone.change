@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, Search, X } from "lucide-react";
 import { CHAT_MESSAGE_PUSHED_EVENT, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_FOLDERS_UPDATED_EVENT, loadChatAppSettings, loadChatSessions, loadChatContacts, loadChatFolders, loadCollapsedChatFolderIds, createChatFolder, renameChatFolder, setChatSessionFolder, setChatFolderCollapsed, deleteChatSession, ChatSession, ChatFolder, createOrGetSession, createGroupSession, pushChatMessage, addChatContact, loadChatMessages, getLastVisibleSessionMessage, getChatMessagePreview, resolveChatCharacterAvatar } from "@/lib/chat-storage";
 import { loadCharacters } from "@/lib/character-storage";
+import { loadCharacterWorldGroups } from "@/lib/character-world-storage";
 import { resolveChatUiStyle } from "@/lib/chat-beauty-preset";
 import { pinyin } from "pinyin-pro";
 import { Character } from "@/lib/character-types";
@@ -396,9 +397,24 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
                 ids.add(session.contactId);
             }
         }
+        // 按世界分组排列：同一个世界的角色排在一起，世界之间按世界列表顺序
+        const worldGroups = loadCharacterWorldGroups();
+        const worldOrder = new Map<string, number>();
+        const characterWorld = new Map<string, string>();
+        worldGroups.forEach((group, index) => {
+            worldOrder.set(group.id, index);
+            group.memberIds.forEach(id => characterWorld.set(id, group.id));
+        });
         return [...ids]
             .map(id => characterMap.get(id))
-            .filter((character): character is Character => Boolean(character));
+            .filter((character): character is Character => Boolean(character))
+            .sort((a, b) => {
+                const aOrder = worldOrder.get(characterWorld.get(a.id) ?? "") ?? Number.MAX_SAFE_INTEGER;
+                const bOrder = worldOrder.get(characterWorld.get(b.id) ?? "") ?? Number.MAX_SAFE_INTEGER;
+                if (aOrder !== bOrder) return aOrder - bOrder;
+                // 同世界内按角色创建顺序排列
+                return a.createdAt.localeCompare(b.createdAt);
+            });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [showListSearch, inspection, sessions, chatScope]);
 
@@ -552,8 +568,15 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
                             const regularSessions = listableSessions
                             .filter(s => {
                                 if (selectedCharacterIds.size > 0) {
-                                    const involvedIds = s.isGroup ? (s.participantIds ?? []) : [s.contactId];
-                                    if (!involvedIds.some(id => id && selectedCharacterIds.has(id))) return false;
+                                    if (selectedCharacterIds.size > 1) {
+                                        // 多选角色：只显示同时包含所有所选角色的群聊
+                                        if (!s.isGroup) return false;
+                                        const participantIds = s.participantIds ?? [];
+                                        if (![...selectedCharacterIds].every(id => participantIds.includes(id))) return false;
+                                    } else {
+                                        const involvedIds = s.isGroup ? (s.participantIds ?? []) : [s.contactId];
+                                        if (!involvedIds.some(id => id && selectedCharacterIds.has(id))) return false;
+                                    }
                                 }
                                 if (listTab === "private" && s.isGroup) return false;
                                 if (listTab === "group" && !s.isGroup) return false;

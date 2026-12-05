@@ -7640,6 +7640,33 @@
   z-index: 2;
 }
 
+/* 朋友圈多图（最多 9 张） */
+.moment-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  width: 100%;
+}
+
+.moment-photo-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--c-input);
+  cursor: pointer;
+}
+
+.moment-photo-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
 .compose-nav-list {
   background: var(--c-page-body-bg);
   border-top: 0.5px solid var(--c-card-border);
@@ -9724,13 +9751,15 @@
 .chat-offline-input-bar > .chat-danmaku-active {
   color: var(--c-text-title);
 }
-/* 线下弹幕图标：浮在输入框上方左侧，与线上图标行的位置一致；
-   面板打开时也不加深颜色 */
+/* 线下弹幕图标：与线上图标一致，33px 按钮 + 4px 间距 */
 .chat-offline-input-bar > .chat-danmaku-btn {
   position: absolute;
-  left: 12px;
+  left: 47px;
   bottom: calc(100% + 2px);
   z-index: 12;
+  width: 33px;
+  height: 33px;
+  padding: 0;
   color: var(--c-icon);
   opacity: 0.6;
 }
@@ -9742,18 +9771,21 @@
 .chat-app .chat-room-wrapper[data-qingjiao] .chat-offline-input-bar > .chat-danmaku-btn {
   color: #7a5c48;
 }
-/* 线下生图按钮：紧贴弹幕按钮右侧 */
+/* 线下生图按钮：放在弹幕左侧 */
 .chat-offline-input-bar > .chat-imagegen-btn {
   position: absolute;
-  left: 38px;
+  left: 10px;
   bottom: calc(100% + 2px);
   z-index: 12;
+  width: 33px;
+  height: 33px;
+  padding: 0;
   color: var(--c-icon);
   opacity: 0.6;
 }
-/* 弹幕功能关闭时，生图按钮回到最左侧 */
+/* 弹幕功能关闭时，生图按钮保持在最左侧 */
 .chat-offline-input-bar > .chat-imagegen-btn.chat-imagegen-btn-left {
-  left: 12px;
+  left: 10px;
 }
 .chat-offline-input-bar > .chat-imagegen-btn > svg {
   width: 21px;
@@ -9771,7 +9803,7 @@
 /* 生图菜单：浮在输入栏上方 */
 .chat-image-gen-popover {
   position: absolute;
-  left: 34px;
+  left: 10px;
   bottom: calc(100% + 30px);
   z-index: 40;
   width: max-content;
@@ -9840,7 +9872,7 @@
   align-items: center;
   gap: 6px;
   min-height: 44px;
-  padding: 4px 8px 4px 6px;
+  padding: 3px 8px 3px 6px;
   border: 1px solid rgba(255, 255, 255, 0.7);
   border-radius: 22px;
   background: rgba(255, 251, 246, 0.55);
@@ -9859,10 +9891,15 @@
   line-height: 20px;
 }
 .chat-app .chat-room-wrapper[data-qingjiao] > .chat-offline-input-bar > .ui-bare-btn {
-  width: 32px;
-  height: 32px;
+  width: 33px;
+  height: 33px;
   border-radius: 999px;
   color: #8a6a52;
+}
+/* 线下输入栏内的图标与线上同尺寸（21px） */
+.chat-app .chat-room-wrapper[data-qingjiao] > .chat-offline-input-bar > .ui-bare-btn > svg {
+  width: 21px;
+  height: 21px;
 }
 /* 线下 user 消息：橘色气泡 + 白字 */
 .chat-app .chat-room-wrapper[data-qingjiao] .chat-offline-entry[data-role="user"] {

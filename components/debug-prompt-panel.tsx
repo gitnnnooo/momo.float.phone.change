@@ -3,9 +3,9 @@
 import { OPEN_FLOATING_TOOL } from "@/lib/roleplay-discussion";
 import { useState, useEffect, useRef, useSyncExternalStore, useMemo, useCallback, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type CSSProperties } from "react";
 import { getDebugChatState, getDebugPromptSnapshot, subscribeDebugChatState, subscribeDebugPromptSnapshot, type DebugPromptSnapshot } from "@/lib/debug-store";
-import { previewPromptRequestSnapshot, ChatEngineError } from "@/lib/chat-engine";
+import { previewPromptRequestSnapshot, previewPromptPayload, ChatEngineError } from "@/lib/chat-engine";
 import { previewGroupPromptRequestSnapshot } from "@/lib/group-chat-engine";
-import { FileText, Tags, X } from "lucide-react";
+import { FileText, Tags, X, ChevronDown } from "lucide-react";
 import {
     getFloatingDockState,
     subscribeFloatingDockState,
@@ -21,10 +21,10 @@ import {
     type MomentsPreviewResult,
 } from "@/lib/moments-engine";
 import { previewCalendarPromptPayload } from "@/lib/calendar-engine";
-import { CHAT_APP_SETTINGS_UPDATED_EVENT, hydrateChatStorage, loadChatAppSettings, loadChatContacts, loadChatMessages, loadChatSessions, type ChatSession } from "@/lib/chat-storage";
+import { CHAT_APP_SETTINGS_UPDATED_EVENT, hydrateChatStorage, loadChatAppSettings, loadChatContacts, loadChatMessages, loadChatSessions, type ChatSession, type ChatMessage } from "@/lib/chat-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import { getAllPosts } from "@/lib/moments-storage";
-import type { LLMMessage } from "@/lib/llm-prompt-assembler";
+import type { LLMMessage, PromptDebugEntry } from "@/lib/llm-prompt-assembler";
 import { getWeekStartIso } from "@/lib/calendar-utils";
 import { getStorySessionOwnerKey, hydrateStoryStorage, loadStoryGlobalSettings, loadStoryGroups, loadStorySessions, loadStoryMessages, nextStoryRound } from "@/lib/story-storage";
 import { previewStoryPromptPayload } from "@/lib/story-engine";
@@ -33,6 +33,10 @@ import { previewVnPromptPayload } from "@/lib/vn-engine";
 import { loadChatOfflineTurns } from "@/lib/chat-offline-storage";
 import { buildOfflinePromptHistory } from "@/lib/offline-prompt-builder";
 import { EXTRA_PROMPT_APPS, type ExtraPromptAppId } from "@/components/debug-prompt-registry";
+import { CUSTOM_APPS_UPDATED_EVENT, loadInstalledCustomApps } from "@/lib/custom-app-storage";
+import { buildCustomAppChatTags } from "@/lib/custom-app-tags";
+import type { InstalledCustomApp } from "@/lib/custom-app-types";
+import { hydrateKvDb } from "@/lib/kv-db";
 import { previewCheckPhonePromptPayload } from "@/lib/checkphone-engine";
 import { CHECKPHONE_APP_SPECS, type CheckPhoneAppId } from "@/lib/checkphone-config";
 import { hydrateReadingStorage, loadBooks, loadChapters, loadAnnotations } from "@/lib/reading-storage";
@@ -50,14 +54,15 @@ import { previewShoppingPromptPayload } from "@/lib/shopping-engine";
 import { previewInterviewMagazinePromptPayload } from "@/lib/interview-magazine-engine";
 import { hydrateMapStorage, loadMapWorlds, getLatestSave } from "@/lib/map-storage";
 import { previewAdventureCompanionPromptPayload } from "@/lib/map-rpg-engine";
-import { resolveUserIdentity } from "@/lib/settings-storage";
+import { loadBindingConfig, loadPresets, resolveUserIdentity } from "@/lib/settings-storage";
 import type { BookChapter } from "@/lib/reading-types";
 import type { CoCreateMode } from "@/lib/cocreate-types";
 import type { MapWorld, GameSave } from "@/lib/map-types";
 
 
 type CoreDebugMode = "chat" | "moments" | "calendar" | "story" | "vn";
-type DebugMode = CoreDebugMode | ExtraPromptAppId;
+type CustomPromptMode = `custom:${string}`;
+type DebugMode = CoreDebugMode | ExtraPromptAppId | CustomPromptMode;
 
 type UnifiedMessage = {
     role: string;
@@ -65,6 +70,7 @@ type UnifiedMessage = {
     marker?: string;
     depth?: number;
     order?: number;
+    entries?: PromptDebugEntry[];
 };
 
 type PromptPreviewResult = {
@@ -98,8 +104,31 @@ function splitMarkerBadges(marker?: string): string[] {
     return marker.split(" + ").map(part => part.trim()).filter(Boolean);
 }
 
+/** 与 llm-prompt-assembler 的 toXmlTag 保持一致，用于从合并后的消息里截取 marker 条目正文 */
+function sanitizeXmlTag(identifier: string): string {
+    let tag = identifier.replace(/[^a-zA-Z0-9_\-]/g, "_");
+    if (!/^[a-zA-Z]/.test(tag)) tag = "x_" + tag;
+    return tag;
+}
+
+function extractXmlBlock(content: string, identifier: string): string | null {
+    const tag = sanitizeXmlTag(identifier);
+    const open = `<${tag}>`;
+    const close = `</${tag}>`;
+    const start = content.indexOf(open);
+    if (start < 0) return null;
+    const end = content.indexOf(close, start + open.length);
+    if (end < 0) return null;
+    const inner = content.slice(start + open.length, end).trim();
+    return inner || null;
+}
+
 function isExtraPromptMode(mode: DebugMode): mode is ExtraPromptAppId {
     return EXTRA_PROMPT_APPS.some(app => app.id === mode);
+}
+
+function isCustomPromptMode(mode: DebugMode): mode is CustomPromptMode {
+    return mode.startsWith("custom:");
 }
 
 export function DebugPromptPanel({ combined = false }: { combined?: boolean } = {}) {
@@ -108,6 +137,8 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
     const [collapsed, setCollapsed] = useState(true);
     const [enabled, setEnabled] = useState(false);
     const [mode, setMode] = useState<DebugMode>("chat");
+    /** 应用标签默认折叠，只显示当前应用，点开后再铺开全部应用 */
+    const [tabsExpanded, setTabsExpanded] = useState(false);
     const [floatingPosition, setFloatingPosition] = useState<FloatingPosition | null>(null);
     const [draggingFloatingButton, setDraggingFloatingButton] = useState(false);
     const [floatingDockEnabled, setFloatingDockEnabled] = useState(false);
@@ -178,11 +209,17 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
     const [adventureStorageVersion, setAdventureStorageVersion] = useState(0);
     const [adventureInstructionMode, setAdventureInstructionMode] = useState<"turn" | "exit">("turn");
 
+    // 自定义 APP：每个已安装应用一个标签页，预览其 ai.generate 提示词
+    const [customApps, setCustomApps] = useState<InstalledCustomApp[]>([]);
+    const [customResult, setCustomResult] = useState<PromptPreviewResult | null>(null);
+    const [customAppTags, setCustomAppTags] = useState("");
+
     // Shared
     const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
     const [expandedIdx, setExpandedIdx] = useState<Set<number>>(new Set());
     const [badgesShownIdx, setBadgesShownIdx] = useState<Set<number>>(new Set());
+    const [selectedEntry, setSelectedEntry] = useState<{ title: string; content: string } | null>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
     // 聊天存储是异步水合的：面板可能在水合完成前就算出空的会话列表，
     // 之后不点进聊天室依赖不变化，列表永远是空的。这里等水合完成后主动刷新一次。
@@ -282,6 +319,32 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
     }, []);
 
     useEffect(() => {
+        if (!enabled) return;
+        let cancelled = false;
+        const syncCustomApps = () => {
+            if (!cancelled) setCustomApps(loadInstalledCustomApps());
+        };
+        syncCustomApps();
+        // 自定义应用列表存在 IndexedDB 缓存里，水合完成后需要再同步一次
+        void hydrateKvDb().then(syncCustomApps).catch(() => undefined);
+        window.addEventListener(CUSTOM_APPS_UPDATED_EVENT, syncCustomApps);
+        return () => {
+            cancelled = true;
+            window.removeEventListener(CUSTOM_APPS_UPDATED_EVENT, syncCustomApps);
+        };
+    }, [enabled]);
+
+    useEffect(() => {
+        if (!tabsExpanded) return;
+        const handlePointerDown = (event: PointerEvent) => {
+            const target = event.target as HTMLElement | null;
+            if (!target?.closest(".pv-tabs-collapse-bar")) setTabsExpanded(false);
+        };
+        document.addEventListener("pointerdown", handlePointerDown);
+        return () => document.removeEventListener("pointerdown", handlePointerDown);
+    }, [tabsExpanded]);
+
+    useEffect(() => {
         if (collapsed) return;
         const handlePointerDown = (event: PointerEvent) => {
             const panel = document.querySelector(".pv-panel");
@@ -309,6 +372,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                 role: m.role,
                 content: m.content,
                 marker: m.marker,
+                entries: m.entries,
             }));
         }
         if (mode === "moments" && momentsResult) {
@@ -318,6 +382,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                 marker: m._debugMeta?.marker,
                 depth: m._debugMeta?.depth,
                 order: m._debugMeta?.order,
+                entries: m._debugMeta?.entries,
             }));
         }
         if (mode === "calendar" && calendarResult) {
@@ -327,6 +392,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                 marker: m._debugMeta?.marker,
                 depth: m._debugMeta?.depth,
                 order: m._debugMeta?.order,
+                entries: m._debugMeta?.entries,
             }));
         }
         if (mode === "story" && storyResult) {
@@ -336,6 +402,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                 marker: m._debugMeta?.marker,
                 depth: m._debugMeta?.depth,
                 order: m._debugMeta?.order,
+                entries: m._debugMeta?.entries,
             }));
         }
         if (mode === "vn" && vnResult) {
@@ -345,6 +412,17 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                 marker: m._debugMeta?.marker,
                 depth: m._debugMeta?.depth,
                 order: m._debugMeta?.order,
+                entries: m._debugMeta?.entries,
+            }));
+        }
+        if (isCustomPromptMode(mode) && customResult) {
+            return customResult.messages.map(m => ({
+                role: m.role,
+                content: m.content,
+                marker: m._debugMeta?.marker,
+                depth: m._debugMeta?.depth,
+                order: m._debugMeta?.order,
+                entries: m._debugMeta?.entries,
             }));
         }
         if (isExtraPromptMode(mode) && extraResult) {
@@ -354,6 +432,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                 marker: m._debugMeta?.marker,
                 depth: m._debugMeta?.depth,
                 order: m._debugMeta?.order,
+                entries: m._debugMeta?.entries,
             }));
         }
         return [];
@@ -369,7 +448,39 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                     ? storyResult
                     : mode === "vn"
                         ? vnResult
-                        : extraResult;
+                        : isCustomPromptMode(mode)
+                            ? customResult
+                            : extraResult;
+
+    /** 当前预览使用的预设，用于查看单个条目内容 */
+    const activePreset = useMemo(() => {
+        if (!resultMeta) return null;
+        const presets = loadPresets();
+        const byName = presets.find(preset => preset.name === resultMeta.presetName);
+        if (byName) return byName;
+        const boundId = loadBindingConfig().globalDefaults.presetId;
+        return (boundId ? presets.find(preset => preset.id === boundId) : null)
+            ?? presets.find(preset => preset.builtIn)
+            ?? null;
+    }, [resultMeta]);
+
+    const resolveEntryContent = useCallback((label: string, messageContent: string, entries?: PromptDebugEntry[]): string | null => {
+        // 消息被合并成一条时，装配器记录了每段内容的来源与正文，优先精确取用
+        const matched = entries?.find(entry => entry.marker === label || splitMarkerBadges(entry.marker).includes(label));
+        if (matched?.text.trim()) return matched.text;
+
+        const prompt = activePreset?.prompts.find(item => (item.name || item.identifier) === label || item.identifier === label);
+        const identifier = prompt?.identifier ?? label;
+        // marker 条目（用户人设/角色描述/世界书等）在预设里 content 为空，
+        // 真正注入的正文由装配器动态生成并包在 <identifier> 里，需要从消息内容中截取。
+        if (prompt?.marker) {
+            const fromMessage = extractXmlBlock(messageContent, identifier);
+            if (fromMessage) return fromMessage;
+        }
+        const presetContent = prompt?.content?.trim();
+        if (presetContent) return presetContent;
+        return extractXmlBlock(messageContent, identifier);
+    }, [activePreset]);
 
     // ── Chat Preview ──
     async function handleChatPreview() {
@@ -626,6 +737,52 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
         }
     }
 
+    async function handleCustomAppPreview() {
+        if (!isCustomPromptMode(mode) || !extraCharacterId) return;
+        const appId = mode.slice("custom:".length);
+        const app = customApps.find(item => item.id === appId);
+        if (!app) {
+            setError("该自定义应用已不存在");
+            return;
+        }
+        setError(null);
+        setLoading(true);
+        try {
+            // 与宿主 ai.generate 一致：任务消息作为最后一条 user 输入，appTags 用应用默认标签
+            const existing = loadChatSessions().find(session => !session.isGroup && session.contactId === extraCharacterId);
+            const session: ChatSession = existing ?? {
+                id: `preview_custom_${app.id}_${extraCharacterId}`,
+                contactId: extraCharacterId,
+                unreadCount: 0,
+                updatedAt: new Date().toISOString(),
+                isPinned: false,
+            };
+            // 与宿主 ai.generate 一致：APP 未传任务说明时用同一句兜底，作为最后一条 user 输入
+            const taskMessage: ChatMessage = {
+                id: `custom-app-task-preview-${Date.now()}`,
+                sessionId: session.id,
+                role: "user",
+                content: `[${app.name}] 请根据当前 APP 任务生成回复。`,
+                status: "sent",
+                createdAt: new Date().toISOString(),
+            };
+            const result = await previewPromptPayload(session, [taskMessage], {
+                appId: `custom_app:${app.id}`,
+                appTags: buildCustomAppChatTags(app, {
+                    appTags: customAppTags.split(/[,，\s]+/).map(tag => tag.trim()).filter(Boolean),
+                }),
+            });
+            setCustomResult(result);
+            setExpandedIdx(new Set()); setBadgesShownIdx(new Set());
+            requestAnimationFrame(() => { scrollRef.current?.scrollTo(0, 0); });
+        } catch (e) {
+            setError(e instanceof Error ? e.message : String(e));
+            setCustomResult(null);
+        } finally {
+            setLoading(false);
+        }
+    }
+
     // ── Expand/Collapse ──
     function toggleExpand(idx: number) {
         setExpandedIdx(prev => {
@@ -767,6 +924,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
             setExtraAppId(nextMode);
         }
         setMode(nextMode);
+        setTabsExpanded(false);
     }
 
     const totalChars = displayMessages.reduce((sum, m) => sum + stringifyContent(m.content).length, 0);
@@ -779,7 +937,9 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
         ["story", "剧情"],
         ["vn", "漫卷"],
         ...EXTRA_PROMPT_APPS.map(app => [app.id, app.label] as [DebugMode, string]),
+        ...customApps.map(app => [`custom:${app.id}`, app.name] as [DebugMode, string]),
     ];
+    const currentTabLabel = debugTabs.find(([key]) => key === mode)?.[1] ?? "选择应用";
 
     // ── Character/Post options for moments (memoized) ──
     const charOptions = useMemo(() => {
@@ -1111,13 +1271,31 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                 </button>
             </div>
 
-            {/* Tabs */}
-            <div className="pv-tabs">
-                {debugTabs.map(([key, label]) => (
-                    <button key={key} className="pv-tab" onClick={() => handleModeChange(key)} {...(mode === key ? { "data-active": "" } : {})}>
-                        {label}
-                    </button>
-                ))}
+            {/* Tabs（可折叠，展开为悬浮层，不挤压下方内容） */}
+            <div className="pv-tabs-collapse-bar">
+                <button
+                    type="button"
+                    className="pv-tabs-current"
+                    aria-expanded={tabsExpanded}
+                    onClick={() => setTabsExpanded(v => !v)}
+                >
+                    <span className="pv-tabs-current-label">{currentTabLabel}</span>
+                    <span className="pv-tabs-current-trailing">
+                        <span className="pv-tabs-count">{debugTabs.length} 个应用</span>
+                        <ChevronDown size={14} strokeWidth={2} />
+                    </span>
+                </button>
+                {tabsExpanded && (
+                    <div className="pv-tabs-popover">
+                        <div className="pv-tabs">
+                            {debugTabs.map(([key, label]) => (
+                                <button key={key} className="pv-tab" onClick={() => handleModeChange(key)} {...(mode === key ? { "data-active": "" } : {})}>
+                                    {label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                )}
             </div>
             <div className="pv-divider" />
 
@@ -1205,6 +1383,19 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                     </>
                 )}
                 {isExtraPromptMode(mode) && renderExtraControls()}
+                {isCustomPromptMode(mode) && (
+                    <>
+                        {renderCharSelect(extraCharacterId, setExtraCharacterId)}
+                        <input
+                            value={customAppTags}
+                            onChange={e => setCustomAppTags(e.target.value)}
+                            className="pv-select"
+                            placeholder="appTags（逗号分隔，可留空）"
+                        />
+                        {renderPreviewBtn(handleCustomAppPreview, loading || !extraCharacterId)}
+                        <span className="pv-context-warning">模拟 APP 调用 ai.generate 的提示词；实际标签与历史以 APP 运行时传入为准</span>
+                    </>
+                )}
                 {displayMessages.length > 0 && (
                     <button onClick={allMessagesExpanded ? collapseAll : expandAll} className="pv-btn pv-btn-ghost">
                         {allMessagesExpanded ? "全部折叠" : "全部展开"}
@@ -1255,9 +1446,25 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                             </div>
                             {badgesVisible && markerBadges.length > 0 && (
                                 <div className="pv-msg-badges">
-                                    {markerBadges.map((badge, bi) => (
-                                        <span key={`${idx}-${bi}`} className="pv-msg-badge">{badge}</span>
-                                    ))}
+                                    {markerBadges.map((badge, bi) => {
+                                        const entryContent = resolveEntryContent(badge, textContent, msg.entries);
+                                        return entryContent !== null ? (
+                                            <button
+                                                key={`${idx}-${bi}`}
+                                                type="button"
+                                                className="pv-msg-badge pv-msg-badge-clickable"
+                                                title="单独查看该条目"
+                                                onClick={e => {
+                                                    e.stopPropagation();
+                                                    setSelectedEntry({ title: badge, content: entryContent });
+                                                }}
+                                            >
+                                                {badge}
+                                            </button>
+                                        ) : (
+                                            <span key={`${idx}-${bi}`} className="pv-msg-badge">{badge}</span>
+                                        );
+                                    })}
                                 </div>
                             )}
                             <div className="pv-msg-body" style={{
@@ -1282,7 +1489,9 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                             : mode === "story" ? "选择角色后点击「预览」查看剧情 Prompt"
                             : isExtraPromptMode(mode)
                                 ? EXTRA_PROMPT_APPS.find(app => app.id === mode)?.emptyText ?? "选择 APP 后点击「预览」"
-                                : "选择 APP 后点击「预览」"
+                                : isCustomPromptMode(mode)
+                                    ? "选择角色后点击「预览」查看该自定义应用的提示词"
+                                    : "选择 APP 后点击「预览」"
                         }
                     </div>
                 )}
@@ -1298,6 +1507,21 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                         <span>~{estimatedTokens.toLocaleString()} tokens</span>
                     </div>
                 </>
+            )}
+            {/* 单个条目的固定查看框 */}
+            {selectedEntry && (
+                <div className="pv-entry-overlay" onClick={() => setSelectedEntry(null)}>
+                    <div className="pv-entry-box" onClick={e => e.stopPropagation()}>
+                        <div className="pv-entry-head">
+                            <span className="pv-entry-title">{selectedEntry.title}</span>
+                            <button type="button" className="pv-entry-close" aria-label="关闭" onClick={() => setSelectedEntry(null)}>
+                                <X size={16} strokeWidth={2} />
+                            </button>
+                        </div>
+                        <pre className="pv-entry-content">{selectedEntry.content}</pre>
+                        <div className="pv-entry-foot">{selectedEntry.content.length.toLocaleString()} 字符</div>
+                    </div>
+                </div>
             )}
         </div>
         </>

@@ -256,9 +256,10 @@ function filterOldDynamicImages(
       : { skip: false, value };
   }
 
-  if (dbName === "AiPhoneMomentsDB" && storeName === "posts" && typeof value.photoUrl === "string") {
+  if (dbName === "AiPhoneMomentsDB" && storeName === "posts" && (typeof value.photoUrl === "string" || Array.isArray(value.photoUrls))) {
     const next = { ...value };
     delete next.photoUrl;
+    delete next.photoUrls;
     return { skip: false, value: next };
   }
 

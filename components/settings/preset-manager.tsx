@@ -18,8 +18,10 @@ import {
 import {
     areTagsEqual,
     CONTENT_SCOPE_TAG_GROUPS,
+    getPromptScopeTagSets,
     getPromptTags as getScopedPromptTags,
     getTagsLabel,
+    isPromptScopeExplicitNone,
     resolveContentTagLabel,
     type TagGroupProfile,
 } from "@/lib/content-tag-utils";
@@ -43,40 +45,16 @@ function getPromptTags(p: Prompt): string[] {
 /** 条目是否命中选中的 App 大类集合（多选；空集合视为未筛选，全部命中）。 */
 function matchesSelectedAppTags(p: Prompt, tags: Set<string>): boolean {
     if (!tags || tags.size === 0) return true;
-    const pt = getPromptTags(p);
-    if (tags.has("__universal__") && pt.length === 0) return true;
-    for (const t of tags) {
-        if (t === "__universal__") continue;
-        if (pt.includes(t)) return true;
-    }
-    return false;
-}
-
-function getPromptTagGroup(p: Prompt, tagGroups = CONTENT_SCOPE_TAG_GROUPS) {
-    const tags = getPromptTags(p);
-    return findTagGroupForTags(tagGroups, tags) ?? tagGroups[0];
-}
-
-function getPromptTagMinor(p: Prompt, group = getPromptTagGroup(p)) {
-    const tags = getPromptTags(p);
-    return group.minors.find(minor => areTagsEqual(minor.tags, tags)) ?? group.minors[0];
-}
-
-function getPromptTagsLabel(p: Prompt, tagProfiles = flattenTagGroups(CONTENT_SCOPE_TAG_GROUPS)): string {
-    return getTagsLabel(getPromptTags(p), tagProfiles);
+    if (isPromptScopeExplicitNone(p)) return false;
+    const scopeSets = getPromptScopeTagSets(p);
+    // 通用条目（未设置范围）在任何 App 筛选下都显示
+    if (scopeSets.length === 0) return true;
+    return scopeSets.some(set => set.some(tag => tags.has(tag)));
 }
 
 function getPromptTagsInlineLabel(p: Prompt): string {
     const tags = getPromptTags(p);
     return tags.length > 0 ? tags.map(resolveContentTagLabel).join(" · ") : "通用";
-}
-
-function setPromptTags(tags: string[]): Partial<Prompt> {
-    return {
-        tags: tags.length > 0 ? tags : undefined,
-        featureTag: undefined,
-        followUpOnly: undefined,
-    };
 }
 
 // ── Marker 名称自动识别（手动编辑与桌宠填表共用） ──
@@ -383,6 +361,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
     const [paramsOpen, setParamsOpen] = useState(false);
     const [parameterPickerOpen, setParameterPickerOpen] = useState(false);
     const [expandTarget, setExpandTarget] = useState<{ identifier: string; field: string } | null>(null);
+    const [scopePickerPromptId, setScopePickerPromptId] = useState<string | null>(null);
     const [importError, setImportError] = useState<string | null>(null);
     const [customApps, setCustomApps] = useState<InstalledCustomApp[]>([]);
     // ── 多选模式（右滑选中 / 批量操作 / 多选拖拽） ──
@@ -446,6 +425,36 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
     ], [customApps, presets]);
 
     const tagProfiles = useMemo(() => flattenTagGroups(tagGroups), [tagGroups]);
+    const describePromptScopes = useCallback((prompt: Prompt): string => {
+        if (isPromptScopeExplicitNone(prompt)) return "未选择";
+        const sets = getPromptScopeTagSets(prompt);
+        if (sets.length === 0) return "通用";
+        const hasSet = (set: string[]) => sets.some(item => areTagsEqual(item, set));
+        const labels: string[] = [];
+        const covered = new Set<string>();
+        for (const group of tagGroups) {
+            if (group.id === "universal") continue;
+            const individual = group.minors.filter(minor => !areTagsEqual(minor.tags, group.tags));
+            if (individual.length === 0) {
+                if (hasSet(group.tags)) {
+                    labels.push(group.label);
+                    covered.add(JSON.stringify(group.tags));
+                }
+                continue;
+            }
+            // 整组都选中时只显示分类名，避免标签过长
+            if (individual.every(minor => hasSet(minor.tags))) {
+                labels.push(group.label);
+                for (const minor of group.minors) covered.add(JSON.stringify(minor.tags));
+            }
+        }
+        for (const set of sets) {
+            if (covered.has(JSON.stringify(set))) continue;
+            const group = tagGroups.find(item => item.id !== "universal" && areTagsEqual(item.tags, set));
+            labels.push(group ? group.label : getTagsLabel(set, tagProfiles));
+        }
+        return labels.length > 3 ? `${labels.slice(0, 2).join("、")} 等 ${labels.length} 项` : labels.join("、");
+    }, [tagGroups, tagProfiles]);
     const activePreset = useMemo(
         () => presets.find(preset => preset.id === editingId) ?? null,
         [editingId, presets],
@@ -2181,9 +2190,6 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                             const isGrouped = Boolean(preset.promptGroupMap?.[prompt.identifier]);
                                             const promptTags = getPromptTags(prompt);
                                             const matchedTagGroup = findTagGroupForTags(tagGroups, promptTags);
-                                            const isCustomPromptTags = promptTags.length > 0 && !matchedTagGroup;
-                                            const selectedTagGroup = matchedTagGroup ?? tagGroups[0];
-                                            const selectedTagMinor = matchedTagGroup ? getPromptTagMinor(prompt, selectedTagGroup) : selectedTagGroup.minors[0];
 
                                             return (
                                                 <SwipeActionRow
@@ -2319,7 +2325,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                                             <>
                                                                                 {/* Feature tag badge */}
                                                                                 <span className="ui-status-tag" data-variant={getPromptTags(prompt).length > 0 ? "success" : undefined}>
-                                                                                    {getPromptTagsLabel(prompt, tagProfiles)}
+                                                                                    {describePromptScopes(prompt)}
                                                                                 </span>
                                                                             </>
                                                                         )}
@@ -2512,49 +2518,14 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                                     </div>
                                                                     <div className="flex flex-col gap-[2px] min-w-0">
                                                                         <label className="menu-desc ts-11 ml-[2px]">适用范围</label>
-                                                                        <div className="grid grid-cols-2 gap-2">
-                                                                            <select
-                                                                                value={isCustomPromptTags ? "__custom__" : selectedTagGroup.id}
-                                                                                onChange={(e) => {
-                                                                                    const group = tagGroups.find(item => item.id === e.target.value);
-                                                                                    const firstMinor = group?.minors[0];
-                                                                                    if (!firstMinor) return;
-                                                                                    updatePrompt(
-                                                                                        preset,
-                                                                                        prompt.identifier,
-                                                                                        current => ({ ...current, ...setPromptTags(firstMinor.tags) }),
-                                                                                    );
-                                                                                }}
-                                                                                className="ui-select ts-13 px-2 py-[6px] rounded-[6px]"
-                                                                            >
-                                                                                {isCustomPromptTags ? (
-                                                                                    <option value="__custom__">自定义</option>
-                                                                                ) : null}
-                                                                                {tagGroups.map((group) => (
-                                                                                    <option key={group.id} value={group.id}>{group.label}</option>
-                                                                                ))}
-                                                                            </select>
-                                                                            <select
-                                                                                value={isCustomPromptTags ? "__custom__" : selectedTagMinor.id}
-                                                                                onChange={(e) => {
-                                                                                    const minor = selectedTagGroup.minors.find(item => item.id === e.target.value);
-                                                                                    if (!minor) return;
-                                                                                    updatePrompt(
-                                                                                        preset,
-                                                                                        prompt.identifier,
-                                                                                        current => ({ ...current, ...setPromptTags(minor.tags) }),
-                                                                                    );
-                                                                                }}
-                                                                                className="ui-select ts-13 px-2 py-[6px] rounded-[6px]"
-                                                                            >
-                                                                                {isCustomPromptTags ? (
-                                                                                    <option value="__custom__">自定义</option>
-                                                                                ) : null}
-                                                                                {selectedTagGroup.minors.map((minor) => (
-                                                                                    <option key={minor.id} value={minor.id}>{minor.label}</option>
-                                                                                ))}
-                                                                            </select>
-                                                                        </div>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => setScopePickerPromptId(prompt.identifier)}
+                                                                            className="ui-select ts-13 px-2 py-[6px] rounded-[6px] text-left truncate"
+                                                                            title={describePromptScopes(prompt)}
+                                                                        >
+                                                                            {describePromptScopes(prompt)}
+                                                                        </button>
                                                                     </div>
                                                                 </div>
                                                             </div>
@@ -3006,6 +2977,160 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                         placeholder="在此输入提示词内容..."
                         onClose={() => setExpandTarget(null)}
                     />
+                );
+            })()}
+
+            {scopePickerPromptId && editingId && (() => {
+                const preset = presets.find(p => p.id === editingId);
+                const prompt = preset?.prompts.find(p => p.identifier === scopePickerPromptId);
+                if (!preset || !prompt) return null;
+                const selectedSets = getPromptScopeTagSets(prompt);
+                const pickerGroups = tagGroups.filter(group => group.id !== "universal" && group.minors.some(minor => minor.tags.length > 0));
+                const allMinorSets: string[][] = [];
+                for (const group of pickerGroups) {
+                    for (const minor of group.minors) {
+                        if (minor.tags.length === 0) continue;
+                        if (!allMinorSets.some(set => areTagsEqual(set, minor.tags))) allMinorSets.push(minor.tags);
+                    }
+                }
+                const isExplicitNone = isPromptScopeExplicitNone(prompt);
+                const isUniversal = selectedSets.length === 0 && !isExplicitNone;
+                const hasSet = (set: string[]) => selectedSets.some(item => areTagsEqual(item, set));
+                const groupIndividualSets = (group: typeof pickerGroups[number]) => group.minors
+                    .filter(minor => !areTagsEqual(minor.tags, group.tags))
+                    .map(minor => minor.tags);
+                const groupFullySelected = (group: typeof pickerGroups[number]) => {
+                    if (isUniversal) return true;
+                    if (hasSet(group.tags)) return true;
+                    const individual = groupIndividualSets(group);
+                    return individual.length > 0 && individual.every(set => hasSet(set));
+                };
+                const allSelected = isUniversal || (!isExplicitNone && pickerGroups.every(group => groupFullySelected(group)));
+                const isKnownSet = (set: string[]) => pickerGroups.some(group => (
+                    areTagsEqual(group.tags, set) || group.minors.some(minor => areTagsEqual(minor.tags, set))
+                ));
+                const customSets = isUniversal ? [] : selectedSets.filter(set => !isKnownSet(set));
+                const writeSets = (sets: string[][]) => {
+                    const next: string[][] = [];
+                    for (const set of sets) {
+                        if (set.length === 0) continue;
+                        if (!next.some(item => areTagsEqual(item, set))) next.push(set);
+                    }
+                    updatePrompt(preset, prompt.identifier, current => ({
+                        ...current,
+                        tags: next[0],
+                        scopeTags: next.length > 0 ? next : undefined,
+                    }));
+                };
+                const effectiveSets = () => isUniversal ? allMinorSets : selectedSets;
+                const toggleGroup = (group: typeof pickerGroups[number]) => {
+                    const currentSets = effectiveSets();
+                    if (groupFullySelected(group)) {
+                        // 已全选 → 取消该分类全部
+                        writeSets(currentSets.filter(set => !group.minors.some(minor => areTagsEqual(minor.tags, set))));
+                        return;
+                    }
+                    // 未全选 → 选中该分类的全部子范围
+                    const individual = groupIndividualSets(group);
+                    const next = currentSets.filter(set => !group.minors.some(minor => areTagsEqual(minor.tags, set)));
+                    if (individual.length > 0) next.push(...individual);
+                    else next.push(group.tags);
+                    writeSets(next);
+                };
+                const toggleMinor = (group: typeof pickerGroups[number], minor: typeof pickerGroups[number]["minors"][number]) => {
+                    const currentSets = effectiveSets();
+                    const hasGroupTag = currentSets.some(set => areTagsEqual(set, group.tags));
+                    let next: string[][];
+                    if (hasGroupTag) {
+                        // 分类「通用」代表全选；取消其中一项时展开为组内其它项
+                        next = currentSets.filter(set => !areTagsEqual(set, group.tags) && !areTagsEqual(set, minor.tags));
+                        for (const item of group.minors) {
+                            if (areTagsEqual(item.tags, group.tags) || areTagsEqual(item.tags, minor.tags)) continue;
+                            next.push(item.tags);
+                        }
+                    } else if (currentSets.some(set => areTagsEqual(set, minor.tags))) {
+                        next = currentSets.filter(set => !areTagsEqual(set, minor.tags));
+                    } else {
+                        next = [...currentSets, minor.tags];
+                    }
+                    writeSets(next);
+                };
+                return (
+                    <BottomSheet
+                        title="适用范围"
+                        onClose={() => setScopePickerPromptId(null)}
+                        onDone={() => setScopePickerPromptId(null)}
+                    >
+                        <div className="flex flex-col gap-4">
+                            <p className="menu-desc ts-11">可多选；分类的「通用」会选中该分类全部范围，最上方的「通用」点一下全选、再点一下全部取消。</p>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    updatePrompt(preset, prompt.identifier, current => ({
+                                        ...current,
+                                        tags: undefined,
+                                        scopeTags: allSelected ? [] : undefined,
+                                    }));
+                                }}
+                                className={`flex items-center justify-between rounded-xl border px-4 py-3 text-left transition-all active:scale-[0.98] ${allSelected ? "border-[var(--c-icon-active)] bg-[var(--c-icon-active)]/5" : "border-black/10 bg-white"}`}
+                            >
+                                <span className="text-xs font-bold text-gray-800">通用（全部范围）</span>
+                                {allSelected && <Check size={16} className="text-[var(--c-icon-active)]" />}
+                            </button>
+                            {customSets.length > 0 && (
+                                <div className="flex flex-col gap-2">
+                                    <div className="menu-label ts-12">自定义</div>
+                                    {customSets.map(set => (
+                                        <div key={set.join("|")} className="flex items-center justify-between rounded-lg border border-black/10 bg-white px-3 py-2">
+                                            <span className="ts-12 text-gray-700 truncate">{getTagsLabel(set, tagProfiles)}</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    if (isUniversal) return;
+                                                    writeSets(selectedSets.filter(item => !areTagsEqual(item, set)));
+                                                }}
+                                                className="ts-11 shrink-0 text-[var(--c-icon-active)]"
+                                            >
+                                                移除
+                                            </button>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                            <div className="flex flex-col gap-3">
+                                {pickerGroups.map(group => (
+                                    <div key={group.id} className="flex flex-col gap-2">
+                                        <div className="menu-label ts-12">{group.label}</div>
+                                        <div className="grid grid-cols-2 gap-2">
+                                            {group.minors.map(minor => {
+                                                const isCommon = areTagsEqual(minor.tags, group.tags);
+                                                const active = isCommon
+                                                    ? groupFullySelected(group)
+                                                    : (isUniversal || groupFullySelected(group) || hasSet(minor.tags));
+                                                return (
+                                                    <button
+                                                        key={minor.id}
+                                                        type="button"
+                                                        onClick={() => {
+                                                            if (isCommon) {
+                                                                toggleGroup(group);
+                                                            } else {
+                                                                toggleMinor(group, minor);
+                                                            }
+                                                        }}
+                                                        className={`flex items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-all active:scale-[0.98] ${active ? "border-[var(--c-icon-active)] bg-[var(--c-icon-active)]/5 text-gray-900" : "border-black/10 bg-white text-gray-700"}`}
+                                                    >
+                                                        <span className="truncate">{minor.label}</span>
+                                                        {active && <Check size={14} className="shrink-0 text-[var(--c-icon-active)]" />}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    </BottomSheet>
                 );
             })()}
 

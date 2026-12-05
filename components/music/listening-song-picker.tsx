@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { Search, X, Music, Play, Loader2, ChevronDown } from "lucide-react";
 import {
-    searchNetease, getDailyRecommendSongs, getNeteasePlayInfo, getNeteaseLyricData,
+    searchNetease, searchNeteasePlaylists, getDailyRecommendSongs, getNeteasePlayInfo, getNeteaseLyricData,
     getUserPlaylists, getPlaylistTracks, loadNeteaseUser,
     type NeteaseSearchResult, type NeteasePlaylist
 } from "@/lib/music-service";
@@ -19,6 +19,7 @@ export function ListeningSongPicker({ onClose, onSelectTrack }: Props) {
     const [searching, setSearching] = useState(false);
     const [loadingRecommend, setLoadingRecommend] = useState(true);
     const [searchResults, setSearchResults] = useState<NeteaseSearchResult[]>([]);
+    const [searchPlaylists, setSearchPlaylists] = useState<NeteasePlaylist[]>([]);
     const [recommendSongs, setRecommendSongs] = useState<NeteaseSearchResult[]>([]);
     const [recommendOpen, setRecommendOpen] = useState(false);
     const [accountPlaylists, setAccountPlaylists] = useState<NeteasePlaylist[]>([]);
@@ -78,14 +79,20 @@ export function ListeningSongPicker({ onClose, onSelectTrack }: Props) {
         const q = query.trim();
         if (!q) {
             setSearchResults([]);
+            setSearchPlaylists([]);
             return;
         }
         setSearching(true);
         try {
-            const results = await searchNetease(q, 15);
-            setSearchResults(results);
+            const [songs, playlists] = await Promise.all([
+                searchNetease(q, 15).catch(() => []),
+                searchNeteasePlaylists(q, 6).catch(() => []),
+            ]);
+            setSearchResults(songs);
+            setSearchPlaylists(playlists);
         } catch {
             setSearchResults([]);
+            setSearchPlaylists([]);
         } finally {
             setSearching(false);
         }
@@ -192,12 +199,14 @@ export function ListeningSongPicker({ onClose, onSelectTrack }: Props) {
                             <Loader2 size={24} className="animate-spin" style={{ margin: "0 auto 8px" }} />
                             <div className="music-empty-text">正在寻找曲目...</div>
                         </div>
-                    ) : searchResults.length > 0 ? (
+                    ) : searchResults.length > 0 || searchPlaylists.length > 0 ? (
                         <div>
-                            <div style={{ fontSize: "12px", color: "var(--c-music-accent)", margin: "4px 0 8px 4px", fontWeight: "500" }}>
-                                搜索结果
-                            </div>
-                            {searchResults.map(song => (
+                            {searchResults.length > 0 && (
+                                <>
+                                    <div style={{ fontSize: "12px", color: "var(--c-music-accent)", margin: "4px 0 8px 4px", fontWeight: "500" }}>
+                                        搜索结果
+                                    </div>
+                                    {searchResults.map(song => (
                                 <button
                                     key={song.id}
                                     type="button"
@@ -239,6 +248,116 @@ export function ListeningSongPicker({ onClose, onSelectTrack }: Props) {
                                     )}
                                 </button>
                             ))}
+                                </>
+                            )}
+
+                            {searchPlaylists.length > 0 && (
+                                <div style={{ marginTop: searchResults.length > 0 ? "8px" : 0 }}>
+                                    <div style={{ fontSize: "12px", color: "var(--c-music-accent)", margin: "4px 0 8px 4px", fontWeight: "500" }}>
+                                        相关歌单
+                                    </div>
+                                    {searchPlaylists.map(playlist => {
+                                        const opened = openPlaylistId === playlist.id;
+                                        const tracks = playlistTracks[playlist.id];
+                                        return (
+                                            <div key={`search_pl_${playlist.id}`} style={{ margin: "4px 0" }}>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void toggleAccountPlaylist(playlist)}
+                                                    style={{
+                                                        width: "100%",
+                                                        display: "flex",
+                                                        alignItems: "center",
+                                                        gap: "10px",
+                                                        padding: "8px 10px",
+                                                        border: "none",
+                                                        background: "var(--c-music-surface, rgba(0,0,0,0.03))",
+                                                        borderRadius: "12px",
+                                                        cursor: "pointer",
+                                                        textAlign: "left",
+                                                    }}
+                                                >
+                                                    <div style={{ width: "38px", height: "38px", borderRadius: "8px", overflow: "hidden", flexShrink: 0, background: "rgba(0,0,0,0.06)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                                                        {playlist.coverUrl ? (
+                                                            <img src={playlist.coverUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                                                        ) : (
+                                                            <Music size={18} color="var(--c-music-accent)" />
+                                                        )}
+                                                    </div>
+                                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                                        <div style={{ fontSize: "13px", fontWeight: "600", color: "var(--c-music-text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                                            {playlist.name}
+                                                        </div>
+                                                        <div style={{ fontSize: "11px", color: "var(--c-music-accent)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}>
+                                                            {playlist.trackCount} 首{playlist.creator ? ` · ${playlist.creator}` : ""}
+                                                        </div>
+                                                    </div>
+                                                    <ChevronDown
+                                                        size={16}
+                                                        color="var(--c-music-accent)"
+                                                        style={{ transform: opened ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}
+                                                    />
+                                                </button>
+                                                {opened && (
+                                                    <div style={{ marginTop: "4px", paddingLeft: "12px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                                                        {loadingPlaylistId === playlist.id ? (
+                                                            <div className="music-empty" style={{ padding: "10px 0" }}>
+                                                                <div className="music-empty-text">加载曲目...</div>
+                                                            </div>
+                                                        ) : tracks && tracks.length > 0 ? (
+                                                            tracks.map(song => (
+                                                                <button
+                                                                    key={`search_${playlist.id}_${song.id}`}
+                                                                    type="button"
+                                                                    onClick={() => void handlePickNetease(song)}
+                                                                    disabled={selectingId === `netease_${song.id}`}
+                                                                    style={{
+                                                                        width: "100%",
+                                                                        display: "flex",
+                                                                        alignItems: "center",
+                                                                        gap: "10px",
+                                                                        padding: "8px 10px",
+                                                                        border: "none",
+                                                                        background: "var(--c-music-surface, rgba(0,0,0,0.03))",
+                                                                        borderRadius: "12px",
+                                                                        cursor: "pointer",
+                                                                        textAlign: "left",
+                                                                    }}
+                                                                >
+                                                                    <div style={{ width: "34px", height: "34px", borderRadius: "8px", overflow: "hidden", flexShrink: 0, background: "rgba(0,0,0,0.06)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                                                                        {song.coverUrl ? (
+                                                                            <img src={song.coverUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                                                                        ) : (
+                                                                            <Music size={16} color="var(--c-music-accent)" />
+                                                                        )}
+                                                                    </div>
+                                                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                                                        <div style={{ fontSize: "13px", fontWeight: "600", color: "var(--c-music-text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                                                            {song.name}
+                                                                        </div>
+                                                                        <div style={{ fontSize: "11px", color: "var(--c-music-accent)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}>
+                                                                            {song.artists}
+                                                                        </div>
+                                                                    </div>
+                                                                    {selectingId === `netease_${song.id}` ? (
+                                                                        <Loader2 size={18} className="animate-spin" color="var(--c-music-primary, #fa2d55)" />
+                                                                    ) : (
+                                                                        <Play size={18} fill="currentColor" color="var(--c-music-primary, #fa2d55)" />
+                                                                    )}
+                                                                </button>
+                                                            ))
+                                                        ) : (
+                                                            <div className="music-empty" style={{ padding: "10px 0" }}>
+                                                                <div className="music-empty-text">歌单暂无可用曲目</div>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
                         </div>
                     ) : (
                         <>

@@ -25,7 +25,7 @@ import {
     isSessionStreamingEnabled,
     resolveMeetingInviteCardConfig,
 } from "./chat-storage";
-import { loadMeetingAppointments, removeMeetingAppointment } from "./meeting-appointment-storage";
+import { loadMeetingAppointments } from "./meeting-appointment-storage";
 import { extractTextToolDirectiveText, stripTextToolDirectives } from "./text-tool-protocol";
 import { applyWithProtectedAvatarDecisionMarkers, findUserAvatarChangeIntent } from "./chat-avatar-intent";
 import { coverRequestPrompt, extractCoverAction, findCoverRequest, protectCoverActions, stripCoverActions, type CoverAction, type CoverRequest } from "./chat-moments-cover-intent";
@@ -76,7 +76,7 @@ import type { ToolCall, ToolResult } from "./tool-executor";
 import { getCustomStickerNames, getCustomStickerExample } from "./custom-sticker-storage";
 import { formatCustomAppChatDirectivesForPrompt } from "./custom-app-chat-directives";
 import { loadAllTracks } from "./music-storage";
-import { getActiveAppTags } from "./content-tag-utils";
+import { getActiveAppTags, getPromptScopeTagSets, isPromptScopeExplicitNone, matchesAnyPromptScopeTagSet } from "./content-tag-utils";
 import { isNeteaseConfigured, getUserPlaylists, getPlaylistTracks, checkLoginStatus, loadMusicApiConfig } from "./music-service";
 import { buildCalendarScheduleMarker, getCurrentCalendarScheduleForPrompt } from "./calendar-storage";
 import { getWeekStartIso } from "./calendar-utils";
@@ -439,14 +439,6 @@ export function stripPresetTexts(text: string, preset: PresetConfig | null | und
     return result;
 }
 
-function getPromptFilterTags(prompt: Prompt): string[] | null {
-    if (prompt.tags && prompt.tags.length > 0) return prompt.tags;
-    const legacy: string[] = [];
-    if (prompt.featureTag) legacy.push(prompt.featureTag);
-    if (prompt.followUpOnly) legacy.push("followup");
-    return legacy.length > 0 ? legacy : null;
-}
-
 function isPresetPromptEnabled(prompt: Prompt, promptOrder?: PromptOrderEntry[]): boolean {
     const orderEntry = promptOrder?.find(entry => entry.identifier === prompt.identifier);
     return orderEntry ? orderEntry.enabled : prompt.enabled;
@@ -459,8 +451,8 @@ function presetIncludesToolsMacro(preset: PresetConfig | null, appId: string, ap
         if (!isPresetPromptEnabled(prompt, preset.prompt_order)) return false;
         if (!/\{\{\s*tools\s*\}\}/.test(prompt.content)) return false;
         if (prompt.marker) return true;
-        const promptTags = getPromptFilterTags(prompt);
-        return !promptTags || promptTags.every(tag => activeTags.includes(tag));
+        if (isPromptScopeExplicitNone(prompt)) return false;
+        return matchesAnyPromptScopeTagSet(getPromptScopeTagSets(prompt), activeTags);
     });
 }
 
@@ -670,7 +662,7 @@ export function previewMessagesForApi(
     return buildProviderDebugMessages(config, preset, messages).map(message => ({
         role: message.role as LLMMessage["role"],
         content: message.content,
-        _debugMeta: { marker: message.marker },
+        _debugMeta: { marker: message.marker, entries: message.entries },
     }));
 }
 
@@ -2080,16 +2072,34 @@ export async function buildChatPromptMessages(
         // 全局关闭邀请卡片后不再注入邀请契约，角色就不会再主动发卡
         if (appSettings.meetingInviteEnabled !== false) {
             const now = Date.now();
-            const ownAppointments = loadMeetingAppointments().filter(item => item.sessionId === session.id);
-            // 过期预约自动清理：避免到点后残留的预约永久阻止新的邀请卡片
-            ownAppointments.forEach(item => {
-                if (item.fireAt <= now) removeMeetingAppointment(item.id);
-            });
-            const hasPendingMeeting = ownAppointments.some(item => item.fireAt > now);
-            if (hasPendingMeeting) {
+            // 只保留最近两小时内、仍在等待的预约作为上下文；不要在生成普通回复时删除到点预约，
+            // 否则会抢在到点触发器之前把它清掉，导致线下场景永远不触发。
+            const appointment = loadMeetingAppointments()
+                .filter(item => item.sessionId === session.id && item.fireAt > now - 2 * 60 * 60 * 1000)
+                .sort((a, b) => b.fireAt - a.fireAt)[0];
+            if (appointment) {
+                const remainingMinutes = Math.ceil((appointment.fireAt - now) / 60_000);
+                const fireDate = new Date(appointment.fireAt);
+                const pad = (value: number) => String(value).padStart(2, "0");
+                const today = new Date(now);
+                const sameDay = fireDate.getFullYear() === today.getFullYear()
+                    && fireDate.getMonth() === today.getMonth()
+                    && fireDate.getDate() === today.getDate();
+                const meetTimeText = `${sameDay ? "" : `${pad(fireDate.getMonth() + 1)}-${pad(fireDate.getDate())} `}${pad(fireDate.getHours())}:${pad(fireDate.getMinutes())}`;
                 llmMessages.push({
                     role: "system",
-                    content: "当前已经有一张用户同意的见面邀请，正在等待约定时间。本轮不要输出新的 [邀请见面] 卡片，也不要再发出邀请。",
+                    content: [
+                        `你们已经约好线下见面，${userIdentity?.name || "用户"}已经同意。约定时间：${meetTimeText}。`,
+                        remainingMinutes > 0
+                            ? `现在是等待见面的阶段，距离约定还有约 ${remainingMinutes} 分钟。`
+                            : "约定的时间已经到了，线下场景即将由系统开启。",
+                        appointment.description?.trim() ? `见面安排：${appointment.description.trim()}。` : "",
+                        appointment.acceptResponse?.trim() ? `你当时答应的是：${appointment.acceptResponse.trim()}。` : "",
+                        remainingMinutes > 5
+                            ? "对方问时间或催你时，必须按约定的剩余时间回答，不要说“马上到”“两三分钟”之类与约定不符的话，也不要提前出发或提前到约定地点。"
+                            : "如果对方问时间，按约定时间回答；可以准备出发，但不要自行更改约定时间。",
+                        "本轮不要输出新的 [邀请见面] 卡片，也不要再发出邀请；到点后系统会自动切换到线下场景，不需要你在聊天里手动触发。",
+                    ].filter(Boolean).join("\n"),
                 });
             } else {
                 llmMessages.push({
@@ -2206,7 +2216,7 @@ export type OfflineChatCompletionResult = ParsedOfflineResponse & {
 export async function generateOfflineChatCompletion(
     session: ChatSession,
     history: ChatMessage[],
-    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void; continuationHint?: string },
+    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void; continuationHint?: string; extraSystemContext?: string },
 ): Promise<OfflineChatCompletionResult> {
     const { llmMessages, character, config, preset, regexes, userIdentity } = await buildChatPromptMessages(
         session,
@@ -2216,6 +2226,11 @@ export async function generateOfflineChatCompletion(
             excludeOfflineSessionId: session.id,
         },
     );
+    // 见面预约等外部场景补充说明：放在系统提示词之后，避免被当成用户发言
+    if (options?.extraSystemContext?.trim()) {
+        const insertAt = llmMessages[0]?.role === "system" ? 1 : 0;
+        llmMessages.splice(insertAt, 0, { role: "system", content: options.extraSystemContext.trim() });
+    }
     // 「继续生成」（空输入）：补充当前时间、距上一轮线下的间隔与最近线上聊天，
     // 避免只续接最后一段线下内容。以 user 角色发送，模型才会真正据此开启新场景。
     if (options?.continuationHint?.trim()) {

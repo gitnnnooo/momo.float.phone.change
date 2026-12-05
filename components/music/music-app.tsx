@@ -11,7 +11,7 @@ import { useMusicControls, type MusicControlsValue } from "@/lib/music-context";
 import { SessionCustomCSS } from "@/components/ui/session-custom-css";
 import {
     isNeteaseConfigured, loadMusicApiConfig, saveMusicApiConfig,
-    searchNetease, getNeteasePlayInfo, getNeteaseLyrics, getNeteaseSongDetail,
+    searchNetease, searchNeteasePlaylists, getNeteasePlayInfo, getNeteaseLyrics, getNeteaseSongDetail,
     testNeteaseConnection, getQrKey, getQrImage, checkQrStatus, checkLoginStatus,
     getUserPlaylists, getPlaylistTracks, saveNeteaseCookie, clearNeteaseCookie,
     loadNeteaseUser, clearNeteaseUser,
@@ -508,7 +508,13 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
             )}
 
             {tab === "search" && hasNetease && (
-                <OnlineSearchTab player={player} formatTime={formatTime} onPlayNetease={handlePlayNetease} />
+                <OnlineSearchTab
+                    player={player}
+                    formatTime={formatTime}
+                    onPlayNetease={handlePlayNetease}
+                    onOpenPlaylist={(playlist) => { setActivePlaylist(playlist); setTab("recommend"); }}
+                    onToast={showMusicToast}
+                />
             )}
 
             {/* Floating buttons */}
@@ -750,13 +756,40 @@ function RecommendTab({ formatTime, onPlayNetease, onPlayAll, onGoSearch, onOpen
                     {hotSearches.length > 0 && (
                         <MusicSection title="热搜" action="实时">
                             <div className="music-hot-list">
-                                {hotSearches.slice(0, 8).map((item, idx) => (
-                                    <button key={`${item.keyword}-${idx}`} className="music-hot-item" onClick={() => searchNetease(item.keyword, 1).then(result => result[0] && onPlayNetease(result[0]))}>
-                                        <span className="music-hot-rank" {...(idx < 3 ? { "data-top": "" } : {})}>{idx + 1}</span>
-                                        <span className="music-hot-word">{item.keyword}</span>
-                                        {item.content && <span className="music-hot-desc">{item.content}</span>}
-                                    </button>
-                                ))}
+                                {hotSearches.slice(0, 8).map((item, idx) => {
+                                    const playHot = () => searchNetease(item.keyword, 1).then(result => result[0] && onPlayNetease(result[0]));
+                                    return (
+                                        <div
+                                            key={`${item.keyword}-${idx}`}
+                                            className="music-hot-item"
+                                            role="button"
+                                            tabIndex={0}
+                                            onClick={playHot}
+                                            onKeyDown={e => {
+                                                if (e.key === "Enter" || e.key === " ") {
+                                                    e.preventDefault();
+                                                    void playHot();
+                                                }
+                                            }}
+                                        >
+                                            <span className="music-hot-rank" {...(idx < 3 ? { "data-top": "" } : {})}>{idx + 1}</span>
+                                            <span className="music-hot-word">{item.keyword}</span>
+                                            {item.content && <span className="music-hot-desc">{item.content}</span>}
+                                            <button
+                                                className="music-listen-btn"
+                                                onClick={e => {
+                                                    e.stopPropagation();
+                                                    void searchNetease(item.keyword, 1).then(result => {
+                                                        const first = result[0];
+                                                        if (first) requestListenTogether([neteaseSongToMusicTrack(first)]);
+                                                    });
+                                                }}
+                                            >
+                                                一起听
+                                            </button>
+                                        </div>
+                                    );
+                                })}
                             </div>
                         </MusicSection>
                     )}
@@ -1336,24 +1369,38 @@ function SongList({ tracks, player, formatTime, onDelete, onPlay }: {
 }
 
 // ── Online Search Tab ──
-function OnlineSearchTab({ player, formatTime, onPlayNetease }: {
+function OnlineSearchTab({ player, formatTime, onPlayNetease, onOpenPlaylist, onToast }: {
     player: MusicControlsValue;
     formatTime: (s: number) => string;
     onPlayNetease: (r: NeteaseSearchResult) => void;
+    onOpenPlaylist: (playlist: NeteasePlaylist) => void;
+    onToast: (text: string) => void;
 }) {
     const [query, setQuery] = useState("");
     const [results, setResults] = useState<NeteaseSearchResult[]>([]);
+    const [playlists, setPlaylists] = useState<NeteasePlaylist[]>([]);
     const [searching, setSearching] = useState(false);
+    const [resultTab, setResultTab] = useState<"songs" | "playlists">("songs");
+    const [hasSearched, setHasSearched] = useState(false);
+    const [listenBusyId, setListenBusyId] = useState<number | null>(null);
 
     const doSearch = async () => {
         if (!query.trim()) return;
         setSearching(true);
+        setHasSearched(true);
         try {
-            const r = await searchNetease(query.trim());
-            setResults(r);
+            const [songs, playlistResults] = await Promise.all([
+                searchNetease(query.trim()).catch(() => []),
+                searchNeteasePlaylists(query.trim(), 20).catch(() => []),
+            ]);
+            setResults(songs);
+            setPlaylists(playlistResults);
+            if (songs.length === 0 && playlistResults.length > 0) setResultTab("playlists");
         } catch { /* ignore */ }
         setSearching(false);
     };
+
+    const showTabs = hasSearched && !searching && (results.length > 0 || playlists.length > 0);
 
     return (
         <div className="music-search-tab">
@@ -1378,7 +1425,20 @@ function OnlineSearchTab({ player, formatTime, onPlayNetease }: {
                 </button>
             </div>
 
-            {results.length > 0 ? (
+            {showTabs && (
+                <div className="music-search-tabs" role="tablist">
+                    <button type="button" role="tab" data-active={resultTab === "songs"} onClick={() => setResultTab("songs")}>
+                        单曲
+                    </button>
+                    <button type="button" role="tab" data-active={resultTab === "playlists"} onClick={() => setResultTab("playlists")}>
+                        歌单
+                    </button>
+                </div>
+            )}
+
+            {searching ? (
+                <div className="music-empty"><div className="music-empty-text">搜索中...</div></div>
+            ) : showTabs && resultTab === "songs" ? (
                 <div className="music-list">
                     {results.map((r, idx) => (
                         <div key={r.id} className="music-song" style={{ animationDelay: `${Math.min(idx * 0.04, 0.5)}s` }} onClick={() => onPlayNetease(r)}>
@@ -1394,11 +1454,45 @@ function OnlineSearchTab({ player, formatTime, onPlayNetease }: {
                                 <div className="music-song-artist">{r.artists}{r.album ? ` · ${r.album}` : ""}</div>
                             </div>
                             <div className="music-song-duration">{formatTime(r.duration / 1000)}</div>
+                            <button
+                                className="music-listen-btn"
+                                onClick={e => { e.stopPropagation(); requestListenTogether([neteaseSongToMusicTrack(r)]); }}
+                            >
+                                一起听
+                            </button>
                         </div>
                     ))}
                 </div>
-            ) : searching ? (
-                <div className="music-empty"><div className="music-empty-text">搜索中...</div></div>
+            ) : showTabs && resultTab === "playlists" ? (
+                <div className="music-list">
+                    {playlists.length > 0 ? playlists.map(playlist => (
+                        <div key={playlist.id} className="music-mine-pl-row" onClick={() => onOpenPlaylist(playlist)}>
+                            <div className="music-mine-pl-cover">
+                                {playlist.coverUrl ? <img src={playlist.coverUrl} alt="" /> : null}
+                            </div>
+                            <div className="music-mine-pl-info">
+                                <div className="music-mine-pl-name">{playlist.name}</div>
+                                <div className="music-mine-pl-meta">
+                                    {playlist.trackCount} 首{playlist.creator ? ` · ${playlist.creator}` : ""}
+                                </div>
+                            </div>
+                            <button
+                                className="music-listen-btn"
+                                disabled={listenBusyId === playlist.id}
+                                onClick={async e => {
+                                    e.stopPropagation();
+                                    setListenBusyId(playlist.id);
+                                    await requestPlaylistListenTogether(playlist, onToast);
+                                    setListenBusyId(null);
+                                }}
+                            >
+                                {listenBusyId === playlist.id ? "加载中" : "一起听"}
+                            </button>
+                        </div>
+                    )) : (
+                        <div className="music-empty"><div className="music-empty-text">没有找到相关歌单</div></div>
+                    )}
+                </div>
             ) : (
                 <div className="music-empty">
                     <div className="music-empty-icon">

@@ -75,6 +75,28 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
 
     // Resolve asset:// photo URLs from IndexedDB
     const [resolvedPhotoUrl, setResolvedPhotoUrl] = useState<string | null>(null);
+    const [resolvedPhotoUrls, setResolvedPhotoUrls] = useState<string[]>([]);
+    const [gridPreviewUrl, setGridPreviewUrl] = useState<string | null>(null);
+    useEffect(() => {
+        const urls = post.photoUrls && post.photoUrls.length > 0
+            ? post.photoUrls
+            : post.photoUrl ? [post.photoUrl] : [];
+        if (urls.length <= 1) {
+            setResolvedPhotoUrls([]);
+            return;
+        }
+        let cancelled = false;
+        Promise.all(urls.map(url => (
+            url.startsWith("asset://")
+                ? getChatImageFromIndexedDB(url.slice(8)).then(value => value || "")
+                : Promise.resolve(url)
+        ))).then(list => {
+            if (!cancelled) setResolvedPhotoUrls(list.filter(Boolean) as string[]);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [post.photoUrls, post.photoUrl]);
     useEffect(() => {
         let cancelled = false;
 
@@ -445,9 +467,25 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
             {/* Photo area —— 四块内容全无时整个容器不渲染：空壳会照样吃掉自己的下边距
                 （flex 容器不会自塌陷），无配图的帖子正文和时间行之间就凭空多出一截，看着像空了一行。
                 间距用 mb-3 与卡片其余部分（头像行/正文/位置）对齐，media 原本的 mb-5 是全卡唯一的孤例。 */}
-            {(resolvedPhotoUrl || fallbackPhotoDescription) && (
+            {(resolvedPhotoUrl || resolvedPhotoUrls.length > 1 || fallbackPhotoDescription) && (
             <div className="feed-post-media mb-3 w-full flex flex-col gap-2">
-                {resolvedPhotoUrl && (
+                {resolvedPhotoUrls.length > 1 ? (
+                    <div className="moment-photo-grid">
+                        {resolvedPhotoUrls.map((url, index) => (
+                            <button
+                                key={`${url}-${index}`}
+                                type="button"
+                                className="moment-photo-thumb"
+                                onClick={e => {
+                                    e.stopPropagation();
+                                    setGridPreviewUrl(url);
+                                }}
+                            >
+                                <img src={url} alt="" loading="lazy" />
+                            </button>
+                        ))}
+                    </div>
+                ) : resolvedPhotoUrl && (
                     <MediaImageWithPreview
                         url={resolvedPhotoUrl}
                         title=""
@@ -460,7 +498,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                         onFavorite={() => favoritePost(true)}
                     />
                 )}
-                {resolvedPhotoUrl && photoRegenerating && (
+                {resolvedPhotoUrls.length <= 1 && resolvedPhotoUrl && photoRegenerating && (
                     <div className="ts-12 text-[var(--c-icon)] opacity-80">图片重新生成中…</div>
                 )}
                 {fallbackPhotoDescription && (
@@ -488,6 +526,13 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                     onRegenerate={canRetryPhoto ? () => { setShowFallbackPreview(false); openPhotoPromptEditor(); } : undefined}
                     regenerating={photoRegenerating}
                     onClose={() => setShowFallbackPreview(false)}
+                />
+            )}
+            {gridPreviewUrl && (
+                <MediaPreviewOverlay
+                    imageUrl={gridPreviewUrl}
+                    saveFilename={`moment-${post.id}.png`}
+                    onClose={() => setGridPreviewUrl(null)}
                 />
             )}
             {showPhotoPromptEditor && typeof document !== "undefined" && createPortal(

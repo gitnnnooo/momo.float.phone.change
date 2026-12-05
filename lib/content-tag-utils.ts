@@ -283,6 +283,34 @@ export function matchesActiveTags(requiredTags: string[] | null | undefined, act
     return requiredTags.every((tag) => activeTags.includes(tag));
 }
 
+/** 条目的全部适用范围标签组（OR）：任一组全部命中即可注入；空数组表示通用。 */
+export function getPromptScopeTagSets(
+    prompt: Pick<Prompt, "tags" | "featureTag" | "followUpOnly" | "scopeTags">,
+): string[][] {
+    const sets: string[][] = [];
+    const primary = getPromptTags(prompt);
+    if (primary.length > 0) sets.push(primary);
+    for (const raw of prompt.scopeTags ?? []) {
+        const normalized = normalizePromptScopeTags(raw);
+        if (normalized && !sets.some(set => areTagsEqual(set, normalized))) sets.push(normalized);
+    }
+    return sets;
+}
+
+export function matchesAnyPromptScopeTagSet(scopeSets: string[][], activeTags: string[]): boolean {
+    if (scopeSets.length === 0) return true;
+    return scopeSets.some(set => set.every((tag) => activeTags.includes(tag)));
+}
+
+/** 显式取消全部范围：scopeTags 为空数组表示该条目不注入（区别于未设置的“通用”）。 */
+export function isPromptScopeExplicitNone(
+    prompt: Pick<Prompt, "tags" | "featureTag" | "followUpOnly" | "scopeTags">,
+): boolean {
+    return Array.isArray(prompt.scopeTags)
+        && prompt.scopeTags.length === 0
+        && getPromptTags(prompt).length === 0;
+}
+
 export function filterTagScopedItems<T extends { tags?: string[] }>(items: T[], activeTags: string[]): T[] {
     return items.filter((item) => matchesActiveTags(item.tags, activeTags));
 }

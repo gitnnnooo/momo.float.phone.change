@@ -238,6 +238,37 @@ export async function searchNetease(query: string, limit = 20): Promise<NeteaseS
     }
 }
 
+/** Search playlists via Netease API (cloudsearch type=1000) */
+export async function searchNeteasePlaylists(query: string, limit = 8): Promise<NeteasePlaylist[]> {
+    const base = neteaseBase();
+    if (!base) return [];
+    try {
+        const resp = await fetch(withNeteaseParams(`${base}/cloudsearch?keywords=${encodeURIComponent(query)}&type=1000&limit=${limit}`));
+        const data = await resp.json();
+        let playlists = data?.result?.playlists;
+        // 部分代理只支持 /search，cloudsearch 无结果时再兜底一次
+        if (!Array.isArray(playlists) || playlists.length === 0) {
+            const fallback = await fetch(withNeteaseParams(`${base}/search?keywords=${encodeURIComponent(query)}&type=1000&limit=${limit}`));
+            const fallbackData = await fallback.json();
+            playlists = fallbackData?.result?.playlists;
+        }
+        if (!Array.isArray(playlists)) return [];
+        return playlists.map((p: any) => ({
+            id: p.id,
+            name: p.name,
+            coverUrl: secureHttpUrl(p.coverImgUrl || p.coverUrl) || "",
+            trackCount: p.trackCount ?? 0,
+            creator: p.creator?.nickname || "",
+            subscribed: !!p.subscribed,
+            playCount: p.playCount,
+            specialType: p.specialType,
+        }));
+    } catch (e) {
+        console.warn("[MusicService] Netease playlist search failed:", e);
+        return [];
+    }
+}
+
 export type NeteasePlayInfo = {
     url: string | null;
     /** true when the returned url is only a free-trial clip (usually 30s) */

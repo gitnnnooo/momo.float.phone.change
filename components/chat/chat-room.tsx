@@ -63,7 +63,7 @@ import { resolveChatAccountUserIdentity } from "@/lib/chat-scope-storage";
 import { generateGroupChatCompletion, generateGroupOfflineChatCompletion, parseGroupChatResponse, buildEditableGroupRoundText } from "@/lib/group-chat-engine";
 import { appendChatOfflineTurn, clearChatOfflineTurns, deleteChatOfflineTurn, deleteChatOfflineTurnsFrom, extractThinkingTag, loadChatOfflineTurns, parseOfflineResponse, preserveChatOfflineSummaries, saveChatOfflineTurns, updateChatOfflineTurn, type ChatOfflineTurn } from "@/lib/chat-offline-storage";
 import { clearChatOfflineUnread, getChatOfflineUnread, incrementChatOfflineUnread } from "@/lib/chat-offline-unread";
-import { loadMeetingAppointments, makeMeetingAppointmentId, removeMeetingAppointment, saveMeetingAppointment, type MeetingAppointment } from "@/lib/meeting-appointment-storage";
+import { loadMeetingAppointments, makeMeetingAppointmentId, removeMeetingAppointment, saveMeetingAppointment } from "@/lib/meeting-appointment-storage";
 import { MEETING_OFFLINE_READY_EVENT } from "@/lib/meeting-appointment-service";
 import { OPEN_LISTENING_MUSIC_EVENT } from "@/lib/listen-together";
 import { clearChatOfflineDraft, clearChatOnlineDraft, loadChatOfflineDraft, loadChatOnlineDraft, saveChatOfflineDraft, saveChatOnlineDraft } from "@/lib/chat-draft-storage";
@@ -189,6 +189,223 @@ function CtxMenuItem({ label, icon, danger, onClick }: CtxMenuItemProps) {
 
 function CtxMenuDivider() {
     return <div className="ctx-menu-divider" role="separator" />;
+}
+
+/** 聊天轮数：一问一答算一轮（群聊多个角色连续回复也只算一轮），按当前记录实时统计 */
+function computeChatRoundStats(sessionId: string): { onlineRounds: number; offlineRounds: number } {
+    let onlineRounds = 0;
+    let awaitingReply = false;
+    for (const message of loadChatMessages(sessionId)) {
+        if (message.isRetracted || message.mediaData?.offlineImage) continue;
+        if (message.role === "user") {
+            awaitingReply = true;
+            continue;
+        }
+        if (message.role !== "assistant") continue;
+        if (
+            message.mediaType === "tool_notice"
+            || message.mediaType === "tool_call"
+            || message.mediaType === "tool_result"
+            || message.mediaType === "system_instruction"
+            || message.mediaType === "group_admin_notice"
+        ) continue;
+        if (awaitingReply) {
+            onlineRounds += 1;
+            awaitingReply = false;
+        }
+    }
+    const offlineRounds = loadChatOfflineTurns(sessionId).filter(turn => turn.userContent.trim()).length;
+    return { onlineRounds, offlineRounds };
+}
+
+function chatStatsSessionName(session: ChatSession, characters: Character[]): string {
+    if (session.isGroup) return session.groupName?.trim() || "群聊";
+    if (session.alias?.trim()) return session.alias.trim();
+    return characters.find(item => item.id === session.contactId)?.name || "未命名会话";
+}
+
+function chatStatsSessionAvatar(session: ChatSession, characters: Character[]): string {
+    if (session.isGroup) return "";
+    return resolveChatCharacterAvatar(characters.find(item => item.id === session.contactId));
+}
+
+function chatStatsGroupAvatarItems(session: ChatSession, characters: Character[]): { id: string; avatar: string }[] {
+    return (session.participantIds || [])
+        .map(id => characters.find(item => item.id === id))
+        .filter((item): item is Character => !!item)
+        .map(item => ({ id: item.id, avatar: resolveChatCharacterAvatar(item) }))
+        .slice(0, 4);
+}
+
+/** 聊天统计悬浮框：展示当前会话轮数，并可切换查看其它会话 */
+function ChatStatsOverlay({ currentSessionId, userAvatar, userName, onClose }: {
+    currentSessionId: string;
+    userAvatar: string;
+    userName: string;
+    onClose: () => void;
+}) {
+    const sessions = useMemo(() => {
+        const list = loadChatSessions();
+        return [...list].sort((a, b) => {
+            if (a.id === currentSessionId) return -1;
+            if (b.id === currentSessionId) return 1;
+            return (b.updatedAt || "").localeCompare(a.updatedAt || "");
+        });
+    }, [currentSessionId]);
+    const characters = useMemo(() => loadCharacters(), []);
+    const [activeId, setActiveId] = useState(currentSessionId);
+    const [pickerOpen, setPickerOpen] = useState(false);
+    const stats = useMemo(() => computeChatRoundStats(activeId), [activeId]);
+    const activeSession = sessions.find(item => item.id === activeId) || sessions[0];
+    const activeSessionName = activeSession ? chatStatsSessionName(activeSession, characters) : "未命名会话";
+    const chatAvatar = activeSession ? chatStatsSessionAvatar(activeSession, characters) : "";
+    // 心电波形路径：静态底线 + 流动高亮各一条，桃心单独做心跳
+    const ecgLeftPath = "M2 24 H26 l3 -0.4 l3 -12 l4 24 l4 -18 l3 6 H62";
+    const ecgRightPath = "M78 24 H98 l3 0 l3 -12 l4 24 l4 -18 l3 6 H138";
+
+    return (
+        <div className="modal-overlay chat-stats-overlay" onClick={onClose}>
+            <div
+                className="modal-dialog chat-stats-dialog"
+                style={{ width: "86%", maxWidth: 340, padding: 18, gap: 12 }}
+                onClick={event => { event.stopPropagation(); setPickerOpen(false); }}
+            >
+                <div className="text-center">
+                    <span className="menu-label">聊天统计</span>
+                </div>
+
+                <div className="relative flex items-center justify-between gap-2 px-1">
+                    <button
+                        type="button"
+                        className="flex min-w-0 flex-col items-center gap-1"
+                        onClick={event => {
+                            event.stopPropagation();
+                            setPickerOpen(open => !open);
+                        }}
+                        aria-label="切换查看的会话"
+                    >
+                        <span className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--c-input)] ring-2 ring-white/60">
+                            {activeSession?.isGroup ? (
+                                <GroupAvatarGrid items={chatStatsGroupAvatarItems(activeSession, characters)} />
+                            ) : chatAvatar ? (
+                                <img src={chatAvatar} alt="" className="h-full w-full object-cover" />
+                            ) : (
+                                <User size={22} color="var(--c-text)" />
+                            )}
+                        </span>
+                        <span className="menu-desc max-w-[120px] truncate">{activeSessionName}</span>
+                    </button>
+
+                    <svg viewBox="0 0 140 44" className="h-10 min-w-0 flex-1" fill="none" aria-hidden="true">
+                        <path
+                            d={ecgLeftPath}
+                            className="chat-stats-ecg"
+                            stroke="rgba(192, 115, 85, 0.8)"
+                            strokeWidth="1.6"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                        />
+                        <path
+                            d={ecgRightPath}
+                            className="chat-stats-ecg"
+                            stroke="rgba(192, 115, 85, 0.8)"
+                            strokeWidth="1.6"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                        />
+                        <path
+                            d={ecgLeftPath}
+                            className="chat-stats-ecg-flow"
+                            stroke="rgba(236, 158, 126, 0.95)"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                        />
+                        <path
+                            d={ecgRightPath}
+                            className="chat-stats-ecg-flow"
+                            stroke="rgba(236, 158, 126, 0.95)"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                        />
+                        <path
+                            d="M70 29 C64 24.6 61.5 22 61.5 19.2 C61.5 16.9 63.3 15 65.7 15 C67.4 15 69 16 70 17.4 C71 16 72.6 15 74.3 15 C76.7 15 78.5 16.9 78.5 19.2 C78.5 22 76 24.6 70 29 Z"
+                            className="chat-stats-heart"
+                            fill="rgba(192, 115, 85, 0.8)"
+                        />
+                    </svg>
+
+                    <div className="flex min-w-0 flex-col items-center gap-1">
+                        <span className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--c-input)] ring-2 ring-white/60">
+                            {userAvatar ? (
+                                <img src={userAvatar} alt="" className="h-full w-full object-cover" />
+                            ) : (
+                                <User size={22} color="var(--c-text)" />
+                            )}
+                        </span>
+                        <span className="menu-desc max-w-[120px] truncate">{userName || "我"}</span>
+                    </div>
+
+                    {pickerOpen && (
+                        <div
+                            className="absolute left-0 right-0 top-[74px] z-20 flex gap-2 overflow-x-auto rounded-2xl border border-white/50 bg-white/60 p-2.5 shadow-lg"
+                            style={{
+                                WebkitBackdropFilter: "blur(20px) saturate(1.2)",
+                                backdropFilter: "blur(20px) saturate(1.2)",
+                                transform: "scale(0.5)",
+                                transformOrigin: "top left",
+                            }}
+                            onClick={event => event.stopPropagation()}
+                        >
+                            {sessions.map(item => {
+                                const isActive = item.id === activeId;
+                                const avatar = chatStatsSessionAvatar(item, characters);
+                                return (
+                                    <button
+                                        key={item.id}
+                                        type="button"
+                                        className="flex w-14 shrink-0 flex-col items-center gap-1"
+                                        onClick={() => { setActiveId(item.id); setPickerOpen(false); }}
+                                    >
+                                        <span className={`grid h-10 w-10 place-items-center overflow-hidden rounded-full bg-[var(--c-input)] ${isActive ? "ring-2 ring-[#c07355]" : "ring-1 ring-white/70"}`}>
+                                            {item.isGroup ? (
+                                                <GroupAvatarGrid items={chatStatsGroupAvatarItems(item, characters)} />
+                                            ) : avatar ? (
+                                                <img src={avatar} alt="" className="h-full w-full object-cover" />
+                                            ) : (
+                                                <User size={18} color="var(--c-text)" />
+                                            )}
+                                        </span>
+                                        <span className="menu-desc max-w-[56px] truncate">
+                                            {chatStatsSessionName(item, characters)}
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+
+                <div className="grid w-full grid-cols-2 gap-3">
+                    <div className="rounded-xl bg-[rgba(255,255,255,0.55)] px-3 py-3 text-center">
+                        <div className="menu-desc">线上</div>
+                        <div className="mt-1 text-[22px] font-bold leading-none text-[var(--c-text-title)]">
+                            {stats.onlineRounds}
+                            <span className="ml-1 text-[12px] font-medium">轮</span>
+                        </div>
+                    </div>
+                    <div className="rounded-xl bg-[rgba(255,255,255,0.55)] px-3 py-3 text-center">
+                        <div className="menu-desc">线下</div>
+                        <div className="mt-1 text-[22px] font-bold leading-none text-[var(--c-text-title)]">
+                            {stats.offlineRounds}
+                            <span className="ml-1 text-[12px] font-medium">轮</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
 }
 
 function isChatRoomElementVisible(element: HTMLElement | null): boolean {
@@ -742,6 +959,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     onCloseTheaterMode: () => void;
     onOpenRichModal: (modal: RichModalKind) => void;
     onOpenCustomPlusAction: (action: RegisteredCustomAppChatPlusAction) => void;
+    onOpenChatStats: () => void;
     onStartVideoCall: () => void;
     onStartVoiceCall: () => void;
     onReversePhone: () => void;
@@ -784,6 +1002,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     onCloseTheaterMode,
     onOpenRichModal,
     onOpenCustomPlusAction,
+    onOpenChatStats,
     onStartVideoCall,
     onStartVoiceCall,
     onReversePhone,
@@ -966,6 +1185,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
         { id: "listen-together", icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6" /><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" /></svg>, label: "一起听", onClick: () => onOpenRichModal("listening" as any) },
         { id: "location", icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" /><circle cx="12" cy="10" r="3" /></svg>, label: "位置", onClick: () => onOpenRichModal("location") },
         { id: "voice-msg", icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="22" /><line x1="8" y1="22" x2="16" y2="22" /></svg>, label: "语音条", onClick: () => onOpenRichModal("voice_msg") },
+        { id: "chat-stats", icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><line x1="6" y1="20" x2="6" y2="11" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="18" y1="20" x2="18" y2="8" /></svg>, label: "聊天统计", onClick: onOpenChatStats },
         ...customPlusActions.map(action => ({
             id: `custom:${action.appId}:${action.id}`,
             icon: action.appIconDataUrl
@@ -1503,7 +1723,8 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
         if (resizeFrameRef.current) window.cancelAnimationFrame(resizeFrameRef.current);
         resizeFrameRef.current = window.requestAnimationFrame(() => {
             resizeFrameRef.current = 0;
-            if (textareaRef.current !== ta) return;
+            // 下一帧到来时可能已经重新开始组词，此时再改高度会打断输入法
+            if (composingRef.current || textareaRef.current !== ta) return;
             ta.style.height = "auto";
             ta.style.height = Math.min(ta.scrollHeight, 120) + "px";
         });
@@ -1790,6 +2011,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [customPlusActions, setCustomPlusActions] = useState<RegisteredCustomAppChatPlusAction[]>(() => loadCustomAppChatPlusActions());
     const [activeCustomChatPlus, setActiveCustomChatPlus] = useState<ActiveCustomChatPlus | null>(null);
     const [showSettings, setShowSettings] = useState(false);
+    const [showChatStats, setShowChatStats] = useState(false);
     const [showCharacterMoments, setShowCharacterMoments] = useState(false);
     // 日程默认不显示：当前时段有日程时标题栏才出现日历图标；显示/隐藏选择会被记住
     const [showScheduleBar, setShowScheduleBar] = useState(() => kvGet(SCHEDULE_BAR_VISIBLE_KEY) === "1");
@@ -5131,64 +5353,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         return true;
     };
 
-    // 到见面时间后真正进入线下：剧情模式建分线并打开剧情；聊天室模式切到线下并自动续写
-    const fireMeetingAppointment = async (appt: MeetingAppointment) => {
-        if (appt.mode === "chat") {
-            setOfflineTurns(loadChatOfflineTurns(session.id));
-            setOfflineVisibleCount(OFFLINE_INITIAL_LOAD);
-            setOfflineMode(true);
-            kvSet(CHAT_OFFLINE_MODE_PREFIX + session.id, "1");
-            showChatToast("到见面时间了，已进入聊天室线下");
-            handleOfflineSend("");
-            return;
-        }
-        try {
-            await hydrateStoryStorage();
-            const characterId = appt.characterId || session.contactId;
-            const characterName = appt.characterName || character?.name || "角色";
-            const mainSession = loadStorySessionsForOwner("single", characterId)
-                .find((item) => (item.branchId || "main") === "main")
-                || createOrGetStorySession(characterId, { ownerType: "single", ownerId: characterId, branchId: "main" });
-            const now = new Date();
-            const branchName = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-            const storySession = createOrGetStorySession(characterId, {
-                ownerType: "single",
-                ownerId: characterId,
-                participantIds: [characterId],
-                branchId: `invite_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-                branchName,
-                inheritRecentMemory: true,
-                independentStory: false,
-                baseSession: mainSession,
-            });
-            const acceptedReaction = appt.acceptResponse?.trim();
-            const meetingDescription = appt.description?.trim();
-            const launchPrompt = `${characterName}在线上邀请${userIdentity?.name || "用户"}线下见面，用户已经同意。${meetingDescription ? `邀请说明：${meetingDescription}。` : ""}${acceptedReaction ? `${characterName}对此的反应是：${acceptedReaction}。` : ""}请由${characterName}根据刚才的私聊语境自然开启这次见面剧情。`;
-            updateStorySession(storySession.id, {
-                autoStartPrompt: launchPrompt,
-                autoStartRequestedAt: new Date().toISOString(),
-            });
-            const nextStorySession = {
-                ...storySession,
-                autoStartPrompt: launchPrompt,
-                autoStartRequestedAt: new Date().toISOString(),
-            };
-            saveStoryLaunchTarget(nextStorySession);
-
-            const inviteMsg = loadChatMessages(session.id).find(item => item.id === appt.inviteMessageId);
-            if (inviteMsg) {
-                const nextMediaData: ChatMessage["mediaData"] = {
-                    ...inviteMsg.mediaData,
-                    meetingInviteStorySessionId: storySession.id,
-                };
-                updateMessageMediaData(inviteMsg.id, nextMediaData);
-                setMessages((current) => current.map((item) => item.id === inviteMsg.id ? { ...item, mediaData: nextMediaData } : item));
-            }
-            window.dispatchEvent(new CustomEvent("open-app", { detail: { appId: "story" } }));
-        } catch (error) {
-            showChatToast(error instanceof Error ? error.message : "创建见面剧情失败，请稍后再试");
-        }
-    };
+    // 到见面时间后的触发统一由 meeting-appointment-service 全局处理：
+    // 聊天模式在后台生成线下内容并通知，剧情模式直接开启剧情，不要求聊天室保持打开。
 
     const handleMeetingInviteAction = async (invite: ChatMessage, action: "accept" | "decline") => {
         if (invite.mediaData?.meetingInviteStatus && invite.mediaData.meetingInviteStatus !== "pending") return;
@@ -5843,42 +6009,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         }
     };
 
-    // 见面预约：到点后自动进入线下（聊天打开期间每 2 分钟检查一次；进入聊天也会立即检查）
-    const handleOfflineSendRef = useRef(handleOfflineSend);
-    handleOfflineSendRef.current = handleOfflineSend;
-    useEffect(() => {
-        const check = () => {
-            // 又出现新的邀请卡时，旧预约作废：以最新一张邀请卡为准，避免旧时限到了突然进入线下
-            const latestInvite = loadChatMessages(session.id)
-                .filter(item => item.mediaType === "meeting_invite" && !item.isRetracted)
-                .pop();
-            const due = loadMeetingAppointments().filter(item => {
-                if (item.sessionId !== session.id) return false;
-                if (latestInvite && item.inviteMessageId !== latestInvite.id) {
-                    removeMeetingAppointment(item.id);
-                    return false;
-                }
-                return item.fireAt <= Date.now();
-            });
-            if (due.length === 0) return;
-            for (const appt of due) {
-                removeMeetingAppointment(appt.id);
-                if (appt.mode === "chat") {
-                    setOfflineTurns(loadChatOfflineTurns(session.id));
-                    setOfflineVisibleCount(OFFLINE_INITIAL_LOAD);
-                    setOfflineMode(true);
-                    kvSet(CHAT_OFFLINE_MODE_PREFIX + session.id, "1");
-                    showChatToast("到见面时间了，已进入聊天室线下");
-                    handleOfflineSendRef.current("");
-                } else {
-                    void fireMeetingAppointment(appt);
-                }
-            }
-        };
-        check();
-        const timer = window.setInterval(check, 120_000);
-        return () => window.clearInterval(timer);
-    }, [session.id]);
+    // 见面预约到点由全局服务触发（桌面/其他应用也会生效），这里只负责接收线下就绪事件。
 
     // 点击一起听卡片封面：打开一起听界面
     useEffect(() => {
@@ -7046,6 +7177,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         const seen = new Set<string>();
         return displayMessages.filter(m => {
             if (isReadingDiscussMessage(m)) return false;
+            // 线下生成的图片只在线下剧情流里展示，不混入线上聊天
+            if (m.mediaData?.offlineImage) return false;
             if (seen.has(m.id)) return false;
             seen.add(m.id);
             return true;
@@ -8720,6 +8853,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
 	                onCloseTheaterMode={closeTheaterMode}
 	                onOpenRichModal={(modal) => { setShowPlusMenu(false); if ((modal as string) === "listening") setShowMusicPanel(true); else setRichModal(modal); }}
                 onOpenCustomPlusAction={handleOpenCustomPlusAction}
+                onOpenChatStats={() => { setShowPlusMenu(false); setShowChatStats(true); }}
                 onStartVideoCall={() => { cancelFollowUp(session.id); setShowPlusMenu(false); setCallInitiator("user"); setShowVideoCall(true); }}
                 onStartVoiceCall={() => { cancelFollowUp(session.id); setShowPlusMenu(false); setCallInitiator("user"); setShowVoiceCall(true); }}
                 onReversePhone={() => { cancelFollowUp(session.id); clearStuckGeneration(); setShowPlusMenu(false); if (!reverseInvitation) setReverseInvitation({}); }}
@@ -9003,6 +9137,15 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     />
                 </div>,
                 wrapperRef.current.parentElement
+            )}
+
+            {showChatStats && (
+                <ChatStatsOverlay
+                    currentSessionId={session.id}
+                    userAvatar={effectiveUserAvatar}
+                    userName={userIdentity?.name || "你"}
+                    onClose={() => setShowChatStats(false)}
+                />
             )}
 
             {!inspection && !session.isGroup && <ReversePhoneNotice key={session.id} characterId={session.contactId} blocked={!!reversePhone || !!reverseInvitation || showSettings || showVoiceCall || showVideoCall || forcedStoryTransition} onView={id=>setReversePhone({replayId:id})} />}

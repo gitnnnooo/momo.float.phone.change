@@ -2,7 +2,7 @@
 // Lightweight global store: ChatRoom writes current session+messages, DebugPromptPanel reads.
 
 import type { ChatSession, ChatMessage } from "./chat-storage";
-import type { LLMContentPart } from "./llm-prompt-assembler";
+import type { LLMContentPart, PromptDebugEntry } from "./llm-prompt-assembler";
 
 export type DebugChatState = { session: ChatSession; messages: ChatMessage[] } | null;
 export type DebugPromptSnapshot = {
@@ -17,7 +17,7 @@ export type DebugPromptSnapshot = {
     sessionId?: string;
     characterName?: string;
     presetName?: string;
-    messages: { role: string; content: string | LLMContentPart[]; marker?: string }[];
+    messages: { role: string; content: string | LLMContentPart[]; marker?: string; entries?: PromptDebugEntry[] }[];
     tools?: { name: string; description?: string }[];
 };
 

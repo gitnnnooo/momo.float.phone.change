@@ -40,6 +40,7 @@ import {
   mdiHammerWrench,
   mdiGlassCocktail,
   mdiStorefrontOutline,
+  mdiForumOutline,
 } from "@mdi/js";
 
 type IconGlyphProps = {
@@ -61,6 +62,7 @@ const MDI_PATHS: Record<IconId, string> = {
   xiaohongshu: mdiPackageVariant,
   checkphone: mdiCellphone,
   shopping: mdiShopping,
+  forum: mdiForumOutline,
   calendar: mdiCalendarMonth,
   interview_magazine: mdiMicrophone,
   vnmode: mdiScriptTextOutline,

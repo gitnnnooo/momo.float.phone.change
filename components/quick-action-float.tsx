@@ -2,7 +2,7 @@
 
 import { OPEN_FLOATING_TOOL } from "@/lib/roleplay-discussion";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type CSSProperties } from "react";
-import { Check, ChevronDown, FlaskConical, Loader2, RefreshCw, SlidersHorizontal, UserRound, X } from "lucide-react";
+import { Check, ChevronDown, FlaskConical, Loader2, RefreshCw, Search, SlidersHorizontal, UserRound, X } from "lucide-react";
 import { CHAT_APP_SETTINGS_UPDATED_EVENT, loadChatAppSettings } from "@/lib/chat-storage";
 import {
     getFloatingDockState,
@@ -23,7 +23,7 @@ import {
     loadImageGenerationSettings,
     saveImageGenerationSettings,
 } from "@/lib/settings-storage";
-import type { ApiConfig, BindingConfig, BindingSlot, WorldBookConfig, ImageGenerationSettings } from "@/lib/settings-types";
+import type { ApiConfig, ApiKeyEntry, BindingConfig, BindingSlot, WorldBookConfig, ImageGenerationSettings } from "@/lib/settings-types";
 import { applyImageGenerationBinding, getActiveImageGenerationBindingId, getImageGenerationBindingOptions } from "@/lib/image-generation-binding";
 import { fetchImageGenerationModels, fetchNovelAiModels, filterLikelyImageModels, generateImageFromConfiguredApi } from "@/lib/image-generation-service";
 import { NOVELAI_COMMON_MODELS } from "@/lib/novelai-image-config";
@@ -55,6 +55,43 @@ function clampFloatingPosition(value: number, max: number): number {
 function itemName<T extends { id: string; name?: string }>(items: T[], id?: string): string {
     if (!id) return "";
     return items.find(item => item.id === id)?.name || "已删除的配置";
+}
+
+const MAX_QUICK_SAVED_MODELS = 3;
+
+/** 快捷操作里展示的已保存模型：最多 3 个，当前模型始终包含在内 */
+function normalizeQuickSavedModels(activeModel: string, models?: string[]): string[] {
+    const list = [...new Set((models || []).map(item => item.trim()).filter(Boolean))];
+    const active = (activeModel || "").trim();
+    if (active) {
+        const index = list.indexOf(active);
+        if (index === -1) list.unshift(active);
+        else if (index >= MAX_QUICK_SAVED_MODELS) {
+            list.splice(index, 1);
+            list.unshift(active);
+        }
+    }
+    return list.slice(0, MAX_QUICK_SAVED_MODELS);
+}
+
+const MAX_QUICK_API_KEYS = 5;
+
+/** 快捷操作里展示的已保存 Key：最多 5 个，按添加顺序，当前 Key 始终包含在内 */
+function normalizeQuickApiKeys(target: { apiKey: string; apiKeys?: ApiKeyEntry[] } | null | undefined): ApiKeyEntry[] {
+    if (!target) return [];
+    const list = (target.apiKeys || [])
+        .map(entry => ({ name: (entry.name || "").trim(), key: (entry.key || "").trim() }))
+        .filter(entry => entry.key);
+    const unique: ApiKeyEntry[] = [];
+    for (const entry of list) {
+        if (unique.some(item => item.key === entry.key)) continue;
+        unique.push({ name: entry.name || `Key ${unique.length + 1}`, key: entry.key });
+    }
+    const active = (target.apiKey || "").trim();
+    if (active && !unique.some(entry => entry.key === active)) {
+        unique.push({ name: "默认", key: active });
+    }
+    return unique.slice(0, MAX_QUICK_API_KEYS);
 }
 
 function getStatusSafeTop(element: HTMLElement): number {
@@ -118,6 +155,8 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
     const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
     const [modelBusy, setModelBusy] = useState<null | "fetch" | "test">(null);
     const [modelStatus, setModelStatus] = useState<{ success: boolean; message: string } | null>(null);
+    const [textModelSearch, setTextModelSearch] = useState("");
+    const [imageModelSearch, setImageModelSearch] = useState("");
     const [imageSettings, setImageSettings] = useState<ImageGenerationSettings>(loadImageGenerationSettings);
     const [imageModels, setImageModels] = useState<Record<string, string[]>>({});
     const [imageBusy, setImageBusy] = useState<null | "fetch" | "test">(null);
@@ -331,8 +370,39 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
     const activeImageSettings = useMemo(() => applyImageGenerationBinding(imageSettings, activeImageId), [imageSettings, activeImageId]);
     const activeNaiPreset = activeImageSettings.novelai?.presets.find(preset => preset.id === activeImageSettings.novelai?.activePresetId);
     const activeImageModel = activeImageSettings.provider === "novelai" ? activeNaiPreset?.model || "" : activeImageSettings.model;
+    const activeOpenAiImagePreset = activeImageSettings.provider === "openai"
+        ? activeImageSettings.openaiPresets?.find(preset => preset.id === activeImageSettings.activeOpenAiPresetId)
+        : undefined;
+    const savedApiModels = activeApiConfig
+        ? normalizeQuickSavedModels(activeApiConfig.defaultModel, activeApiConfig.models)
+        : [];
+    const quickApiKeys = normalizeQuickApiKeys(activeApiConfig);
+    const activeApiKeyName = quickApiKeys.find(entry => entry.key === activeApiConfig?.apiKey.trim())?.name || "未设置";
+    const textModelOptions = [
+        ...savedApiModels,
+        ...activeFetchedModels.filter(model => !savedApiModels.includes(model)),
+    ];
+    const savedImageModels = activeImageSettings.provider === "openai"
+        ? normalizeQuickSavedModels(activeImageModel, activeOpenAiImagePreset?.models)
+        : [];
+    const quickImageApiKeys = normalizeQuickApiKeys(activeOpenAiImagePreset);
+    const activeImageApiKeyName = quickImageApiKeys.find(entry => entry.key === activeOpenAiImagePreset?.apiKey.trim())?.name || "未设置";
     const imageStatus = imageStatuses[activeImageId];
     const availableImageModels = imageModels[activeImageId] || [];
+    const imageModelOptions = [
+        ...savedImageModels,
+        ...(activeImageModel && !savedImageModels.includes(activeImageModel) ? [activeImageModel] : []),
+        ...availableImageModels.filter(model => !savedImageModels.includes(model) && model !== activeImageModel),
+    ];
+    // 下拉内搜索：已保存和其他模型分开过滤，保持原有分组
+    const textModelQuery = textModelSearch.trim().toLowerCase();
+    const matchesTextModel = (model: string) => !textModelQuery || model.toLowerCase().includes(textModelQuery);
+    const visibleSavedApiModels = savedApiModels.filter(matchesTextModel);
+    const visibleOtherApiModels = textModelOptions.filter(model => !savedApiModels.includes(model) && matchesTextModel(model));
+    const imageModelQuery = imageModelSearch.trim().toLowerCase();
+    const matchesImageModel = (model: string) => !imageModelQuery || model.toLowerCase().includes(imageModelQuery);
+    const visibleSavedImageModels = savedImageModels.filter(matchesImageModel);
+    const visibleOtherImageModels = imageModelOptions.filter(model => !savedImageModels.includes(model) && matchesImageModel(model));
     const hasImageSelection = imageOptions.some(option => option.id === activeImageId);
     const activeImageName = imageOptions.find(option => option.id === activeImageId)?.name || (activeImageId ? "已删除的预设，请重新选择" : "未设置");
 
@@ -359,10 +429,20 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
 
     const updateApiModel = useCallback((model: string) => {
         if (!activeApiConfig || !model) return;
-        const next = apiConfigs.map(api => api.id === activeApiConfig.id ? { ...api, defaultModel: model } : api);
+        const next = apiConfigs.map(api => api.id === activeApiConfig.id
+            ? { ...api, defaultModel: model, models: normalizeQuickSavedModels(model, api.models) }
+            : api);
         setApiConfigs(next);
         saveApiConfigs(next);
         setModelStatus({ success: true, message: `已选择模型：${model}` });
+    }, [activeApiConfig, apiConfigs]);
+
+    const updateApiKey = useCallback((key: string) => {
+        if (!activeApiConfig || !key) return;
+        const next = apiConfigs.map(api => api.id === activeApiConfig.id ? { ...api, apiKey: key } : api);
+        setApiConfigs(next);
+        saveApiConfigs(next);
+        setModelStatus({ success: true, message: "已切换 API Key" });
     }, [activeApiConfig, apiConfigs]);
 
     const updateImageBinding = (imageConfigId?: string) => {
@@ -380,7 +460,28 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
         const bound = applyImageGenerationBinding(latest, activeImageId);
         const next = bound.provider === "novelai" && latest.novelai
             ? { ...latest, novelai: { ...latest.novelai, presets: latest.novelai.presets.map(preset => `novelai:${preset.id}` === activeImageId ? { ...preset, model } : preset) } }
-            : { ...latest, openaiPresets: latest.openaiPresets?.map(preset => `openai:${preset.id}` === activeImageId ? { ...preset, model } : preset) };
+            : { ...latest, openaiPresets: latest.openaiPresets?.map(preset => `openai:${preset.id}` === activeImageId
+                ? { ...preset, model, models: normalizeQuickSavedModels(model, preset.models) }
+                : preset) };
+        saveImageGenerationSettings(next);
+        setImageSettings(loadImageGenerationSettings());
+        setImageStatuses(previous => {
+            const nextStatuses = { ...previous };
+            delete nextStatuses[activeImageId];
+            return nextStatuses;
+        });
+        setImagePreview(previous => previous?.key === activeImageId ? null : previous);
+    };
+
+    const updateImageApiKey = (key: string) => {
+        if (!hasImageSelection || !key || !activeOpenAiImagePreset) return;
+        const latest = loadImageGenerationSettings();
+        const next = {
+            ...latest,
+            openaiPresets: latest.openaiPresets?.map(preset => preset.id === activeOpenAiImagePreset.id
+                ? { ...preset, apiKey: key }
+                : preset),
+        };
         saveImageGenerationSettings(next);
         setImageSettings(loadImageGenerationSettings());
         setImageStatuses(previous => {
@@ -839,55 +940,115 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
                                                 <div className="quick-action-empty">先选择 API</div>
                                             ) : (
                                                 <>
-                                                    {activeApiConfig.defaultModel && !activeFetchedModels.includes(activeApiConfig.defaultModel) ? (
-                                                        <button
-                                                            type="button"
-                                                            className="quick-action-option"
-                                                            data-selected
-                                                            disabled={modelBusy !== null}
-                                                            onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); }}
-                                                        >
-                                                            <span>{activeApiConfig.defaultModel}</span>
-                                                            <Check size={15} />
-                                                        </button>
+                                                    <div className="quick-action-model-search">
+                                                        <Search size={13} className="quick-action-model-search-icon" />
+                                                        <input
+                                                            type="search"
+                                                            value={textModelSearch}
+                                                            onChange={event => setTextModelSearch(event.target.value)}
+                                                            placeholder="搜索模型"
+                                                            className="quick-action-model-search-input"
+                                                            aria-label="搜索文字模型"
+                                                        />
+                                                    </div>
+                                                    {visibleSavedApiModels.length > 0 ? (
+                                                        <div className="quick-action-option" aria-hidden style={{ pointerEvents: "none", opacity: 0.55, fontSize: 11 }}>已保存</div>
                                                     ) : null}
-                                                    {activeFetchedModels.map(model => (
+                                                    {visibleSavedApiModels.map(model => (
                                                         <button
                                                             type="button"
                                                             key={model}
                                                             className="quick-action-option"
                                                             data-selected={activeApiConfig.defaultModel === model}
                                                             disabled={modelBusy !== null}
-                                                            onClick={event => { updateApiModel(model); event.currentTarget.closest("details")?.removeAttribute("open"); }}
+                                                            onClick={event => { updateApiModel(model); setTextModelSearch(""); event.currentTarget.closest("details")?.removeAttribute("open"); }}
                                                         >
                                                             <span>{model}</span>
                                                             {activeApiConfig.defaultModel === model ? <Check size={15} /> : null}
                                                         </button>
                                                     ))}
-                                                    {activeFetchedModels.length === 0 && !activeApiConfig.defaultModel ? (
-                                                        <div className="quick-action-empty">暂无模型，请先拉取</div>
+                                                    {visibleOtherApiModels.length > 0 ? (
+                                                        <div className="quick-action-option" aria-hidden style={{ pointerEvents: "none", opacity: 0.55, fontSize: 11 }}>其他模型</div>
+                                                    ) : null}
+                                                    {visibleOtherApiModels.map(model => (
+                                                        <button
+                                                            type="button"
+                                                            key={model}
+                                                            className="quick-action-option"
+                                                            data-selected={activeApiConfig.defaultModel === model}
+                                                            disabled={modelBusy !== null}
+                                                            onClick={event => { updateApiModel(model); setTextModelSearch(""); event.currentTarget.closest("details")?.removeAttribute("open"); }}
+                                                        >
+                                                            <span>{model}</span>
+                                                            {activeApiConfig.defaultModel === model ? <Check size={15} /> : null}
+                                                        </button>
+                                                    ))}
+                                                    {visibleSavedApiModels.length + visibleOtherApiModels.length === 0 ? (
+                                                        <div className="quick-action-empty">{textModelQuery ? "没有匹配的模型" : "暂无模型，请先在 API 设置里保存"}</div>
                                                     ) : null}
                                                 </>
                                             )}
                                         </div>
                                     </details>
                                 </div>
-                            </div>
-                            <div className="quick-action-model-tools" data-disabled={!activeApiConfig ? "" : undefined}>
-                                <div className="quick-action-model-buttons">
-                                    <button type="button" disabled={!activeApiConfig || modelBusy !== null} onClick={() => void fetchApiModels()}>
-                                        {modelBusy === "fetch" ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}
-                                        <span>{modelBusy === "fetch" ? "拉取中" : "拉取模型"}</span>
-                                    </button>
-                                    <button type="button" disabled={!activeApiConfig || modelBusy !== null} onClick={() => void testActiveApi()}>
-                                        {modelBusy === "test" ? <Loader2 size={15} className="animate-spin" /> : <FlaskConical size={15} />}
-                                        <span>{modelBusy === "test" ? "测试中" : "测试模型"}</span>
-                                    </button>
+                                <div className="quick-action-config-cell">
+                                    <span className="quick-action-config-label">Key</span>
+                                    <details>
+                                        <summary className="quick-action-option" aria-label="选择文字 API Key" style={{ cursor: "pointer", listStyle: "none" }}>
+                                            <span>{activeApiConfig ? activeApiKeyName : "先选择 API"}</span>
+                                            <ChevronDown size={15} />
+                                        </summary>
+                                        <div className="quick-action-option-list">
+                                            {!activeApiConfig ? (
+                                                <div className="quick-action-empty">先选择 API</div>
+                                            ) : quickApiKeys.length === 0 ? (
+                                                <div className="quick-action-empty">暂无 Key，请先在 API 设置中添加</div>
+                                            ) : quickApiKeys.map(entry => (
+                                                <button
+                                                    type="button"
+                                                    key={entry.key}
+                                                    className="quick-action-option"
+                                                    data-selected={activeApiConfig.apiKey.trim() === entry.key}
+                                                    disabled={characterDisabled || modelBusy !== null}
+                                                    onClick={event => { updateApiKey(entry.key); event.currentTarget.closest("details")?.removeAttribute("open"); }}
+                                                >
+                                                    <span>{entry.name}</span>
+                                                    {activeApiConfig.apiKey.trim() === entry.key ? <Check size={15} /> : null}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </details>
                                 </div>
-                                {modelStatus ? (
-                                    <p className="quick-action-model-status" data-success={modelStatus.success ? "" : undefined}>{modelStatus.message}</p>
-                                ) : null}
+                                <div className="quick-action-config-cell" style={{ alignSelf: "end" }}>
+                                    <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6 }}>
+                                        <button
+                                            type="button"
+                                            className="quick-action-option"
+                                            aria-label={modelBusy === "fetch" ? "拉取中" : "拉取模型"}
+                                            title={modelBusy === "fetch" ? "拉取中" : "拉取模型"}
+                                            style={{ width: 40, height: 40, minHeight: 40, padding: 0, justifyContent: "center", flex: "0 0 auto" }}
+                                            disabled={!activeApiConfig || modelBusy !== null}
+                                            onClick={() => void fetchApiModels()}
+                                        >
+                                            {modelBusy === "fetch" ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="quick-action-option"
+                                            aria-label={modelBusy === "test" ? "测试中" : "测试模型"}
+                                            title={modelBusy === "test" ? "测试中" : "测试模型"}
+                                            style={{ width: 40, height: 40, minHeight: 40, padding: 0, justifyContent: "center", flex: "0 0 auto" }}
+                                            disabled={!activeApiConfig || modelBusy !== null}
+                                            onClick={() => void testActiveApi()}
+                                        >
+                                            {modelBusy === "test" ? <Loader2 size={15} className="animate-spin" /> : <FlaskConical size={15} />}
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
+                            {modelStatus ? (
+                                <p className="quick-action-model-status" data-success={modelStatus.success ? "" : undefined}>{modelStatus.message}</p>
+                            ) : null}
                             </div>
                         </details>
 
@@ -933,43 +1094,108 @@ export function QuickActionFloat({ combined = false }: { combined?: boolean } = 
                                                 <div className="quick-action-empty">先选择 API</div>
                                             ) : (
                                                 <>
-                                                    {activeImageModel && !availableImageModels.includes(activeImageModel) ? (
-                                                        <button type="button" className="quick-action-option" data-selected
-                                                            disabled={characterDisabled || imageBusy !== null}
-                                                            onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); }}>
-                                                            <span>{activeImageModel}</span><Check size={15} />
-                                                        </button>
+                                                    <div className="quick-action-model-search">
+                                                        <Search size={13} className="quick-action-model-search-icon" />
+                                                        <input
+                                                            type="search"
+                                                            value={imageModelSearch}
+                                                            onChange={event => setImageModelSearch(event.target.value)}
+                                                            placeholder="搜索模型"
+                                                            className="quick-action-model-search-input"
+                                                            aria-label="搜索生图模型"
+                                                        />
+                                                    </div>
+                                                    {visibleSavedImageModels.length > 0 ? (
+                                                        <div className="quick-action-option" aria-hidden style={{ pointerEvents: "none", opacity: 0.55, fontSize: 11 }}>已保存</div>
                                                     ) : null}
-                                                    {availableImageModels.map(model => (
+                                                    {visibleSavedImageModels.map(model => (
                                                         <button type="button" key={model} className="quick-action-option" data-selected={activeImageModel === model}
                                                             disabled={characterDisabled || imageBusy !== null}
-                                                            onClick={event => { updateImageModel(model); event.currentTarget.closest("details")?.removeAttribute("open"); }}>
+                                                            onClick={event => { updateImageModel(model); setImageModelSearch(""); event.currentTarget.closest("details")?.removeAttribute("open"); }}>
                                                             <span>{model}</span>{activeImageModel === model && <Check size={15} />}
                                                         </button>
                                                     ))}
-                                                    {availableImageModels.length === 0 && !activeImageModel ? (
-                                                        <div className="quick-action-empty">暂无模型，请先拉取</div>
+                                                    {visibleOtherImageModels.length > 0 ? (
+                                                        <div className="quick-action-option" aria-hidden style={{ pointerEvents: "none", opacity: 0.55, fontSize: 11 }}>其他模型</div>
+                                                    ) : null}
+                                                    {visibleOtherImageModels.map(model => (
+                                                        <button type="button" key={model} className="quick-action-option" data-selected={activeImageModel === model}
+                                                            disabled={characterDisabled || imageBusy !== null}
+                                                            onClick={event => { updateImageModel(model); setImageModelSearch(""); event.currentTarget.closest("details")?.removeAttribute("open"); }}>
+                                                            <span>{model}</span>{activeImageModel === model && <Check size={15} />}
+                                                        </button>
+                                                    ))}
+                                                    {visibleSavedImageModels.length + visibleOtherImageModels.length === 0 ? (
+                                                        <div className="quick-action-empty">{imageModelQuery ? "没有匹配的模型" : "暂无模型，请先拉取"}</div>
                                                     ) : null}
                                                 </>
                                             )}
                                         </div>
                                     </details>
                                 </div>
-                            </div>
-                            <div className="quick-action-model-tools">
-                                <div className="quick-action-model-buttons">
-                                    <button type="button" disabled={!hasImageSelection || characterDisabled || imageBusy !== null} onClick={() => void runImageAction("fetch")}>
-                                        {imageBusy === "fetch" ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}
-                                        <span>{imageBusy === "fetch" ? "拉取中" : activeImageSettings.provider === "novelai" ? "加载模型" : "拉取模型"}</span>
-                                    </button>
-                                    <button type="button" disabled={!hasImageSelection || !activeImageModel || characterDisabled || imageBusy !== null} onClick={() => void runImageAction("test")}>
-                                        {imageBusy === "test" ? <Loader2 size={15} className="animate-spin" /> : <FlaskConical size={15} />}
-                                        <span>{imageBusy === "test" ? "测试中" : "测试生图"}</span>
-                                    </button>
+                                {activeImageSettings.provider === "openai" && activeOpenAiImagePreset && (
+                                    <div className="quick-action-config-cell">
+                                        <span className="quick-action-config-label">Key</span>
+                                        <details>
+                                            <summary className="quick-action-option" aria-label="选择生图 API Key" style={{ cursor: "pointer", listStyle: "none" }}>
+                                                <span>{activeImageApiKeyName}</span>
+                                                <ChevronDown size={15} />
+                                            </summary>
+                                            <div className="quick-action-option-list">
+                                                {quickImageApiKeys.length === 0 ? (
+                                                    <div className="quick-action-empty">暂无 Key，请先在生图 API 设置中添加</div>
+                                                ) : quickImageApiKeys.map(entry => (
+                                                    <button
+                                                        type="button"
+                                                        key={entry.key}
+                                                        className="quick-action-option"
+                                                        data-selected={activeOpenAiImagePreset.apiKey.trim() === entry.key}
+                                                        disabled={characterDisabled || imageBusy !== null}
+                                                        onClick={event => { updateImageApiKey(entry.key); event.currentTarget.closest("details")?.removeAttribute("open"); }}
+                                                    >
+                                                        <span>{entry.name}</span>
+                                                        {activeOpenAiImagePreset.apiKey.trim() === entry.key ? <Check size={15} /> : null}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </details>
+                                    </div>
+                                )}
+                                <div
+                                    className="quick-action-config-cell"
+                                    style={{
+                                        alignSelf: "end",
+                                        gridColumn: activeImageSettings.provider === "openai" && activeOpenAiImagePreset ? undefined : "1 / -1",
+                                    }}
+                                >
+                                    <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6 }}>
+                                        <button
+                                            type="button"
+                                            className="quick-action-option"
+                                            aria-label={imageBusy === "fetch" ? "拉取中" : activeImageSettings.provider === "novelai" ? "加载模型" : "拉取模型"}
+                                            title={imageBusy === "fetch" ? "拉取中" : activeImageSettings.provider === "novelai" ? "加载模型" : "拉取模型"}
+                                            style={{ width: 40, height: 40, minHeight: 40, padding: 0, justifyContent: "center", flex: "0 0 auto" }}
+                                            disabled={!hasImageSelection || characterDisabled || imageBusy !== null}
+                                            onClick={() => void runImageAction("fetch")}
+                                        >
+                                            {imageBusy === "fetch" ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="quick-action-option"
+                                            aria-label={imageBusy === "test" ? "测试中" : "测试生图"}
+                                            title={imageBusy === "test" ? "测试中" : "测试生图"}
+                                            style={{ width: 40, height: 40, minHeight: 40, padding: 0, justifyContent: "center", flex: "0 0 auto" }}
+                                            disabled={!hasImageSelection || !activeImageModel || characterDisabled || imageBusy !== null}
+                                            onClick={() => void runImageAction("test")}
+                                        >
+                                            {imageBusy === "test" ? <Loader2 size={15} className="animate-spin" /> : <FlaskConical size={15} />}
+                                        </button>
+                                    </div>
                                 </div>
-                                {imageStatus && <p className="quick-action-model-status" data-success={imageStatus.success ? "" : undefined}>{imageStatus.message}</p>}
-                                {imagePreview?.key === activeImageId && <img src={imagePreview.url} alt="生图 API 测试结果" style={{ width: "100%", maxHeight: 180, objectFit: "contain", borderRadius: 12 }} />}
                             </div>
+                            {imageStatus && <p className="quick-action-model-status" data-success={imageStatus.success ? "" : undefined}>{imageStatus.message}</p>}
+                            {imagePreview?.key === activeImageId && <img src={imagePreview.url} alt="生图 API 测试结果" style={{ width: "100%", maxHeight: 180, objectFit: "contain", borderRadius: 12 }} />}
                             </div>
                         </details>
 

@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { AlertCircle, Camera, ChevronDown, Download, Image, Info, Plus, Power, RefreshCw, ScanFace, Sparkles, Trash2, Upload, UserRound } from "lucide-react";
-import type { ImageGenerationSettings as ImageGenerationSettingsType, NovelAiPreset, OpenAiImagePreset } from "@/lib/settings-types";
+import { AlertCircle, Camera, Check, ChevronDown, Download, Image, Info, Plus, Power, RefreshCw, ScanFace, Search, Sparkles, Trash2, Upload, UserRound, X } from "lucide-react";
+import type { ImageGenerationSettings as ImageGenerationSettingsType, NovelAiPreset, OpenAiImagePreset, ApiKeyEntry } from "@/lib/settings-types";
 import {
     DEFAULT_IMAGE_GENERATION_SETTINGS,
     DEFAULT_NOVELAI_PRESET,
@@ -60,8 +60,80 @@ function withRatioHint(extraPrompt: string, size: string): string {
     if (!hint) return base;
     return base ? `${base}\n${RATIO_HINT_MARKER}${hint}` : `${RATIO_HINT_MARKER}${hint}`;
 }
-const IMAGE_HOSTING_PROVIDER_OPTIONS = [
-    { value: "none", label: "不使用图床" },
+
+const MAX_SAVED_IMAGE_MODELS = 3;
+
+/** 整理生图预设里保存的模型：最多 3 个，当前使用的 model 必须包含在内 */
+function normalizeImageModels(preset: Pick<OpenAiImagePreset, "model" | "models">): string[] {
+    const list = [...new Set((preset.models || []).map(item => item.trim()).filter(Boolean))];
+    const active = (preset.model || "").trim();
+    if (active) {
+        const index = list.indexOf(active);
+        if (index === -1) list.unshift(active);
+        else if (index >= MAX_SAVED_IMAGE_MODELS) {
+            list.splice(index, 1);
+            list.unshift(active);
+        }
+    }
+    return list.slice(0, MAX_SAVED_IMAGE_MODELS);
+}
+const MAX_SAVED_IMAGE_KEYS = 5;
+
+/** 整理生图预设里保存的 Key：最多 5 个，按添加顺序，当前 apiKey 必须包含在内 */
+function normalizeImageKeys(preset: Pick<OpenAiImagePreset, "apiKey" | "apiKeys">): ApiKeyEntry[] {
+    const list = (preset.apiKeys || [])
+        .map(entry => ({ name: (entry.name || "").trim(), key: (entry.key || "").trim() }))
+        .filter(entry => entry.key);
+    const unique: ApiKeyEntry[] = [];
+    for (const entry of list) {
+        if (unique.some(item => item.key === entry.key)) continue;
+        unique.push({ name: entry.name || `Key ${unique.length + 1}`, key: entry.key });
+    }
+    const active = (preset.apiKey || "").trim();
+    if (active && !unique.some(entry => entry.key === active)) {
+        unique.push({ name: "默认", key: active });
+    }
+    return unique.slice(0, MAX_SAVED_IMAGE_KEYS);
+}
+
+const IMAGE_SECTIONS_STORAGE_KEY = "ai_phone_image_generation_sections_collapsed_v1";
+
+type ImageSectionKey = "api" | "imageHosting" | "userReference" | "characterReference";
+
+/** 生图设置各大类默认全部展开 */
+const DEFAULT_COLLAPSED_IMAGE_SECTIONS: Record<ImageSectionKey, boolean> = {
+    api: false,
+    imageHosting: false,
+    userReference: false,
+    characterReference: false,
+};
+
+function loadCollapsedImageSections(): Record<ImageSectionKey, boolean> {
+    if (typeof window === "undefined") return DEFAULT_COLLAPSED_IMAGE_SECTIONS;
+    try {
+        const raw = window.localStorage.getItem(IMAGE_SECTIONS_STORAGE_KEY);
+        if (!raw) return DEFAULT_COLLAPSED_IMAGE_SECTIONS;
+        return { ...DEFAULT_COLLAPSED_IMAGE_SECTIONS, ...(JSON.parse(raw) as Partial<Record<ImageSectionKey, boolean>>) };
+    } catch {
+        return DEFAULT_COLLAPSED_IMAGE_SECTIONS;
+    }
+}
+
+function ImageSectionTitle({ children, collapsed, onToggle }: { children: string; collapsed: boolean; onToggle: () => void }) {
+    return (
+        <button
+            type="button"
+            className="flex w-full items-center justify-between gap-3"
+            onClick={onToggle}
+            aria-expanded={!collapsed}
+        >
+            <p className="settings-menu-section-title">{children}</p>
+            <ChevronDown size={16} className={collapsed ? "-rotate-90" : ""} />
+        </button>
+    );
+}
+
+const IMAGE_HOSTING_PROVIDER_OPTIONS = [    { value: "none", label: "不使用图床" },
     { value: "imgbb", label: "ImgBB" },
 ] as const;
 const imageGenerationIconStyle = { "--icon-color": "#0EA5E9" } as CSSProperties;
@@ -131,6 +203,33 @@ export function ImageGenerationSettings() {
         ? settings.activeOpenAiPresetId
         : openaiPresets[0].id;
     const activeOpenAiPreset = openaiPresets.find(p => p.id === activeOpenAiPresetId) || openaiPresets[0];
+    const [modelDraft, setModelDraft] = useState("");
+    const [imageModelPickerOpen, setImageModelPickerOpen] = useState(false);
+    const [imageModelSearch, setImageModelSearch] = useState("");
+    const [imageKeyDraft, setImageKeyDraft] = useState("");
+    const [imageKeyNameDraft, setImageKeyNameDraft] = useState("");
+    // 各大类折叠状态记忆（默认全部展开），写入 localStorage 供下次进入恢复
+    const [collapsedSections, setCollapsedSections] = useState<Record<ImageSectionKey, boolean>>(loadCollapsedImageSections);
+
+    const toggleSection = (key: ImageSectionKey) => {
+        setCollapsedSections(previous => {
+            const next = { ...previous, [key]: !previous[key] };
+            try {
+                window.localStorage.setItem(IMAGE_SECTIONS_STORAGE_KEY, JSON.stringify(next));
+            } catch {
+                // 存储不可用时仅保留本次会话状态
+            }
+            return next;
+        });
+    };
+
+    useEffect(() => {
+        setModelDraft("");
+        setImageModelPickerOpen(false);
+        setImageModelSearch("");
+        setImageKeyDraft("");
+        setImageKeyNameDraft("");
+    }, [activeOpenAiPresetId]);
 
     useEffect(() => {
         // Sync the ratio hint to the saved size on load, so the hint is present
@@ -272,10 +371,61 @@ export function ImageGenerationSettings() {
     }, [persist, settings]);
 
     const updateOpenAiPreset = useCallback((patch: Partial<OpenAiImagePreset>) => {
-        const nextPresets = openaiPresets.map(preset => preset.id === activeOpenAiPresetId ? { ...preset, ...patch } : preset);
+        const nextPresets = openaiPresets.map(preset => {
+            if (preset.id !== activeOpenAiPresetId) return preset;
+            const merged = { ...preset, ...patch };
+            return { ...merged, models: normalizeImageModels(merged), apiKeys: normalizeImageKeys(merged) };
+        });
         const active = nextPresets.find(preset => preset.id === activeOpenAiPresetId) || nextPresets[0];
         persist({ ...settings, openaiPresets: nextPresets, activeOpenAiPresetId, requestMode: active.requestMode, apiKey: active.apiKey, baseUrl: active.baseUrl, model: active.model, size: active.size, quality: active.quality, extraPrompt: active.extraPrompt });
     }, [activeOpenAiPresetId, openaiPresets, persist, settings]);
+
+    const addOpenAiModel = useCallback((value: string) => {
+        const model = value.trim();
+        if (!model) return;
+        updateOpenAiPreset({
+            models: [...normalizeImageModels(activeOpenAiPreset), model],
+            model,
+        });
+        setModelDraft("");
+    }, [activeOpenAiPreset, updateOpenAiPreset]);
+
+    const removeOpenAiModel = useCallback((model: string) => {
+        const remaining = normalizeImageModels(activeOpenAiPreset).filter(item => item !== model);
+        updateOpenAiPreset({
+            models: remaining,
+            model: activeOpenAiPreset.model === model ? (remaining[0] || "") : activeOpenAiPreset.model,
+        });
+    }, [activeOpenAiPreset, updateOpenAiPreset]);
+
+    /** 点击胶囊：切换为该 Key，并把名字和值回填到输入框，方便直接修改覆盖 */
+    const selectImageApiKey = useCallback((entry: ApiKeyEntry) => {
+        updateOpenAiPreset({ apiKey: entry.key });
+        setImageKeyNameDraft(entry.name);
+        setImageKeyDraft(entry.key);
+    }, [updateOpenAiPreset]);
+
+    const addImageApiKey = useCallback(() => {
+        const key = imageKeyDraft.trim();
+        if (!key) return;
+        const existing = normalizeImageKeys(activeOpenAiPreset);
+        const name = imageKeyNameDraft.trim() || `Key ${existing.length + 1}`;
+        const isOverwrite = existing.some(entry => entry.key === key);
+        const next = isOverwrite
+            ? existing.map(entry => entry.key === key ? { name, key } : entry)
+            : [...existing, { name, key }].slice(0, MAX_SAVED_IMAGE_KEYS);
+        updateOpenAiPreset({ apiKeys: next, apiKey: key });
+        setImageKeyNameDraft("");
+        setImageKeyDraft("");
+    }, [activeOpenAiPreset, imageKeyDraft, imageKeyNameDraft, updateOpenAiPreset]);
+
+    const removeImageApiKey = useCallback((key: string) => {
+        const remaining = normalizeImageKeys(activeOpenAiPreset).filter(entry => entry.key !== key);
+        updateOpenAiPreset({
+            apiKeys: remaining,
+            apiKey: activeOpenAiPreset.apiKey.trim() === key ? (remaining[0]?.key || "") : activeOpenAiPreset.apiKey,
+        });
+    }, [activeOpenAiPreset, updateOpenAiPreset]);
 
     const addOpenAiPreset = useCallback(() => {
         const newId = `preset_openai_${Date.now()}`;
@@ -335,8 +485,10 @@ export function ImageGenerationSettings() {
                             name: p.name?.trim() || "导入预设",
                             requestMode: p.requestMode === "server" ? "server" : "direct",
                             apiKey: p.apiKey || "",
+                            apiKeys: normalizeImageKeys({ apiKey: p.apiKey || "", apiKeys: p.apiKeys }),
                             baseUrl: p.baseUrl || "",
                             model: p.model || "",
+                            models: normalizeImageModels({ model: p.model || "", models: p.models }),
                             size: p.size || "auto",
                             quality: p.quality || "auto",
                             extraPrompt: p.extraPrompt || "",
@@ -488,6 +640,10 @@ export function ImageGenerationSettings() {
     }, [persist, settings]);
 
     const likelyModels = useMemo(() => filterLikelyImageModels(models), [models]);
+    const imageModelQuery = imageModelSearch.trim().toLowerCase();
+    const filteredLikelyModels = imageModelQuery
+        ? likelyModels.filter(model => model.toLowerCase().includes(imageModelQuery))
+        : likelyModels;
 
     const fetchModels = async () => {
         setStatus(null);
@@ -811,9 +967,12 @@ export function ImageGenerationSettings() {
                 </div>
             </div>
 
-            <div className="menu-group p-4 flex flex-col gap-4">
-                <div className="flex flex-col gap-1">
-                    <label className="menu-desc ml-1">生图提供方 / 引擎</label>
+            <div className="flex flex-col gap-2">
+                <ImageSectionTitle collapsed={collapsedSections.api} onToggle={() => toggleSection("api")}>Image API</ImageSectionTitle>
+                {!collapsedSections.api && (
+                <div className="menu-group p-4 flex flex-col gap-4">
+                    <div className="flex flex-col gap-1">
+                        <label className="menu-desc ml-1">生图提供方 / 引擎</label>
                     <Select
                         value={settings.provider || "openai"}
                         onChange={(event) => updateSettings({
@@ -1188,44 +1347,148 @@ export function ImageGenerationSettings() {
                             />
                         </div>
 
-                        <div className="flex flex-col gap-1">
-                            <label className="menu-desc ml-1">API Key</label>
-                            <Input
-                                type="password"
-                                value={activeOpenAiPreset.apiKey}
-                                onChange={(event) => updateOpenAiPreset({ apiKey: event.target.value })}
-                                placeholder="sk-..."
+                        <div className="flex flex-col gap-2">
+                            <label className="menu-desc ml-1">API</label>
+                            <div className="flex flex-wrap gap-2">
+                                {normalizeImageKeys(activeOpenAiPreset).map(entry => {
+                                    const active = entry.key === activeOpenAiPreset.apiKey.trim();
+                                    return (
+                                        <div
+                                            key={entry.key}
+                                            className={`inline-flex items-center gap-1 rounded-full border py-1 pl-3 pr-2 text-xs ${active ? "border-slate-500 bg-slate-500 text-white" : "border-gray-200 bg-white text-gray-700"}`}
+                                        >
+                                            <button
+                                                type="button"
+                                                onClick={() => selectImageApiKey(entry)}
+                                                className="max-w-[160px] truncate"
+                                                title={entry.name}
+                                            >
+                                                {entry.name}
+                                            </button>
+                                            {active && <Check size={12} />}
+                                            <button
+                                                type="button"
+                                                onClick={() => removeImageApiKey(entry.key)}
+                                                aria-label={`删除 Key ${entry.name}`}
+                                                className={active ? "text-white/70 hover:text-white" : "text-gray-400 hover:text-gray-700"}
+                                            >
+                                                <X size={12} />
+                                            </button>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                            <input
+                                type="text"
+                                value={imageKeyNameDraft}
+                                onChange={(event) => setImageKeyNameDraft(event.target.value)}
+                                placeholder="备注名，例如：主账号"
+                                className="ui-input"
                             />
+                            <div className="flex gap-2">
+                                <input
+                                    type="text"
+                                    value={imageKeyDraft}
+                                    onChange={(event) => setImageKeyDraft(event.target.value)}
+                                    onKeyDown={(event) => {
+                                        if (event.key !== "Enter") return;
+                                        event.preventDefault();
+                                        addImageApiKey();
+                                    }}
+                                    placeholder="sk-..."
+                                    autoComplete="off"
+                                    className="ui-input flex-1"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={addImageApiKey}
+                                    disabled={
+                                        !imageKeyDraft.trim()
+                                        || (
+                                            normalizeImageKeys(activeOpenAiPreset).length >= MAX_SAVED_IMAGE_KEYS
+                                            && !normalizeImageKeys(activeOpenAiPreset).some(entry => entry.key === imageKeyDraft.trim())
+                                        )
+                                    }
+                                    className="ui-btn ui-btn-soft-action px-4"
+                                >
+                                    {normalizeImageKeys(activeOpenAiPreset).some(entry => entry.key === imageKeyDraft.trim()) ? "保存" : "添加"}
+                                </button>
+                            </div>
+                            {normalizeImageKeys(activeOpenAiPreset).length >= MAX_SAVED_IMAGE_KEYS && (
+                                <span className="menu-desc ml-1">已保存 5 个 Key：点击上方 Key 修改或覆盖，删除一个后可新增。</span>
+                            )}
                         </div>
 
-                        <div className="flex flex-col gap-1">
-                            <label className="menu-desc ml-1">模型名</label>
+                        <div className="flex flex-col gap-2">
+                            <label className="menu-desc ml-1">模型名（最多保存 3 个，点击切换当前使用）</label>
+                            <div className="flex flex-wrap gap-2">
+                                {normalizeImageModels(activeOpenAiPreset).map(model => {
+                                    const active = model === activeOpenAiPreset.model;
+                                    return (
+                                        <div
+                                            key={model}
+                                            className={`inline-flex items-center gap-1 rounded-full border py-1 pl-3 pr-2 text-xs ${active ? "border-slate-500 bg-slate-500 text-white" : "border-gray-200 bg-white text-gray-700"}`}
+                                        >
+                                            <button
+                                                type="button"
+                                                onClick={() => updateOpenAiPreset({ model })}
+                                                className="max-w-[180px] truncate"
+                                                title={model}
+                                            >
+                                                {model}
+                                            </button>
+                                            {active && <Check size={12} />}
+                                            <button
+                                                type="button"
+                                                onClick={() => removeOpenAiModel(model)}
+                                                aria-label={`删除模型 ${model}`}
+                                                className={active ? "text-white/70 hover:text-white" : "text-gray-400 hover:text-gray-700"}
+                                            >
+                                                <X size={12} />
+                                            </button>
+                                        </div>
+                                    );
+                                })}
+                            </div>
                             <div className="flex gap-2">
                                 <div className="relative flex-1">
                                     <Input
                                         type="text"
-                                        value={activeOpenAiPreset.model}
-                                        onChange={(event) => updateOpenAiPreset({ model: event.target.value })}
-                                        placeholder="gpt-image-2 / image2 / chatgpt-image-latest"
+                                        value={modelDraft}
+                                        onChange={(event) => setModelDraft(event.target.value)}
+                                        onKeyDown={(event) => {
+                                            if (event.key !== "Enter") return;
+                                            event.preventDefault();
+                                            addOpenAiModel(modelDraft);
+                                        }}
+                                        disabled={normalizeImageModels(activeOpenAiPreset).length >= MAX_SAVED_IMAGE_MODELS}
+                                        placeholder={normalizeImageModels(activeOpenAiPreset).length >= MAX_SAVED_IMAGE_MODELS ? "已达 3 个上限" : "输入模型名后回车保存"}
                                         className={likelyModels.length > 0 ? "w-full pr-9" : "w-full"}
                                     />
                                     {likelyModels.length > 0 && (
-                                        <>
-                                            <ChevronDown size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 opacity-60" />
-                                            <select
-                                                aria-label="选择拉取到的模型"
-                                                value=""
-                                                onChange={(event) => {
-                                                    if (event.target.value) updateOpenAiPreset({ model: event.target.value });
-                                                }}
-                                                className="absolute inset-y-0 right-0 w-10 cursor-pointer opacity-0"
-                                            >
-                                                <option value="">选择拉取到的模型...</option>
-                                                {likelyModels.map(model => <option key={model} value={model}>{model}</option>)}
-                                            </select>
-                                        </>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                if (imageModelPickerOpen) setImageModelSearch("");
+                                                setImageModelPickerOpen(open => !open);
+                                            }}
+                                            disabled={normalizeImageModels(activeOpenAiPreset).length >= MAX_SAVED_IMAGE_MODELS}
+                                            aria-label={imageModelPickerOpen ? "收起拉取到的模型" : "选择拉取到的模型"}
+                                            aria-expanded={imageModelPickerOpen}
+                                            className="absolute inset-y-0 right-0 flex w-9 items-center justify-center disabled:opacity-35"
+                                        >
+                                            <ChevronDown size={16} className={`opacity-60 transition-transform${imageModelPickerOpen ? " rotate-180" : ""}`} />
+                                        </button>
                                     )}
                                 </div>
+                                <button
+                                    type="button"
+                                    onClick={() => addOpenAiModel(modelDraft)}
+                                    disabled={!modelDraft.trim() || normalizeImageModels(activeOpenAiPreset).length >= MAX_SAVED_IMAGE_MODELS}
+                                    className="ui-btn ui-btn-soft-action shrink-0 px-3"
+                                >
+                                    添加
+                                </button>
                                 <button
                                     type="button"
                                     onClick={fetchModels}
@@ -1236,6 +1499,42 @@ export function ImageGenerationSettings() {
                                     {isFetchingModels ? "拉取中" : "拉取模型"}
                                 </button>
                             </div>
+                            {imageModelPickerOpen && likelyModels.length > 0 && (
+                                <div className="overflow-hidden rounded-xl border border-[var(--c-card-border)] bg-[var(--c-card)]">
+                                    <div className="relative border-b border-[var(--c-card-border)] p-2">
+                                        <Search size={15} className="pointer-events-none absolute left-5 top-1/2 -translate-y-1/2 text-[var(--c-text)] opacity-50" />
+                                        <input
+                                            type="search"
+                                            value={imageModelSearch}
+                                            onChange={(event) => setImageModelSearch(event.target.value)}
+                                            placeholder={`搜索模型（共 ${likelyModels.length} 个）`}
+                                            className="ui-input w-full pl-9"
+                                        />
+                                    </div>
+                                    <div className="max-h-[240px] overflow-y-auto py-1">
+                                        {filteredLikelyModels.map(model => (
+                                            <button
+                                                type="button"
+                                                key={model}
+                                                onClick={() => {
+                                                    addOpenAiModel(model);
+                                                    setImageModelPickerOpen(false);
+                                                    setImageModelSearch("");
+                                                }}
+                                                className="block w-full truncate px-3 py-2 text-left text-[13px] text-[var(--c-text)] hover:bg-[var(--c-input)]"
+                                            >
+                                                {model}
+                                            </button>
+                                        ))}
+                                        {filteredLikelyModels.length === 0 && (
+                                            <div className="px-3 py-2 text-[13px] text-[var(--c-text)] opacity-50">没有匹配的模型</div>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
+                            {normalizeImageModels(activeOpenAiPreset).length >= MAX_SAVED_IMAGE_MODELS && (
+                                <span className="menu-desc ml-1">已保存 3 个模型，删除一个后可再添加。</span>
+                            )}
                         </div>
 
                         <div className="grid grid-cols-2 gap-3">
@@ -1298,10 +1597,14 @@ export function ImageGenerationSettings() {
                         className="max-h-[220px] max-w-full self-start rounded-xl border border-[var(--c-card-border)] object-contain"
                     />
                 )}
+                </div>
+                )}
             </div>
 
             <div className="flex flex-col gap-2">
-                <p className="settings-menu-section-title">Image Hosting</p>
+                <ImageSectionTitle collapsed={collapsedSections.imageHosting} onToggle={() => toggleSection("imageHosting")}>Image Hosting</ImageSectionTitle>
+                {!collapsedSections.imageHosting && (
+                <>
                 <div className="menu-group">
                     <div className="menu-item">
                         <span className="card-icon" style={imageGenerationIconStyle}>
@@ -1394,10 +1697,14 @@ export function ImageGenerationSettings() {
                         </span>
                     </div>
                 </div>
+
+                </>
+                )}
             </div>
 
             <div className="flex flex-col gap-2">
-                <p className="settings-menu-section-title">User Identity Reference</p>
+                <ImageSectionTitle collapsed={collapsedSections.userReference} onToggle={() => toggleSection("userReference")}>User Identity Reference</ImageSectionTitle>
+                {!collapsedSections.userReference && (
                 <div className="menu-group p-4 flex flex-col gap-3">
                     <div>
                         <div className="menu-label">用户参考图</div>
@@ -1477,10 +1784,13 @@ export function ImageGenerationSettings() {
                         );
                     })}
                 </div>
+                )}
             </div>
 
             <div className="flex flex-col gap-2">
-                <p className="settings-menu-section-title">Character Identity</p>
+                <ImageSectionTitle collapsed={collapsedSections.characterReference} onToggle={() => toggleSection("characterReference")}>Character Identity</ImageSectionTitle>
+                {!collapsedSections.characterReference && (
+                <>
                 {settings.provider === "novelai" && (
                     <Alert variant="info">
                         <Info size={16} className="mt-[2px] shrink-0" />
@@ -1702,6 +2012,8 @@ export function ImageGenerationSettings() {
                             )}
                         </div>
                     </div>
+                )}
+                </>
                 )}
             </div>
 

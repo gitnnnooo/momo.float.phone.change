@@ -75,6 +75,8 @@ export type Prompt = {
     followUpOnly?: boolean;
     /** Multi-tag filtering. Entry is included only when ALL its tags are present in the active appTags. Empty/undefined = universal. */
     tags?: string[];
+    /** 多适用范围：每个子数组是一组 ALL 匹配标签，命中任意一组即可注入（OR）。`tags` 保留第一组以兼容旧逻辑。 */
+    scopeTags?: string[][];
 };
 
 export type CompositePresetSegment = {
@@ -182,13 +184,23 @@ export type RegexConfig = SettingItemMeta & {
 };
 
 // --- ApiConfig (migrated from api-settings.tsx) ---
+export type ApiKeyEntry = {
+    /** 用户起的备注名，例如「主账号」 */
+    name: string;
+    key: string;
+};
+
 export type ApiConfig = {
     id: string;
     name?: string;
     provider: string;
     apiKey: string;
+    /** 同一配置下最多保存 5 个 API Key，apiKey 为当前使用的那个 */
+    apiKeys?: ApiKeyEntry[];
     baseUrl?: string;
     defaultModel: string;
+    /** 同一配置下最多保存 3 个常用模型，defaultModel 为当前使用的那个 */
+    models?: string[];
     enableNativeTools?: boolean;
     enableImageRecognition: boolean;
     enableImageGeneration: boolean;
@@ -226,8 +238,12 @@ export type OpenAiImagePreset = {
     name: string;
     requestMode: ImageGenerationRequestMode;
     apiKey: string;
+    /** 同一预设最多保存 5 个 API Key，apiKey 为当前使用的那个 */
+    apiKeys?: ApiKeyEntry[];
     baseUrl: string;
     model: string;
+    /** 同一预设最多保存 3 个常用模型，model 为当前使用的那个 */
+    models?: string[];
     size: string;
     quality: string;
     extraPrompt: string;

@@ -1,9 +1,9 @@
 "use client";
 
 import { useState, useEffect, useCallback, useContext, useRef, type PointerEvent as ReactPointerEvent } from "react";
-import { Plus, RefreshCw, Rss, AlertCircle, Trash2, Copy, X, Check, Download, Upload } from "lucide-react";
+import { Plus, RefreshCw, Rss, AlertCircle, Trash2, Copy, X, Check, Download, Upload, Search, ChevronDown } from "lucide-react";
 import { SettingsContext } from "../phone-settings-app";
-import type { ApiConfig } from "@/lib/settings-types";
+import type { ApiConfig, ApiKeyEntry } from "@/lib/settings-types";
 import { loadApiConfigs, removeApiConfigReferences, saveApiConfigs } from "@/lib/settings-storage";
 import { generateEmbedding, isEmbeddingModelName } from "@/lib/memory-embedding";
 import { ConfirmDialog } from "@/components/ui/modal";
@@ -25,10 +25,46 @@ const DEFAULT_CONFIGS: ApiConfig[] = [
     }
 ];
 
+const MAX_API_KEYS = 5;
+
+/** 整理配置里保存的 Key：去重、补默认名、当前 key 必须包含在内 */
+function normalizeApiKeys(config: ApiConfig): ApiKeyEntry[] {
+    const list = (config.apiKeys || [])
+        .map(entry => ({ name: (entry.name || "").trim(), key: (entry.key || "").trim() }))
+        .filter(entry => entry.key);
+    const unique: ApiKeyEntry[] = [];
+    for (const entry of list) {
+        if (unique.some(item => item.key === entry.key)) continue;
+        unique.push({ name: entry.name || `Key ${unique.length + 1}`, key: entry.key });
+    }
+    const active = (config.apiKey || "").trim();
+    if (active && !unique.some(entry => entry.key === active)) {
+        unique.push({ name: "默认", key: active });
+    }
+    return unique.slice(0, MAX_API_KEYS);
+}
+
 function getNativeToolProtocolLabel(config: ApiConfig): string {
     if (config.provider === "Anthropic" && !config.baseUrl) return "Anthropic";
     if (config.provider === "Google") return "Gemini";
     return "OpenAI-compatible";
+}
+
+const MAX_SAVED_MODELS = 3;
+
+/** 整理配置里保存的模型：最多 3 个，当前使用的 defaultModel 必须包含在内 */
+function normalizeSavedModels(config: Pick<ApiConfig, "defaultModel" | "models">): string[] {
+    const list = [...new Set((config.models || []).map(item => item.trim()).filter(Boolean))];
+    const active = (config.defaultModel || "").trim();
+    if (active) {
+        const index = list.indexOf(active);
+        if (index === -1) list.unshift(active);
+        else if (index >= MAX_SAVED_MODELS) {
+            list.splice(index, 1);
+            list.unshift(active);
+        }
+    }
+    return list.slice(0, MAX_SAVED_MODELS);
 }
 
 export function ApiSettings() {
@@ -48,6 +84,19 @@ export function ApiSettings() {
     const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
     const [isTesting, setIsTesting] = useState<Record<string, boolean>>({});
     const [testResult, setTestResult] = useState<Record<string, { success: boolean; message: string }>>({});
+    const [modelDraft, setModelDraft] = useState("");
+    const [modelSearch, setModelSearch] = useState("");
+    const [modelPickerOpen, setModelPickerOpen] = useState(false);
+    const [apiKeyDraft, setApiKeyDraft] = useState("");
+    const [apiKeyNameDraft, setApiKeyNameDraft] = useState("");
+
+    useEffect(() => {
+        setModelDraft("");
+        setModelSearch("");
+        setModelPickerOpen(false);
+        setApiKeyDraft("");
+        setApiKeyNameDraft("");
+    }, [editingId]);
 
     // Load from localStorage on mount
     useEffect(() => {
@@ -103,7 +152,59 @@ export function ApiSettings() {
     }, [addConfig, setSubpageRightAction]);
 
     const updateConfig = (id: string, updates: Partial<ApiConfig>) => {
-        persist(configs.map(c => c.id === id ? { ...c, ...updates } : c));
+        persist(configs.map(c => {
+            if (c.id !== id) return c;
+            const next = { ...c, ...updates };
+            return { ...next, models: normalizeSavedModels(next), apiKeys: normalizeApiKeys(next) };
+        }));
+    };
+
+    /** 添加并切换到新模型；超出 3 个时由 normalizeSavedModels 收口 */
+    const addSavedModel = (config: ApiConfig, value: string) => {
+        const model = value.trim();
+        if (!model) return;
+        updateConfig(config.id, {
+            models: [...normalizeSavedModels(config), model],
+            defaultModel: model,
+        });
+        setModelDraft("");
+    };
+
+    const removeSavedModel = (config: ApiConfig, model: string) => {
+        const remaining = normalizeSavedModels(config).filter(item => item !== model);
+        updateConfig(config.id, {
+            models: remaining,
+            defaultModel: config.defaultModel === model ? (remaining[0] || "") : config.defaultModel,
+        });
+    };
+
+    /** 点击胶囊：切换为该 Key，并把名字和值回填到输入框，方便直接修改覆盖 */
+    const selectApiKey = (config: ApiConfig, entry: ApiKeyEntry) => {
+        updateConfig(config.id, { apiKey: entry.key });
+        setApiKeyNameDraft(entry.name);
+        setApiKeyDraft(entry.key);
+    };
+
+    const addApiKey = (config: ApiConfig) => {
+        const key = apiKeyDraft.trim();
+        if (!key) return;
+        const existing = normalizeApiKeys(config);
+        const name = apiKeyNameDraft.trim() || `Key ${existing.length + 1}`;
+        const isOverwrite = existing.some(entry => entry.key === key);
+        const next = isOverwrite
+            ? existing.map(entry => entry.key === key ? { name, key } : entry)
+            : [...existing, { name, key }].slice(0, MAX_API_KEYS);
+        updateConfig(config.id, { apiKeys: next, apiKey: key });
+        setApiKeyNameDraft("");
+        setApiKeyDraft("");
+    };
+
+    const removeApiKey = (config: ApiConfig, key: string) => {
+        const remaining = normalizeApiKeys(config).filter(entry => entry.key !== key);
+        updateConfig(config.id, {
+            apiKeys: remaining,
+            apiKey: config.apiKey.trim() === key ? (remaining[0]?.key || "") : config.apiKey,
+        });
     };
 
     // ── 长按拖动排序 ──
@@ -241,14 +342,16 @@ export function ApiSettings() {
             const stamp = Date.now();
             const valid = rawList
                 .filter((item: unknown): item is Partial<ApiConfig> => Boolean(item) && typeof item === "object")
-                .filter((item: Partial<ApiConfig>) => item.name || item.provider || item.apiKey || item.defaultModel)
+                .filter((item: Partial<ApiConfig>) => item.name || item.provider || item.apiKey || item.defaultModel || item.models?.length || item.apiKeys?.length)
                 .map((item: Partial<ApiConfig>, index: number): ApiConfig => ({
                     id: `config-${stamp}-${index}`,
                     name: item.name || "导入配置",
                     provider: item.provider || "Custom",
                     baseUrl: item.baseUrl,
-                    apiKey: item.apiKey || "",
+                    apiKey: item.apiKey || item.apiKeys?.[0]?.key || "",
+                    apiKeys: item.apiKeys,
                     defaultModel: item.defaultModel || "",
+                    models: normalizeSavedModels({ defaultModel: item.defaultModel || "", models: item.models }),
                     enableNativeTools: item.enableNativeTools ?? true,
                     enableImageRecognition: item.enableImageRecognition ?? false,
                     enableImageGeneration: item.enableImageGeneration ?? false,
@@ -341,7 +444,7 @@ export function ApiSettings() {
 
     const testConnection = async (config: ApiConfig) => {
         if (!config.defaultModel) {
-            setTestResult(prev => ({ ...prev, [config.id]: { success: false, message: "请先输入或选择默认模型" } }));
+            setTestResult(prev => ({ ...prev, [config.id]: { success: false, message: "请先添加或选择一个模型" } }));
             return;
         }
 
@@ -513,6 +616,9 @@ export function ApiSettings() {
                             {(() => {
                                 const config = configs.find(c => c.id === editingId);
                                 if (!config) return null;
+                                const fetched = fetchedModels[config.id] || [];
+                                const query = modelSearch.trim().toLowerCase();
+                                const filteredModels = query ? fetched.filter(m => m.toLowerCase().includes(query)) : fetched;
                                 return (
                                     <>
                                         <div className="flex flex-col gap-1">
@@ -569,40 +675,189 @@ export function ApiSettings() {
                                             />
                                         </div>
 
-                                        <div className="flex flex-col gap-1">
-                                            <label className="menu-desc ml-1">API Key</label>
-                                            <Input
-                                                type="password"
-                                                value={config.apiKey}
-                                                onChange={(e) => updateConfig(config.id, { apiKey: e.target.value })}
-                                                placeholder="sk-..."
-                                            />
-                                        </div>
-
-                                        <div className="flex flex-col gap-1">
-                                            <label className="menu-desc ml-1">默认模型 (Default Model)</label>
-                                            <div className="flex gap-2">
-                                                {fetchedModels[config.id] && fetchedModels[config.id].length > 0 ? (
-                                                    <select
-                                                        value={config.defaultModel}
-                                                        onChange={(e) => updateConfig(config.id, { defaultModel: e.target.value })}
-                                                        className="ui-select flex-1"
-                                                    >
-                                                        <option value="">请选择模型...</option>
-                                                        {fetchedModels[config.id].map(m => (
-                                                            <option key={m} value={m}>{m}</option>
-                                                        ))}
-                                                    </select>
-                                                ) : (
+                                        <div className="flex flex-col gap-2">
+                                            <label className="menu-desc ml-1">API</label>
+                                            <div className="flex flex-wrap gap-2">
+                                                {normalizeApiKeys(config).map(entry => {
+                                                    const active = entry.key === config.apiKey.trim();
+                                                    return (
+                                                        <div
+                                                            key={entry.key}
+                                                            className={`inline-flex items-center gap-1 rounded-full border py-1 pl-3 pr-2 text-xs ${active ? "border-slate-500 bg-slate-500 text-white" : "border-gray-200 bg-white text-gray-700"}`}
+                                                        >
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => selectApiKey(config, entry)}
+                                                                className="max-w-[160px] truncate"
+                                                                title={entry.name}
+                                                            >
+                                                                {entry.name}
+                                                            </button>
+                                                            {active && <Check size={12} />}
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => removeApiKey(config, entry.key)}
+                                                                aria-label={`删除 Key ${entry.name}`}
+                                                                className={active ? "text-white/70 hover:text-white" : "text-gray-400 hover:text-gray-700"}
+                                                            >
+                                                                <X size={12} />
+                                                            </button>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                            <div className="flex flex-col gap-2">
+                                                <input
+                                                    type="text"
+                                                    value={apiKeyNameDraft}
+                                                    onChange={(e) => setApiKeyNameDraft(e.target.value)}
+                                                    placeholder="备注名，例如：主账号"
+                                                    className="ui-input"
+                                                />
+                                                <div className="flex gap-2">
                                                     <input
                                                         type="text"
-                                                        value={config.defaultModel}
-                                                        onChange={(e) => updateConfig(config.id, { defaultModel: e.target.value })}
-                                                        placeholder="gpt-4o, claude-3-opus..."
+                                                        value={apiKeyDraft}
+                                                        onChange={(e) => setApiKeyDraft(e.target.value)}
+                                                        onKeyDown={(e) => {
+                                                            if (e.key !== "Enter") return;
+                                                            e.preventDefault();
+                                                            addApiKey(config);
+                                                        }}
+                                                        placeholder="sk-..."
+                                                        autoComplete="off"
                                                         className="ui-input flex-1"
                                                     />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => addApiKey(config)}
+                                                        disabled={
+                                                            !apiKeyDraft.trim()
+                                                            || (
+                                                                normalizeApiKeys(config).length >= MAX_API_KEYS
+                                                                && !normalizeApiKeys(config).some(entry => entry.key === apiKeyDraft.trim())
+                                                            )
+                                                        }
+                                                        className="ui-btn ui-btn-soft-action px-4"
+                                                    >
+                                                        {normalizeApiKeys(config).some(entry => entry.key === apiKeyDraft.trim()) ? "保存" : "添加"}
+                                                    </button>
+                                                </div>
+                                                {normalizeApiKeys(config).length >= MAX_API_KEYS && (
+                                                    <span className="menu-desc ml-1">已保存 5 个 Key：点击上方 Key 修改或覆盖，删除一个后可新增。</span>
                                                 )}
                                             </div>
+                                        </div>
+
+                                        <div className="flex flex-col gap-2">
+                                            <label className="menu-desc ml-1">模型（最多保存 3 个，点击切换当前使用）</label>
+                                            <div className="flex flex-wrap gap-2">
+                                                {normalizeSavedModels(config).map(model => {
+                                                    const active = model === config.defaultModel;
+                                                    return (
+                                                        <div
+                                                            key={model}
+                                                            className={`inline-flex items-center gap-1 rounded-full border py-1 pl-3 pr-2 text-xs ${active ? "border-slate-500 bg-slate-500 text-white" : "border-gray-200 bg-white text-gray-700"}`}
+                                                        >
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => updateConfig(config.id, { defaultModel: model })}
+                                                                className="max-w-[180px] truncate"
+                                                                title={model}
+                                                            >
+                                                                {model}
+                                                            </button>
+                                                            {active && <Check size={12} />}
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => removeSavedModel(config, model)}
+                                                                aria-label={`删除模型 ${model}`}
+                                                                className={active ? "text-white/70 hover:text-white" : "text-gray-400 hover:text-gray-700"}
+                                                            >
+                                                                <X size={12} />
+                                                            </button>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                            {fetched.length > 0 && (
+                                                <div className="flex flex-col gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            if (modelPickerOpen) setModelSearch("");
+                                                            setModelPickerOpen(open => !open);
+                                                        }}
+                                                        className="ui-select flex items-center justify-between gap-2 text-left"
+                                                        aria-expanded={modelPickerOpen}
+                                                    >
+                                                        <span className="truncate">从拉取列表中选择并保存...</span>
+                                                        <span className="flex shrink-0 items-center gap-2">
+                                                            <span className="text-xs opacity-60">{filteredModels.length}/{fetched.length}</span>
+                                                            <ChevronDown size={16} className={`transition-transform${modelPickerOpen ? " rotate-180" : ""}`} />
+                                                        </span>
+                                                    </button>
+                                                    {modelPickerOpen && (
+                                                        <div className="overflow-hidden rounded-xl border border-[var(--c-card-border)] bg-[var(--c-card)]">
+                                                            <div className="relative border-b border-[var(--c-card-border)] p-2">
+                                                                <Search size={15} className="pointer-events-none absolute left-5 top-1/2 -translate-y-1/2 text-[var(--c-text)] opacity-50" />
+                                                                <input
+                                                                    type="search"
+                                                                    value={modelSearch}
+                                                                    onChange={(e) => setModelSearch(e.target.value)}
+                                                                    placeholder={`搜索模型（共 ${fetched.length} 个）`}
+                                                                    className="ui-input w-full pl-9"
+                                                                />
+                                                            </div>
+                                                            <div className="max-h-[240px] overflow-y-auto py-1">
+                                                                {filteredModels.map(m => (
+                                                                    <button
+                                                                        type="button"
+                                                                        key={m}
+                                                                        onClick={() => {
+                                                                            addSavedModel(config, m);
+                                                                            setModelPickerOpen(false);
+                                                                            setModelSearch("");
+                                                                        }}
+                                                                        className="block w-full truncate px-3 py-2 text-left text-[13px] text-[var(--c-text)] hover:bg-[var(--c-input)]"
+                                                                    >
+                                                                        {m}
+                                                                    </button>
+                                                                ))}
+                                                                {filteredModels.length === 0 && (
+                                                                    <div className="px-3 py-2 text-[13px] text-[var(--c-text)] opacity-50">没有匹配的模型</div>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+                                            {normalizeSavedModels(config).length < MAX_SAVED_MODELS ? (
+                                                <div className="flex gap-2">
+                                                    <input
+                                                        type="text"
+                                                        value={modelDraft}
+                                                        onChange={(e) => setModelDraft(e.target.value)}
+                                                        onKeyDown={(e) => {
+                                                            if (e.key !== "Enter") return;
+                                                            e.preventDefault();
+                                                            addSavedModel(config, modelDraft);
+                                                        }}
+                                                        placeholder="输入模型名后回车保存"
+                                                        className="ui-input flex-1"
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => addSavedModel(config, modelDraft)}
+                                                        disabled={!modelDraft.trim()}
+                                                        className="ui-btn ui-btn-soft-action px-4"
+                                                    >
+                                                        添加
+                                                    </button>
+                                                </div>
+                                            ) : (
+                                                <span className="menu-desc ml-1">已保存 3 个模型，删除一个后可再添加。</span>
+                                            )}
                                         </div>
 
                                         <div className="flex gap-3 mt-1">

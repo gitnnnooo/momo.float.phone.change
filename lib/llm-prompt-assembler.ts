@@ -11,7 +11,7 @@ import { MacroEngine, postProcessTrim } from "./macro-engine";
 import type { RecentBlock, UnifiedRecentItem } from "./short-term-assembler";
 import { readDwellingLayoutCache } from "./dwelling-storage";
 import { formatDwellingContext } from "./dwelling-engine";
-import { matchesActiveTags } from "./content-tag-utils";
+import { getPromptScopeTagSets, isPromptScopeExplicitNone, matchesActiveTags, matchesAnyPromptScopeTagSet } from "./content-tag-utils";
 import { formatXiaohongshuShareForPrompt } from "./chat-share";
 import { stripStateAndInnerForPrompt } from "./prompt-sanitizer";
 import { formatPromptTimestamp, getPromptTimestampOptionsForTimeContext, resolvePromptTimeAware, type PromptTimestampOptions } from "./prompt-time";
@@ -27,6 +27,9 @@ export type LLMContentPart =
     | { type: "text"; text: string }
     | { type: "image_url"; image_url: { url: string; detail?: "low" | "high" | "auto" } };
 
+/** 合并消息里每一段注入内容的来源标记与正文，供提示词查看器单独展开条目 */
+export type PromptDebugEntry = { marker?: string; text: string };
+
 export type LLMMessage = {
     role: LLMMessageRole;
     content: string | LLMContentPart[];
@@ -40,6 +43,7 @@ export type LLMMessage = {
         depth?: number;
         order?: number;
         _fromHistory?: boolean;
+        entries?: PromptDebugEntry[];
     };
 };
 
@@ -297,6 +301,15 @@ function mergeMarkerText(base?: string, next?: string): string | undefined {
     return Array.from(new Set(parts)).join(" + ");
 }
 
+function debugEntryFor(marker: string | undefined, text: string): PromptDebugEntry[] | undefined {
+    return marker && text ? [{ marker, text }] : undefined;
+}
+
+function appendDebugEntries(base?: PromptDebugEntry[], next?: PromptDebugEntry[]): PromptDebugEntry[] | undefined {
+    if (!base?.length && !next?.length) return undefined;
+    return [...(base ?? []), ...(next ?? [])];
+}
+
 function resolveTimeAware(value?: boolean): boolean {
     return resolvePromptTimeAware(value);
 }
@@ -367,16 +380,6 @@ function buildProcessingOrder(preset: PresetConfig): Prompt[] {
     }
 
     return ordered;
-}
-
-// ── Helper: resolve effective tags for a prompt (new tags field > legacy featureTag + followUpOnly) ──
-function getPromptTags(p: Prompt): string[] | null {
-    if (p.tags && p.tags.length > 0) return p.tags;
-    // Backward compat: convert legacy fields
-    const legacy: string[] = [];
-    if (p.featureTag) legacy.push(p.featureTag);
-    if (p.followUpOnly) legacy.push("followup");
-    return legacy.length > 0 ? legacy : null;
 }
 
 // ── Helper: check if prompt is enabled (prompt_order overrides prompt.enabled) ──
@@ -766,8 +769,8 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
 
             // Tag-based filtering: entry's tags must ALL be present in activeTags
             if (filterEnabled && !p.marker) {
-                const entryTags = getPromptTags(p);
-                if (entryTags && !entryTags.every(t => activeTags.includes(t))) continue;
+                if (isPromptScopeExplicitNone(p)) continue;
+                if (!matchesAnyPromptScopeTagSet(getPromptScopeTagSets(p), activeTags)) continue;
             }
 
             if (p.marker) {
@@ -1099,13 +1102,17 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
                 toolCalls: b.toolCalls,
                 toolCallId: b.toolCallId,
                 name: b.toolName,
-                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory },
+                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory, entries: debugEntryFor(b.marker, processedText) },
             });
         } else if (canMerge && typeof finalPayload[finalPayload.length - 1].content === "string") {
             (finalPayload[finalPayload.length - 1].content as string) += "\n\n" + processedText;
             finalPayload[finalPayload.length - 1]._debugMeta = {
                 ...finalPayload[finalPayload.length - 1]._debugMeta,
                 marker: mergeMarkerText(finalPayload[finalPayload.length - 1]._debugMeta?.marker, b.marker),
+                entries: appendDebugEntries(
+                    finalPayload[finalPayload.length - 1]._debugMeta?.entries,
+                    debugEntryFor(b.marker, processedText),
+                ),
             };
         } else {
             finalPayload.push({
@@ -1116,7 +1123,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
                 toolCalls: b.toolCalls,
                 toolCallId: b.toolCallId,
                 name: b.toolName,
-                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory },
+                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory, entries: debugEntryFor(b.marker, processedText) },
             });
         }
     });
@@ -1138,20 +1145,21 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
             prev._debugMeta = {
                 ...prev._debugMeta,
                 marker: mergeMarkerText(prev._debugMeta?.marker, cur._debugMeta?.marker),
+                entries: appendDebugEntries(prev._debugMeta?.entries, cur._debugMeta?.entries),
             };
             finalPayload.splice(i, 1);
         }
     }
 
     if (appId === "chat" && activeTags.includes("text") && history.at(-1)?.sessionId) {
-        finalPayload.push({ role: "system", content: CHARACTER_LISTENING_INVITE_PROTOCOL, _debugMeta: { marker: "character_listening_invite" } });
+        finalPayload.push({ role: "system", content: CHARACTER_LISTENING_INVITE_PROTOCOL, _debugMeta: { marker: "character_listening_invite", entries: debugEntryFor("character_listening_invite", CHARACTER_LISTENING_INVITE_PROTOCOL) } });
     }
     const together = appId === "chat" ? (typeof listeningRoomPrompt === "function" ? listeningRoomPrompt(character.id, history.at(-1)?.sessionId) : "") : "";
     if (together || history.some(message => message.listeningContext || message.mediaType === "music_share" || message.mediaType === "music")) {
-        finalPayload.push({ role: "system", content: MUSIC_LISTENING_INSTRUCTION, _debugMeta: { marker: "music_listening" } });
+        finalPayload.push({ role: "system", content: MUSIC_LISTENING_INSTRUCTION, _debugMeta: { marker: "music_listening", entries: debugEntryFor("music_listening", MUSIC_LISTENING_INSTRUCTION) } });
     }
     if (appId === "chat" && together) {
-        finalPayload.push({ role: "system", content: together, _debugMeta: { marker: "listen_together" } });
+        finalPayload.push({ role: "system", content: together, _debugMeta: { marker: "listen_together", entries: debugEntryFor("listen_together", together) } });
     }
 
     return finalPayload;
@@ -2062,8 +2070,8 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
 
             if (!isPromptEnabled(p, preset!.prompt_order)) continue;
 
-            const gcTags = getPromptTags(p);
-            if (gcTags && !gcTags.every(t => activeTags.includes(t))) continue;
+            if (isPromptScopeExplicitNone(p)) continue;
+            if (!matchesAnyPromptScopeTagSet(getPromptScopeTagSets(p), activeTags)) continue;
 
             if (p.marker) {
                 // Skip markers (handled in <member> blocks or at group level)
@@ -2281,13 +2289,17 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
                 toolCalls: b.toolCalls,
                 toolCallId: b.toolCallId,
                 name: b.toolName,
-                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory },
+                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory, entries: debugEntryFor(b.marker, processedText) },
             });
         } else if (canMerge && typeof finalPayload[finalPayload.length - 1].content === "string") {
             (finalPayload[finalPayload.length - 1].content as string) += "\n\n" + processedText;
             finalPayload[finalPayload.length - 1]._debugMeta = {
                 ...finalPayload[finalPayload.length - 1]._debugMeta,
                 marker: mergeMarkerText(finalPayload[finalPayload.length - 1]._debugMeta?.marker, b.marker),
+                entries: appendDebugEntries(
+                    finalPayload[finalPayload.length - 1]._debugMeta?.entries,
+                    debugEntryFor(b.marker, processedText),
+                ),
             };
         } else {
             finalPayload.push({
@@ -2298,7 +2310,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
                 toolCalls: b.toolCalls,
                 toolCallId: b.toolCallId,
                 name: b.toolName,
-                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory },
+                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory, entries: debugEntryFor(b.marker, processedText) },
             });
         }
     });
@@ -2318,6 +2330,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
             prev._debugMeta = {
                 ...prev._debugMeta,
                 marker: mergeMarkerText(prev._debugMeta?.marker, cur._debugMeta?.marker),
+                entries: appendDebugEntries(prev._debugMeta?.entries, cur._debugMeta?.entries),
             };
             finalPayload.splice(i, 1);
         }

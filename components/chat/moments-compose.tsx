@@ -18,8 +18,7 @@ type Props = {
 
 export function MomentsCompose({ onClose, onPublished }: Props) {
     const [text, setText] = useState("");
-    const [photoAssetId, setPhotoAssetId] = useState<string | null>(null);
-    const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+    const [photos, setPhotos] = useState<{ assetId: string; previewUrl: string }[]>([]);
     const [photoDesc, setPhotoDesc] = useState("");
     const [location, setLocation] = useState("");
     const [locationDraft, setLocationDraft] = useState("");
@@ -43,6 +42,12 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
 
     const fileRef = useRef<HTMLInputElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
+    const previewUrlsRef = useRef<string[]>([]);
+
+    useEffect(() => () => {
+        previewUrlsRef.current.forEach(url => URL.revokeObjectURL(url));
+        previewUrlsRef.current = [];
+    }, []);
 
     const contacts = loadChatContacts();
     const chars = loadCharacters();
@@ -90,44 +95,66 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
     const handleImageSelect = () => fileRef.current?.click();
 
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        const img = new Image();
-        const objectUrl = URL.createObjectURL(file);
-        img.onload = () => {
-            const canvas = document.createElement("canvas");
-            const maxSize = 800;
-            let w = img.width, h = img.height;
-            if (w > maxSize || h > maxSize) {
-                if (w > h) { h = Math.round((h / w) * maxSize); w = maxSize; }
-                else { w = Math.round((w / h) * maxSize); h = maxSize; }
-            }
-            canvas.width = w;
-            canvas.height = h;
-            const ctx = canvas.getContext("2d");
-            if (!ctx) return;
-            ctx.drawImage(img, 0, 0, w, h);
-            canvas.toBlob(blob => {
-                URL.revokeObjectURL(objectUrl);
-                if (!blob) return;
-                // Preview from blob URL (no localStorage cost)
-                setPhotoPreview(URL.createObjectURL(blob));
-                // Persist to IndexedDB
-                saveChatImageToIndexedDB(blob).then(assetId => {
-                    setPhotoAssetId(assetId);
-                });
-            }, "image/jpeg", 0.8);
-        };
-        img.src = objectUrl;
+        const files = Array.from(e.target.files ?? []);
         e.target.value = "";
+        if (files.length === 0) return;
+        const remaining = Math.max(0, 9 - photos.length);
+        const picked = files.slice(0, remaining);
+        if (picked.length === 0) return;
+        Promise.all(picked.map(file => new Promise<{ assetId: string; previewUrl: string } | null>(resolve => {
+            const objectUrl = URL.createObjectURL(file);
+            const img = new Image();
+            img.onload = () => {
+                const canvas = document.createElement("canvas");
+                const maxSize = 800;
+                let w = img.width, h = img.height;
+                if (w > maxSize || h > maxSize) {
+                    if (w > h) { h = Math.round((h / w) * maxSize); w = maxSize; }
+                    else { w = Math.round((w / h) * maxSize); h = maxSize; }
+                }
+                canvas.width = w;
+                canvas.height = h;
+                const ctx = canvas.getContext("2d");
+                if (!ctx) {
+                    URL.revokeObjectURL(objectUrl);
+                    resolve(null);
+                    return;
+                }
+                ctx.drawImage(img, 0, 0, w, h);
+                canvas.toBlob(blob => {
+                    URL.revokeObjectURL(objectUrl);
+                    if (!blob) {
+                        resolve(null);
+                        return;
+                    }
+                    // Preview from blob URL (no localStorage cost)
+                    const previewUrl = URL.createObjectURL(blob);
+                    previewUrlsRef.current.push(previewUrl);
+                    // Persist to IndexedDB
+                    saveChatImageToIndexedDB(blob)
+                        .then(assetId => resolve({ assetId, previewUrl }))
+                        .catch(() => resolve(null));
+                }, "image/jpeg", 0.8);
+            };
+            img.onerror = () => {
+                URL.revokeObjectURL(objectUrl);
+                resolve(null);
+            };
+            img.src = objectUrl;
+        }))).then(results => {
+            const valid = results.filter((item): item is { assetId: string; previewUrl: string } => Boolean(item));
+            if (valid.length > 0) setPhotos(prev => [...prev, ...valid].slice(0, 9));
+        });
     };
 
-    const handleRemovePhoto = () => {
-        if (photoPreview) URL.revokeObjectURL(photoPreview);
-        setPhotoAssetId(null);
-        setPhotoPreview(null);
-        setPhotoDesc("");
-        if (fileRef.current) fileRef.current.value = "";
+    const handleRemovePhoto = (index: number) => {
+        const target = photos[index];
+        if (target) {
+            URL.revokeObjectURL(target.previewUrl);
+            previewUrlsRef.current = previewUrlsRef.current.filter(url => url !== target.previewUrl);
+        }
+        if (photos.length === 1) setPhotoDesc("");
+        setPhotos(prev => prev.filter((_, itemIndex) => itemIndex !== index));
     };
 
     const handleConfirmLocation = () => {
@@ -151,7 +178,7 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
     };
 
     const handlePublish = () => {
-        if (!text.trim()) return;
+        if (!text.trim() && photos.length === 0) return;
 
         // Build content with @mentions appended
         let content = text.trim();
@@ -169,13 +196,15 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
             .map(([k]) => k);
 
         const currentScope = loadChatScope();
+        const photoUrls = photos.map(photo => `asset://${photo.assetId}`);
         const post = addMomentPost({
             authorType: "user",
             authorId: "user",
             userIdentityId: currentScope.userIdentityId || resolveChatScopeUserIdentity()?.id,
             chatAccountId: currentScope.chatAccountId || undefined,
             content,
-            photoUrl: photoAssetId ? `asset://${photoAssetId}` : undefined,
+            photoUrl: photoUrls[0],
+            photoUrls: photoUrls.length > 0 ? photoUrls : undefined,
             photoDescription: photoDesc.trim() || undefined,
             visibility: visibleCharIds,
             location: location || undefined,
@@ -187,7 +216,7 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
         if (post) onPublished(post);
     };
 
-    const canPublish = text.trim().length > 0;
+    const canPublish = text.trim().length > 0 || photos.length > 0;
 
     // Get char name/avatar helpers
     const getCharName = (charId: string) => chars.find(c => c.id === charId)?.name ?? "未知";
@@ -228,12 +257,13 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
 
                     {/* Photo block */}
                     <div className="compose-media-grid">
-                        {photoPreview ? (
-                            <div className="compose-photo-block-preview">
-                                <img src={photoPreview} alt="" />
-                                <button onClick={handleRemovePhoto} className="ui-close-sm compose-photo-remove">×</button>
+                        {photos.map((photo, index) => (
+                            <div key={photo.assetId} className="compose-photo-block-preview">
+                                <img src={photo.previewUrl} alt="" />
+                                <button onClick={() => handleRemovePhoto(index)} className="ui-close-sm compose-photo-remove">×</button>
                             </div>
-                        ) : (
+                        ))}
+                        {photos.length < 9 && (
                             <button onClick={handleImageSelect} className="compose-photo-block">
                                 <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                                     <line x1="12" y1="5" x2="12" y2="19" />
@@ -242,7 +272,7 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
                             </button>
                         )}
                     </div>
-                    {!photoPreview && (
+                    {photos.length === 0 && (
                         <input
                             value={photoDesc || ""}
                             onChange={e => setPhotoDesc(e.target.value)}
@@ -251,7 +281,7 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
                             style={{ display: 'none' }} // Assuming mostly image flows for real, hidden to keep UI clean unless needed
                         />
                     )}
-                    <input ref={fileRef} type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
+                    <input ref={fileRef} type="file" accept="image/*" multiple onChange={handleFileChange} className="hidden" />
                 </div>
 
                 {/* ── Action Rows (Location, Mention, Visibility) ── */}

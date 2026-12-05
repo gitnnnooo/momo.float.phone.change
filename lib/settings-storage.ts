@@ -263,9 +263,22 @@ function normalizePresetPromptScope(prompt: Prompt): Prompt {
             ...(prompt.followUpOnly ? (prompt.featureTag ? ["followup"] : ["chat", "followup"]) : []),
         ];
     const normalizedTags = normalizePromptScopeTags(legacyTags);
+    const rawScopeTags = prompt.scopeTags;
+    const scopeTags: string[][] = [];
+    if (Array.isArray(rawScopeTags)) {
+        for (const raw of rawScopeTags) {
+            const normalized = normalizePromptScopeTags(raw);
+            if (normalized && !scopeTags.some(set => areTagsEqual(set, normalized))) scopeTags.push(normalized);
+        }
+    }
+    // 保留显式空数组（表示“取消全部范围/不注入”），与未设置的“通用”区分开
+    const normalizedScopeTags = Array.isArray(rawScopeTags)
+        ? (rawScopeTags.length === 0 ? [] : (scopeTags.length > 0 ? scopeTags : undefined))
+        : undefined;
     return {
         ...prompt,
         tags: normalizedTags,
+        scopeTags: normalizedScopeTags,
         featureTag: undefined,
         followUpOnly: undefined,
     };
@@ -799,14 +812,53 @@ function normalizeNovelAiPreset(preset: Partial<import("./settings-types").Novel
     };
 }
 
+function normalizePresetModels(model: string, models: unknown): string[] {
+    const list = Array.isArray(models)
+        ? [...new Set(models.filter((item): item is string => typeof item === "string").map(item => item.trim()).filter(Boolean))]
+        : [];
+    const active = model.trim();
+    if (active) {
+        const index = list.indexOf(active);
+        if (index === -1) list.unshift(active);
+        else if (index >= 3) {
+            list.splice(index, 1);
+            list.unshift(active);
+        }
+    }
+    return list.slice(0, 3);
+}
+
+/** 整理生图预设里保存的 Key：最多 5 个，按添加顺序，当前 apiKey 必须包含在内 */
+function normalizePresetApiKeys(apiKey: string, apiKeys: unknown): { name: string; key: string }[] {
+    const unique: { name: string; key: string }[] = [];
+    const rawList: unknown[] = Array.isArray(apiKeys) ? apiKeys : [];
+    for (const raw of rawList) {
+        if (!raw || typeof raw !== "object") continue;
+        const entry = raw as { name?: unknown; key?: unknown };
+        const key = typeof entry.key === "string" ? entry.key.trim() : "";
+        if (!key || unique.some(item => item.key === key)) continue;
+        const name = typeof entry.name === "string" ? entry.name.trim() : "";
+        unique.push({ name: name || `Key ${unique.length + 1}`, key });
+    }
+    const active = apiKey.trim();
+    if (active && !unique.some(item => item.key === active)) {
+        unique.push({ name: "默认", key: active });
+    }
+    return unique.slice(0, 5);
+}
+
 function normalizeOpenAiPreset(preset: Partial<OpenAiImagePreset> | null | undefined, index: number): OpenAiImagePreset {
+    const model = typeof preset?.model === "string" ? preset.model : DEFAULT_IMAGE_GENERATION_SETTINGS.model;
+    const apiKey = typeof preset?.apiKey === "string" ? preset.apiKey : "";
     return {
         id: typeof preset?.id === "string" && preset.id.trim() ? preset.id.trim() : `preset_openai_${Date.now()}_${index}`,
         name: typeof preset?.name === "string" && preset.name.trim() ? preset.name.trim() : "默认方案",
         requestMode: preset?.requestMode === "server" || preset?.requestMode === "direct" ? preset.requestMode : DEFAULT_IMAGE_GENERATION_SETTINGS.requestMode,
-        apiKey: typeof preset?.apiKey === "string" ? preset.apiKey : "",
+        apiKey,
+        apiKeys: normalizePresetApiKeys(apiKey, preset?.apiKeys),
         baseUrl: typeof preset?.baseUrl === "string" ? preset.baseUrl : DEFAULT_IMAGE_GENERATION_SETTINGS.baseUrl,
-        model: typeof preset?.model === "string" ? preset.model : DEFAULT_IMAGE_GENERATION_SETTINGS.model,
+        model,
+        models: normalizePresetModels(model, preset?.models),
         size: typeof preset?.size === "string" ? preset.size : DEFAULT_IMAGE_GENERATION_SETTINGS.size,
         quality: typeof preset?.quality === "string" ? preset.quality : DEFAULT_IMAGE_GENERATION_SETTINGS.quality,
         extraPrompt: typeof preset?.extraPrompt === "string" ? preset.extraPrompt : "",

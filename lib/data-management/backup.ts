@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import { downloadFile, type DownloadFileOptions } from "../download-utils";
+import { kvGet, kvRemove, kvSet } from "../kv-db";
 import { sha256BlobHex } from "../sha256-stream";
 import { createFavoriteExportTransform, type FavoriteExportEntity } from "../favorites-transfer";
 import { CLOUD_CREDENTIAL_KV_KEYS, DATA_MODULES } from "./modules";
@@ -531,6 +532,24 @@ export async function readBackupManifest(blob: Blob): Promise<BackupManifest> {
   return parseManifestFile(manifestFile);
 }
 
+/** 备份文件名前缀：留空时使用默认前缀 */
+export const BACKUP_FILE_PREFIX_KEY = "data-backup-file-prefix";
+export const DEFAULT_BACKUP_FILE_PREFIX = "ai-phone-backup";
+
+function sanitizeBackupFilePrefix(value: string): string {
+  return value.replace(/[\\/:*?"<>|]/g, "").trim();
+}
+
+export function loadBackupFilePrefix(): string {
+  return sanitizeBackupFilePrefix(kvGet(BACKUP_FILE_PREFIX_KEY) || "");
+}
+
+export function saveBackupFilePrefix(value: string): void {
+  const prefix = sanitizeBackupFilePrefix(value);
+  if (prefix) kvSet(BACKUP_FILE_PREFIX_KEY, prefix);
+  else kvRemove(BACKUP_FILE_PREFIX_KEY);
+}
+
 export async function downloadBackupBlob(blob: Blob, manifest: BackupManifest, options: DownloadFileOptions = {}): Promise<void> {
   const date = manifest.createdAt.replace(/[:.]/g, "-").slice(0, 19);
   const zipBlob = blob.type === "application/zip" ? blob : blob.slice(0, blob.size, "application/zip");
@@ -538,7 +557,7 @@ export async function downloadBackupBlob(blob: Blob, manifest: BackupManifest, o
   // lets the user select it for import (a custom .aiphone extension is greyed
   // out on iOS, which has no UTI for it). The backup is validated by the
   // manifest's format/version on import, not by the file extension.
-  await downloadFile(zipBlob, `ai-phone-backup-${date}.zip`, options);
+  await downloadFile(zipBlob, `${loadBackupFilePrefix() || DEFAULT_BACKUP_FILE_PREFIX}-${date}.zip`, options);
 }
 
 export async function importBackupBlob(blob: Blob, moduleIds?: DataModuleId[], options: ImportOptions = {}): Promise<ImportResult> {

@@ -1,4 +1,4 @@
-import type { LLMContentPart, LLMMessage } from "./llm-prompt-assembler";
+import type { LLMContentPart, LLMMessage, PromptDebugEntry } from "./llm-prompt-assembler";
 import type { ApiConfig, PresetConfig } from "./settings-types";
 import {
     buildChatCompletionsUrl,
@@ -28,17 +28,17 @@ export type LlmToolCall = {
 };
 
 export type LlmRequestMessage =
-    | { role: "system"; content: string | LLMContentPart[]; marker?: string }
-    | { role: "user"; content: string | LLMContentPart[]; marker?: string }
-    | { role: "assistant"; content: string; marker?: string; reasoning?: string; openRouterReasoningDetails?: unknown[]; toolCalls?: LlmToolCall[] }
-    | { role: "tool"; content: string; name: string; toolCallId: string; marker?: string };
+    | { role: "system"; content: string | LLMContentPart[]; marker?: string; entries?: PromptDebugEntry[] }
+    | { role: "user"; content: string | LLMContentPart[]; marker?: string; entries?: PromptDebugEntry[] }
+    | { role: "assistant"; content: string; marker?: string; entries?: PromptDebugEntry[]; reasoning?: string; openRouterReasoningDetails?: unknown[]; toolCalls?: LlmToolCall[] }
+    | { role: "tool"; content: string; name: string; toolCallId: string; marker?: string; entries?: PromptDebugEntry[] };
 
 export type LlmRequestPayload = {
     url: string;
     headers: Record<string, string>;
     body: Record<string, unknown>;
     providerKind: LlmProviderKind;
-    messagesForLog: { role: string; content: string | LLMContentPart[]; marker?: string }[];
+    messagesForLog: { role: string; content: string | LLMContentPart[]; marker?: string; entries?: PromptDebugEntry[] }[];
     /** 需要经本站 /api/llm-proxy 服务端转发（OpenCode 网关未开放浏览器 CORS 时置 true） */
     serverProxy?: boolean;
 };
@@ -80,6 +80,7 @@ export type LlmDebugMessage = {
     role: string;
     content: string | LLMContentPart[];
     marker?: string;
+    entries?: PromptDebugEntry[];
 };
 
 export function nativeToolProtocolForConfig(config: ApiConfig): NativeToolProtocol | null {
@@ -105,6 +106,7 @@ export function toLlmRequestMessages(messages: LLMMessage[]): LlmRequestMessage[
                 name: message.name || "",
                 toolCallId: message.toolCallId || "",
                 marker: message._debugMeta?.marker,
+                entries: message._debugMeta?.entries,
             };
         }
         const role = message.role;
@@ -113,6 +115,7 @@ export function toLlmRequestMessages(messages: LLMMessage[]): LlmRequestMessage[
                 role,
                 content: typeof message.content === "string" ? message.content : textFromContent(message.content),
                 marker: message._debugMeta?.marker,
+                entries: message._debugMeta?.entries,
                 reasoning: message.reasoning,
                 openRouterReasoningDetails: message.openRouterReasoningDetails,
                 toolCalls: message.toolCalls,
@@ -122,6 +125,7 @@ export function toLlmRequestMessages(messages: LLMMessage[]): LlmRequestMessage[
             role,
             content: message.content,
             marker: message._debugMeta?.marker,
+            entries: message._debugMeta?.entries,
         } as LlmRequestMessage;
     });
 }
@@ -433,6 +437,7 @@ export function debugMessagesFromRequest(request: LlmRequestPayload): LlmDebugMe
             role: String(item.role ?? ""),
             content: debugOpenAIMessageContent(item),
             marker: request.messagesForLog[index]?.marker,
+            entries: request.messagesForLog[index]?.entries,
         };
     });
 }
@@ -954,11 +959,13 @@ function objectArgs(value: unknown): Record<string, unknown> {
     throw new Error("工具参数必须是 JSON object。");
 }
 
-function messageForLog(message: LlmRequestMessage): { role: string; content: string | LLMContentPart[]; marker?: string } {
+function messageForLog(message: LlmRequestMessage): { role: string; content: string | LLMContentPart[]; marker?: string; entries?: PromptDebugEntry[] } {
     if (message.role === "tool") {
         return {
             role: "tool",
             content: `[${message.name} result tool_call_id="${message.toolCallId}"]\n${message.content}`,
+            marker: message.marker,
+            entries: message.entries,
         };
     }
     if (message.role === "assistant" && message.toolCalls?.length) {
@@ -970,11 +977,13 @@ function messageForLog(message: LlmRequestMessage): { role: string; content: str
             role: message.role,
             content: [content, toolCallText].filter(Boolean).join("\n"),
             marker: message.marker,
+            entries: message.entries,
         };
     }
     return {
         role: message.role,
         content: message.content,
         marker: message.marker,
+        entries: message.entries,
     };
 }

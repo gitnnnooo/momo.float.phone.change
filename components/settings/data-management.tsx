@@ -45,11 +45,14 @@ import { CloudDownload } from "lucide-react";
 import {
   clearModules,
   createBackupBlob,
+  DEFAULT_BACKUP_FILE_PREFIX,
   downloadBackupBlob,
   formatBytes,
   importBackupBlob,
   inspectData,
+  loadBackupFilePrefix,
   readBackupManifest,
+  saveBackupFilePrefix,
 } from "@/lib/data-management/backup";
 import {
   cleanupOrphanThemeAssets,
@@ -353,6 +356,7 @@ export function DataManagement({ onNotice }: DataManagementProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [persisted, setPersisted] = useState<boolean | null>(null);
   const [persistSupported, setPersistSupported] = useState(false);
+  const [backupFilePrefix, setBackupFilePrefix] = useState<string>(() => loadBackupFilePrefix());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [cloudConfig, setCloudConfig] = useState<CloudBackupConfig>(DEFAULT_CLOUD_BACKUP_CONFIG);
@@ -845,6 +849,26 @@ export function DataManagement({ onNotice }: DataManagementProps) {
               onChange={setSelectedExportModules}
               ariaLabel="选择导出模块"
             />
+          </div>
+          <div className="menu-item data-readonly-item">
+            <div className="menu-label-group">
+              <span className="menu-label">备份文件名前缀</span>
+              <span className="menu-desc">导出文件名为「前缀-时间.zip」，留空使用 {DEFAULT_BACKUP_FILE_PREFIX}</span>
+            </div>
+            <div className="menu-right">
+              <input
+                type="text"
+                className="ui-input ts-12"
+                style={{ width: 150, padding: "4px 8px" }}
+                value={backupFilePrefix}
+                placeholder={DEFAULT_BACKUP_FILE_PREFIX}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setBackupFilePrefix(next);
+                  saveBackupFilePrefix(next);
+                }}
+              />
+            </div>
           </div>
           <div className="data-menu-actions">
             <button type="button" className={`ui-btn ui-btn-primary ${busy === "导出中" ? "is-busy" : ""}`} onClick={() => handleExport(selectedExportModules)} disabled={Boolean(busy)}>

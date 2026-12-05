@@ -4,6 +4,7 @@ import { useState } from "react";
 import { loadChatContacts, loadChatSessions, resolveChatCharacterAvatar } from "@/lib/chat-storage";
 import type { ChatSession } from "@/lib/chat-storage";
 import { loadCharacters } from "@/lib/character-storage";
+import { loadCharacterWorldGroups } from "@/lib/character-world-storage";
 import { characterMatchesChatScope, resolveChatScopeUserIdentity } from "@/lib/chat-scope-storage";
 import { Character } from "@/lib/character-types";
 import { Input } from "@/components/ui/form";
@@ -25,9 +26,23 @@ export function GroupCreateModal({ onClose, onCreate, onOpenExistingGroup }: Gro
     const contacts = loadChatContacts();
     const chars = loadCharacters();
 
+    // 待选角色按世界分组排列：同一个世界的角色排在一起，世界之间按世界列表顺序
+    const worldGroups = loadCharacterWorldGroups();
+    const worldOrder = new Map<string, number>();
+    const characterWorld = new Map<string, string>();
+    worldGroups.forEach((group, index) => {
+        worldOrder.set(group.id, index);
+        group.memberIds.forEach(id => characterWorld.set(id, group.id));
+    });
+
     const enriched = contacts
         .map(c => ({ ...c, char: chars.find(ch => ch.id === c.characterId) }))
         .filter(c => c.char && characterMatchesChatScope(c.characterId)) as (typeof contacts[number] & { char: Character })[];
+    enriched.sort((a, b) => {
+        const aOrder = worldOrder.get(characterWorld.get(a.characterId) ?? "") ?? Number.MAX_SAFE_INTEGER;
+        const bOrder = worldOrder.get(characterWorld.get(b.characterId) ?? "") ?? Number.MAX_SAFE_INTEGER;
+        return aOrder - bOrder;
+    });
 
     const toggle = (id: string) => {
         setSelectedIds(prev => {

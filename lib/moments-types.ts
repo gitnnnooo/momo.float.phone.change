@@ -10,7 +10,9 @@ export type MomentPost = {
     /** 用户通过聊天小号发布时记录小号作用域；缺省表示主号。 */
     chatAccountId?: string;
     content: string;
-    photoUrl?: string;              // user-uploaded base64 image
+    photoUrl?: string;              // user-uploaded base64 image（多图时为首图，兼容旧逻辑）
+    /** 用户一次上传的多张图片（最多 9 张），photoUrl 保留首图以兼容旧功能 */
+    photoUrls?: string[];
     photoDescription?: string;      // AI-generated photo description (for placeholder rendering)
     photoUseReferenceImage?: boolean; // AI-generated photo should use character reference image
     /** Permission to use the bound user's reference if the model-authored description includes the user. */
