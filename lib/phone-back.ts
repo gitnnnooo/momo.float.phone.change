@@ -47,6 +47,25 @@ export function isRecentSidebarTouch(): boolean {
   return Date.now() - lastSidebarTouchAt <= SIDEBAR_TOUCH_IGNORE_MS;
 }
 
+/** 沙箱应用（iframe）内部的返回处理。宿主 DOM 看不到 iframe 里的返回按钮，
+ *  所以应用打开时先问一次它能否自行返回上一级。 */
+type AppBackRequester = () => Promise<boolean>;
+let appBackRequester: AppBackRequester | null = null;
+
+export function registerAppBackRequester(requester: AppBackRequester | null) {
+  appBackRequester = requester;
+}
+
+/** @returns true 表示应用已自行消费（返回上一级），false 表示需要宿主退回桌面 */
+export async function requestAppBack(): Promise<boolean> {
+  if (!appBackRequester) return false;
+  try {
+    return (await appBackRequester()) === true;
+  } catch {
+    return false;
+  }
+}
+
 /** 元素当前是否真正可见（display:none 的常驻隐藏页面会被排除） */
 function isVisible(element: HTMLElement): boolean {
   if (element.hasAttribute("disabled")) return false;

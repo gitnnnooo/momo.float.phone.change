@@ -50,7 +50,7 @@ import { CoCreateApp } from "@/components/cocreate/cocreate-app";
 import { AppMarketApp } from "@/components/app-market/app-market-app";
 import { CustomAppRunner } from "@/components/app-market/custom-app-runner";
 import { hydrateKvDb, kvGet, kvSet, kvRemove, kvKeysWithPrefix } from "@/lib/kv-db";
-import { installEdgeBackGesture, isRecentSidebarTouch, resolveAndTriggerBack } from "@/lib/phone-back";
+import { installEdgeBackGesture, isRecentSidebarTouch, requestAppBack, resolveAndTriggerBack } from "@/lib/phone-back";
 import { deleteDatabase } from "@/lib/data-management/idb";
 import { hydrateStoryStorage } from "@/lib/story-storage";
 import { hydrateMomentsStorage } from "@/lib/moments-storage";
@@ -4112,7 +4112,11 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     const root = shellRef.current;
     if (!root) return;
     return installEdgeBackGesture(root, () => {
-      if (!resolveAndTriggerBack(root)) closeActiveAppFromBackRef.current();
+      if (resolveAndTriggerBack(root)) return;
+      // 沙箱应用内部页面（如论坛帖子详情）看不到返回按钮，先问应用能否自行返回
+      void requestAppBack().then(handled => {
+        if (!handled) closeActiveAppFromBackRef.current();
+      });
     });
   }, [activeApp]);
 
@@ -4171,8 +4175,13 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       if (activeAppRef.current) {
         // 应用内：先关弹层/返回子页，否则退回桌面；之后恢复哨兵给下一次返回
         desktopBackAtRef.current = 0;
-        if (!resolveAndTriggerBack(root)) closeActiveAppFromBackRef.current();
+        const hostHandled = resolveAndTriggerBack(root);
         restoreSentinel();
+        if (hostHandled) return;
+        // 沙箱应用的子页面在 iframe 内，宿主看不到其返回按钮，交给应用自行处理
+        void requestAppBack().then(handled => {
+          if (!handled) closeActiveAppFromBackRef.current();
+        });
         return;
       }
 

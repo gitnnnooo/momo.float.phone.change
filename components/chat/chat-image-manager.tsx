@@ -343,48 +343,64 @@ export function ChatImageManager({ onBack }: { onBack: () => void }) {
 
             {preview && (
                 <div
-                    className="fixed inset-0 z-[220] flex flex-col bg-black/85"
-                    style={{ WebkitBackdropFilter: "blur(6px)", backdropFilter: "blur(6px)" }}
+                    className="fixed inset-0 z-[220] flex items-center justify-center bg-black/60 px-[18px] py-6"
+                    style={{ WebkitBackdropFilter: "blur(3px)", backdropFilter: "blur(3px)" }}
                     onClick={() => setPreviewId(null)}
                 >
-                    <div className="flex items-center justify-between px-4 py-3 text-white" onClick={event => event.stopPropagation()}>
-                        <div className="flex min-w-0 flex-col">
-                            <span className="ts-13 font-semibold">{SOURCE_LABELS[preview.source]} · {preview.contextLabel}</span>
-                            <span className="ts-11 opacity-70">
-                                {[preview.detailLabel, formatDate(preview.createdAt)].filter(Boolean).join(" · ")}
-                            </span>
-                        </div>
-                        <button type="button" className="p-2 text-white/80" aria-label="关闭" onClick={() => setPreviewId(null)}>
-                            <X size={20} />
-                        </button>
-                    </div>
-
-                    <div className="flex flex-1 items-center justify-center overflow-hidden px-4" onClick={event => event.stopPropagation()}>
+                    {/* 半屏浮层：信息与按钮叠在图片上 */}
+                    <div
+                        className="relative max-w-full overflow-hidden rounded-2xl bg-[#141414] shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
+                        onClick={event => event.stopPropagation()}
+                    >
                         {previewSrc ? (
-                            <img src={previewSrc} alt="" className="max-h-full max-w-full rounded-lg object-contain" />
+                            <img
+                                src={previewSrc}
+                                alt=""
+                                className="block h-auto w-auto object-contain"
+                                style={{ maxWidth: "min(86vw, 430px)", maxHeight: "52vh" }}
+                            />
                         ) : (
-                            <span className="ts-13 text-white/60">图片加载中…</span>
+                            <span className="block px-[72px] py-[58px] ts-12 text-white/60">图片加载中…</span>
                         )}
-                    </div>
 
-                    <div className="flex items-center justify-center gap-3 px-4 py-5" onClick={event => event.stopPropagation()}>
-                        <button
-                            type="button"
-                            className="flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 ts-13 font-semibold text-white disabled:opacity-40"
-                            disabled={!previewSrc}
-                            onClick={() => previewSrc && downloadImage(preview, previewSrc)}
-                        >
-                            <Download size={16} />
-                            下载
-                        </button>
-                        <button
-                            type="button"
-                            className="flex items-center gap-1.5 rounded-full bg-[#ff3b30]/85 px-4 py-2 ts-13 font-semibold text-white"
-                            onClick={() => setPendingDelete(preview)}
-                        >
-                            <Trash2 size={16} />
-                            删除
-                        </button>
+                        <div className="absolute inset-x-0 top-0 z-[2] flex items-start justify-between gap-2 bg-gradient-to-b from-black/70 to-transparent px-3 pb-[22px] pt-[10px]">
+                            <div className="flex min-w-0 flex-col gap-0.5">
+                                <span className="ts-11 font-semibold text-white">
+                                    {SOURCE_LABELS[preview.source]} · {preview.contextLabel}
+                                </span>
+                                <span className="text-[9.5px] text-white/70">
+                                    {[preview.detailLabel, formatDate(preview.createdAt)].filter(Boolean).join(" · ")}
+                                </span>
+                            </div>
+                            <button
+                                type="button"
+                                className="min-h-0 shrink-0 p-1 text-white/90"
+                                aria-label="关闭"
+                                onClick={() => setPreviewId(null)}
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <div className="absolute inset-x-0 bottom-0 z-[2] flex items-center justify-center gap-5 bg-gradient-to-t from-black/70 to-transparent px-3.5 pb-3 pt-5">
+                            <button
+                                type="button"
+                                className="flex min-h-0 items-center gap-1 border-0 bg-transparent p-[2px] ts-11 font-semibold text-white/95 disabled:opacity-40"
+                                disabled={!previewSrc}
+                                onClick={() => previewSrc && downloadImage(preview, previewSrc)}
+                            >
+                                <Download size={13} />
+                                下载
+                            </button>
+                            <button
+                                type="button"
+                                className="flex min-h-0 items-center gap-1 border-0 bg-transparent p-[2px] ts-11 font-semibold text-[#ff8078]"
+                                onClick={() => setPendingDelete(preview)}
+                            >
+                                <Trash2 size={13} />
+                                删除
+                            </button>
+                        </div>
                     </div>
                 </div>
             )}

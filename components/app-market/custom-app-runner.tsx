@@ -16,6 +16,7 @@ import { registerCustomAppToolExecutor, type CustomAppToolExecutorPayload } from
 import { updateInstalledCustomAppFromMarket } from "@/lib/custom-app-market-update";
 import { loadCharacters } from "@/lib/character-storage";
 import { hydrateKvDb } from "@/lib/kv-db";
+import { registerAppBackRequester } from "@/lib/phone-back";
 import { ensureSettingsStorageHydrated } from "@/lib/settings-storage";
 import { getPwaHostedSafeArea, PWA_DISPLAY_MODE_CHANGED_EVENT } from "@/lib/pwa-display-mode";
 import {
@@ -284,6 +285,21 @@ html, body { min-height: 100%; }
       root.style.setProperty('--ai-phone-app-bar-clear-left', String(safeArea.barClearLeft || '0px'));
       root.style.setProperty('--ai-phone-app-bar-clear-right', String(safeArea.barClearRight || '0px'));
       window.dispatchEvent(new CustomEvent('aiphone:safe-area-change', { detail: safeArea }));
+      return;
+    }
+    if (data.type === 'app.back') {
+      // 宿主侧边滑动/浏览器返回到达应用：由应用先决定能否返回上一级，
+      // 通过 aiphone:back 事件询问，preventDefault 表示已自行处理。
+      var backEvent = null;
+      var handled = false;
+      try {
+        backEvent = new CustomEvent('aiphone:back', { cancelable: true });
+        document.dispatchEvent(backEvent);
+        handled = backEvent.defaultPrevented === true;
+      } catch (err) {
+        handled = false;
+      }
+      parent.postMessage({ source:'ai-phone-custom-app-frame', type:'back.result', frameId:frameId, appId:appId, backRequestId:data.backRequestId, handled:handled }, '*');
       return;
     }
     if (data.type === 'tool.invoke' && data.toolRequestId) {
@@ -866,6 +882,7 @@ export function CustomAppRunner({
   onBackgroundToolComplete,
 }: CustomAppRunnerProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const pendingBackRequestsRef = useRef<Map<string, (handled: boolean) => void>>(new Map());
   const subscribedEventsRef = useRef<Set<string>>(new Set());
   const geoWatchIdRef = useRef<number | null>(null);
   const backgroundEventSentRef = useRef(false);
@@ -2123,6 +2140,15 @@ export function CustomAppRunner({
         else pending.reject(new Error(String(record.error ?? "AiPhone tool failed")));
         return;
       }
+      if (record.type === "back.result") {
+        const backRequestId = String(record.backRequestId ?? "");
+        const resolveBack = pendingBackRequestsRef.current.get(backRequestId);
+        if (resolveBack) {
+          pendingBackRequestsRef.current.delete(backRequestId);
+          resolveBack(record.handled === true);
+        }
+        return;
+      }
       if (record.type !== "request") return;
       const requestId = String(record.requestId ?? "");
       const action = String(record.action ?? "");
@@ -2137,6 +2163,31 @@ export function CustomAppRunner({
       window.removeEventListener("message", handleMessage);
     };
   }, [app, backgroundEvent, completeBackgroundEvent, frameId, handleBridgeRequest, isBackgroundRunner, postResponse]);
+
+  // 把「应用内返回」能力注册给手机外壳：宿主侧边滑动/浏览器返回先问应用能否返回上一级
+  useEffect(() => {
+    if (isBackgroundRunner || embedded) return;
+    registerAppBackRequester(() => {
+      const frame = iframeRef.current?.contentWindow;
+      if (!frame) return Promise.resolve(false);
+      return new Promise<boolean>(resolve => {
+        const backRequestId = `back_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+        const timer = window.setTimeout(() => {
+          pendingBackRequestsRef.current.delete(backRequestId);
+          resolve(false);
+        }, 220);
+        pendingBackRequestsRef.current.set(backRequestId, (handled) => {
+          window.clearTimeout(timer);
+          resolve(handled);
+        });
+        frame.postMessage({ source: "ai-phone-custom-app-host", type: "app.back", frameId, backRequestId }, "*");
+      });
+    });
+    return () => {
+      registerAppBackRequester(null);
+      pendingBackRequestsRef.current.clear();
+    };
+  }, [frameId, isBackgroundRunner, embedded]);
 
   // 换应用/重开 iframe 时清掉上一次的失败态
   useEffect(() => { setFrameFailure(null); }, [srcDoc]);

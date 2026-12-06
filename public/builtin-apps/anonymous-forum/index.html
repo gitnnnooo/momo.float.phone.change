@@ -678,6 +678,7 @@
   .floor { padding: 14px 24px 14px; border-top: 1px solid #f1f2f4; }
   .floor .fh { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
   .floor-foot .foot-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .floor-foot .foot-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
   .floor-foot .fno { font-weight: 700; color: #9ca3af; }
   .badge-op { background: #111111; color: #ffffff; font-size: 11px; font-weight: 700; border-radius: 6px; padding: 2px 7px; }
   .badge-me { background: #e4e4e7; color: #111111; font-size: 11px; font-weight: 700; border-radius: 6px; padding: 2px 7px; }
@@ -687,9 +688,9 @@
   .floor { position: relative; user-select: none; -webkit-user-select: none; transition: background .15s ease; }
   .floor.pressed { background: #eef2f6; }
   .floor-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; font-size: 13px; color: #9ca3af; }
-  .floor .like { display: flex; align-items: center; gap: 5px; color: #9ca3af; font-size: 13px; }
-  .floor .like svg { width: 15px; height: 15px; display: block; flex-shrink: 0; }
-  .floor-quote-btn { border: 0; background: none; color: #71717a; font-size: 12px; font-weight: 700; padding: 3px 6px; min-height: 0; cursor: pointer; border-radius: 6px; margin-left: auto; display: inline-flex; align-items: center; justify-content: center; }
+  .floor .like { display: flex; align-items: center; gap: 5px; color: #9ca3af; font-size: 13px; line-height: 1; }
+  .floor .like svg { width: 13px; height: 13px; display: block; flex-shrink: 0; }
+  .floor-quote-btn { border: 0; background: none; color: #9ca3af; font-size: 12px; font-weight: 700; padding: 0 4px; height: 15px; min-height: 0; cursor: pointer; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; }
   .floor-quote-btn svg { width: 15px; height: 15px; display: block; }
   .floor-quote-btn:active { background: #e4e4e7; color: #111111; }
   .quote-preview-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #f4f4f5; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; margin-bottom: 8px; font-size: 12px; color: #52525b; }
@@ -959,6 +960,137 @@
     color: var(--sub);
     background: #f4f4f5;
   }
+  /* ═══ 图片管理 ═══ */
+  #viewPhotoManager .vhead {
+    background: #fff; border-bottom: 1px solid var(--line);
+    padding: calc(var(--ai-phone-app-safe-top, 88px) - 30px) 16px 12px;
+    display: flex; align-items: center; gap: 6px;
+  }
+  #viewPhotoManager .vhead .back {
+    border: 0; background: none; font-size: 24px; color: var(--ink);
+    padding: 0 10px 2px 0; min-height: 0;
+  }
+  #viewPhotoManager .vhead .ht {
+    flex: 1; min-width: 0; text-align: center;
+    font-size: 17px; font-weight: 800; color: var(--ink);
+  }
+  .pm-cleanup-wrap { position: relative; flex: none; }
+  .pm-trash {
+    border: 0; background: none; padding: 6px;
+    min-height: 0; border-radius: 10px; color: var(--ink);
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .pm-trash svg { width: 20px; height: 20px; display: block; }
+  .pm-cleanup-menu {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
+    min-width: 150px; padding: 8px 6px 6px;
+    background: rgba(250, 248, 245, .97);
+    border: 1px solid rgba(0,0,0,.08); border-radius: 14px;
+    box-shadow: 0 12px 28px rgba(0,0,0,.16);
+    display: flex; flex-direction: column;
+  }
+  .pm-cleanup-title {
+    padding: 4px 10px 8px; text-align: center;
+    color: var(--sub); font-size: 11px; font-weight: 700;
+  }
+  .pm-cleanup-menu button {
+    border: 0; background: none; min-height: 0;
+    padding: 10px 12px; border-radius: 9px;
+    color: #6b7280; font-size: 12.5px; font-weight: 600; text-align: center;
+  }
+  .pm-cleanup-menu button:active { background: rgba(0,0,0,.05); }
+  .pm-filter-row {
+    flex: none; display: flex; gap: 8px; overflow-x: auto;
+    padding: 12px 14px 8px;
+  }
+  .pm-filter {
+    flex: none; height: 30px; min-height: 0; padding: 0 12px;
+    border: 1px solid var(--line); border-radius: 999px;
+    background: #fff; color: var(--ink);
+    font-size: 11.5px; font-weight: 700;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .pm-filter.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .pm-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+    padding: 0 14px calc(var(--safe-bottom) + 20px);
+  }
+  .pm-cell {
+    position: relative; display: block; width: 100%; aspect-ratio: 1 / 1;
+    padding: 0; border: 0; min-height: 0; overflow: hidden;
+    border-radius: 10px; background: #eceff3; cursor: pointer;
+  }
+  .pm-cell img {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; display: block;
+  }
+  .pm-cell .pm-src {
+    position: absolute; top: 5px; left: 5px; z-index: 2;
+    padding: 2px 6px; border-radius: 999px; line-height: 1.35;
+    background: rgba(17,17,17,.6); color: #fff;
+    font-size: 9.5px; font-weight: 700;
+  }
+  .pm-empty {
+    grid-column: 1 / -1; padding: 64px 0 40px;
+    text-align: center; color: var(--sub); font-size: 12px;
+  }
+  /* 图片查看层：半屏浮层，信息与按钮叠在图片上 */
+  .photo-mgr-preview {
+    position: fixed; inset: 0; z-index: 220;
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px 18px;
+    background: rgba(0,0,0,.58); color: #fff;
+    -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+  }
+  .pmp-card {
+    position: relative; max-width: 100%;
+    border-radius: 16px; overflow: hidden;
+    background: #141414;
+    box-shadow: 0 18px 48px rgba(0,0,0,.45);
+  }
+  .pmp-card img {
+    display: block; width: auto; height: auto;
+    max-width: min(86vw, 430px); max-height: 52vh;
+    object-fit: contain;
+  }
+  .pmp-loading {
+    display: block; padding: 58px 72px;
+    font-size: 12px; color: rgba(255,255,255,.62);
+  }
+  .pmp-top {
+    position: absolute; top: 0; left: 0; right: 0; z-index: 2;
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: 8px; padding: 10px 12px 22px;
+    background: linear-gradient(to bottom, rgba(0,0,0,.72), rgba(0,0,0,0));
+  }
+  .pmp-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .pmp-title {
+    font-size: 11px; font-weight: 700; line-height: 1.4;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .pmp-sub { font-size: 9.5px; color: rgba(255,255,255,.7); }
+  .pmp-close {
+    flex: none; border: 0; background: none; color: rgba(255,255,255,.9);
+    font-size: 22px; line-height: 1; padding: 0 4px; min-height: 0;
+  }
+  .pmp-acts {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 2;
+    display: flex; align-items: center; justify-content: center; gap: 20px;
+    padding: 20px 14px 12px;
+    background: linear-gradient(to top, rgba(0,0,0,.72), rgba(0,0,0,0));
+  }
+  .pmp-btn {
+    display: inline-flex; align-items: center; gap: 4px;
+    border: 0; background: none; min-height: 0;
+    padding: 2px 3px; font-size: 11px; font-weight: 600;
+    color: rgba(255,255,255,.94);
+    text-shadow: 0 1px 3px rgba(0,0,0,.6);
+  }
+  .pmp-btn.danger { color: #ff8078; }
+  .pmp-btn:active { opacity: .7; }
+  .pmp-btn:disabled { opacity: .4; }
+  .pmp-btn svg { width: 13px; height: 13px; display: block; }
+
   .photo-lightbox {
     position: fixed;
     inset: 0;
@@ -1637,6 +1769,65 @@
 
           </div>
         </div>
+        <div class="card">
+          <h3>媒体</h3>
+          <div class="acc-list">
+            <div class="acc-item" data-acc="photos">
+              <button class="acc-head" type="button" data-acc="photos">
+                <span>图片管理</span>
+                <span class="acc-val" id="minePhotoCountVal">0 张</span>
+                <span class="acc-arrow">›</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ 图片管理页面 ═══ -->
+<div class="view hidden" id="viewPhotoManager">
+  <div class="vhead">
+    <button class="back" id="btnPhotoManagerBack" type="button" aria-label="返回">‹</button>
+    <div class="ht">图片管理</div>
+    <div class="pm-cleanup-wrap">
+      <button class="pm-trash" id="btnPhotoManagerDelete" type="button" aria-label="清理图片" aria-haspopup="menu">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg>
+      </button>
+      <div class="pm-cleanup-menu hidden" id="photoManagerCleanupMenu" role="menu">
+        <div class="pm-cleanup-title">清理图片</div>
+        <button type="button" role="menuitem" data-days="1">保留最近 1 天</button>
+        <button type="button" role="menuitem" data-days="7">保留最近 7 天</button>
+        <button type="button" role="menuitem" data-days="15">保留最近 15 天</button>
+        <button type="button" role="menuitem" data-days="30">保留最近 30 天</button>
+      </div>
+    </div>
+  </div>
+  <div class="pm-filter-row" id="photoManagerFilters"></div>
+  <div class="vscroll">
+    <div class="pm-grid" id="photoManagerGrid"></div>
+  </div>
+  <div class="photo-mgr-preview hidden" id="photoManagerPreview">
+    <div class="pmp-card">
+      <span class="pmp-loading" id="pmpLoading">图片加载中…</span>
+      <img id="pmpImg" alt="帖子配图" class="hidden" />
+      <div class="pmp-top">
+        <div class="pmp-meta">
+          <div class="pmp-title" id="pmpTitle">帖子配图</div>
+          <div class="pmp-sub" id="pmpSub"></div>
+        </div>
+        <button class="pmp-close" id="pmpClose" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="pmp-acts">
+        <button class="pmp-btn" id="pmpDownload" type="button" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>
+          下载
+        </button>
+        <button class="pmp-btn danger" id="pmpDelete" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg>
+          删除
+        </button>
       </div>
     </div>
   </div>
@@ -1699,6 +1890,9 @@
 </nav>
 
 <div class="scroll-nav-btns" id="scrollNavBtns" aria-label="快速滚动">
+  <button class="scroll-nav-btn" id="btnScrollBack" type="button" aria-label="返回上一级" title="返回上一级">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+  </button>
   <button class="scroll-nav-btn" id="btnScrollTop" type="button" aria-label="回到顶部" title="回到顶部">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
   </button>
@@ -1820,9 +2014,9 @@
   var STAR_ON_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3H7a2 2 0 0 0-2 2v16l7-3 7 3V5a2 2 0 0 0-2-2z"/></svg>';
   var TRASH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
   var MORE_DOTS_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>';
-  var LIKE_THUMB_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>';
-  // 楼层引用箭：朝右的回复箭头（尖端在右侧）
-  var QUOTE_ARROW_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>';
+  var LIKE_HEART_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>';
+  // 楼层引用图标：左侧竖线 + 两条横线（引用块）
+  var QUOTE_ARROW_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6v12"/><path d="M9 9h10"/><path d="M9 15h7"/></svg>';
 
   var BOARD_CONFIG = {
     all: { name: "全部", desc: "浏览论坛全区的所有精彩帖子" },
@@ -1871,7 +2065,7 @@
     $("busy").classList.toggle("hidden", !on);
   }
   function show(id) {
-    ["viewHome", "viewSetup", "viewForum", "viewChat", "viewUserPost", "viewDmList", "viewDmChat", "viewCircles", "viewMine", "viewAddBoard", "viewCharProfile"].forEach(function (v) {
+    ["viewHome", "viewSetup", "viewForum", "viewChat", "viewUserPost", "viewDmList", "viewDmChat", "viewCircles", "viewMine", "viewAddBoard", "viewCharProfile", "viewPhotoManager"].forEach(function (v) {
       var el = $(v);
       if (el) el.classList.toggle("hidden", v !== id);
     });
@@ -2257,6 +2451,13 @@
           quote: res.quote || 0,
           text: ""
         };
+        continue;
+      }
+
+      // 兼容模型把「引用=X」单独写成一行（没有跟在 @楼 行末）的情况
+      var quoteOnly = line.replace(/[。，,、;；]+$/, "").match(/^引用(?:楼层)?\s*[:：=]?\s*第?\s*(\d+)\s*楼?$/);
+      if (quoteOnly) {
+        if (cur) cur.quote = parseInt(quoteOnly[1], 10) || 0;
         continue;
       }
 
@@ -3950,7 +4151,7 @@
           "【必须严格遵守的排版与输出协议】：\n" +
           "1. 第一行输出：@标题 帖子标题（若标题为外语，格式为：@标题 外语标题|中文翻译）\n" +
           "2. 首楼输出：@楼 谁=楼主 赞=0，换行写主帖（若主帖正文为外语，同样必须按“外语|中文翻译”附上中文翻译，不可漏翻）；\n" +
-          "3. 随后回帖使用：@楼 谁=路人 赞=45（可带 引用=X，楼主回复带 谁=楼主）；\n" +
+          "3. 随后回帖使用：@楼 谁=路人 赞=45，引用某楼时把「引用=楼层号」写在同一行（如 @6楼 谁=路人 赞=45 引用=3），绝对不要另起一行写 引用=X；楼主回复带 谁=楼主；\n" +
           "4. 请一口气输出第1楼到第12楼左右的网友真实吃瓜回复与楼主后续展开。" + photoHint;
         return cast + "\n" + theme + "\n" + MELON_FORUM_STYLE + "\n" + melonFormat;
       }
@@ -4066,7 +4267,7 @@
       "   首楼格式固定为：@楼 谁=楼主 赞=0\n" +
       "   紧跟着换行写主帖内容（若主帖正文为外语，同样必须按“外语|中文翻译”附上中文翻译，不可漏翻）。\n" +
       "3. 随后的回帖网友楼层依次使用：\n" +
-      "   @楼 谁=路人 赞=45（或带 引用=X）\n" +
+      "   @楼 谁=路人 赞=45 引用=X（引用某楼时把「引用=楼层号」写在 @楼 同一行，如 @6楼 谁=路人 赞=45 引用=3；不引用时省略；绝对不要另起一行写 引用=X）\n" +
       "4. 请一口气连续生成 1 楼（楼主首帖）至 10~12 楼左右的真实生动跟帖互动！" + photoRule;
 
     return "当前处于论坛的「" + bName + "」板块。\n" + boardSpecificRule + "\n" + pCast + "\n" + theme + "\n" + formatContract + freeBoardNudge(p);
@@ -4151,7 +4352,7 @@
           : "";
         return "继续更新这个帖子：从第" + next + "楼开始，再生成8~12层楼，推进帖子的讨论进展（网友追问、神评、站队、新视角或关联角色发言）。" + relGuide + "\n" +
           "【严禁越权规则】：这个帖子是User本人发的，User才是楼主！你绝对不准生成【谁=楼主】的楼层，也绝对不准以楼主口吻自述或代替User发言！所有生成的楼层必须全部使用【谁=路人】！\n" +
-          "每层楼以 @楼 谁=路人 赞=45（可带 引用=X）开头，换行写正文。";
+          "每层楼以 @楼 谁=路人 赞=45 开头，换行写正文；引用某楼时把「引用=楼层号」写在 @楼 同一行（如 @6楼 谁=路人 赞=45 引用=3），绝对不要另起一行写 引用=X。";
       }
       var contBoard = BOARD_CONFIG[current.board] || null;
       var contBoardRule = (contBoard && contBoard.prompt && !contBoard.freeForum)
@@ -5130,7 +5331,7 @@
       "这篇帖子和 User 无关，是普通坛友发的。请你作为论坛里各路普通网友，从第2楼开始生成 8~12 条真实生动的回帖。\n" +
       "【严禁越权规则】：第1楼已经是楼主发的了，你绝对不能代替楼主(谁=楼主)发言！只能生成【谁=路人】的楼层！\n" +
       "【匿名要求】：所有楼层不得出现任何真实姓名、角色名或昵称，网友之间只用「楼主」「楼上」「那个男的」「那个女的」等代称互动。\n" +
-      "【格式要求】：每层楼必须以 @楼 谁=路人 赞=数字（可带 引用=X）开头，换行写回帖正文。不要输出@标题。";
+      "【格式要求】：每层楼必须以 @楼 谁=路人 赞=数字 开头，换行写回帖正文；引用某楼时把「引用=楼层号」写在 @楼 同一行（如 @6楼 谁=路人 赞=45 引用=3），绝对不要另起一行写 引用=X。不要输出@标题。";
     // 跟论坛正常发帖一致：只有配图设置没关时才配图（Unsplash 先取图，生图在帖子出现后异步补）
     var pcfg = getPhotoCfg();
     var needAiPhoto = pcfg.mode === "ai";
@@ -5228,7 +5429,7 @@
         ? "请你作为论坛里各路普通网友（以及可能刷到帖子的关联角色），从第2楼开始生成 8~12 条真实生动的回帖。\n"
         : "请你作为论坛里的吃瓜网友（以及可能刷到帖子的关联角色），从第2楼开始生成 8~12 条真实生动的回帖。\n") +
       "【严禁越权规则】：第1楼已经是User发的了，你绝对不能代替楼主(谁=楼主)发言！只能生成【谁=路人】的楼层！\n" +
-      "【格式要求】：每层楼必须以 @楼 谁=路人 赞=数字（可带 引用=X）开头，换行写回帖正文。不要输出@标题。" + userPhotoRule;
+      "【格式要求】：每层楼必须以 @楼 谁=路人 赞=数字 开头，换行写回帖正文；引用某楼时把「引用=楼层号」写在 @楼 同一行（如 @6楼 谁=路人 赞=45 引用=3），绝对不要另起一行写 引用=X。不要输出@标题。" + userPhotoRule;
 
     busy(true, "正在发布并等待坛友围观…");
     var publishedRecord = null;
@@ -6641,6 +6842,14 @@
           headBadges += '<span class="badge-passerby">你 (路人)</span>';
         }
         var head2 = headBadges ? '<div class="fh">' + headBadges + "</div>" : "";
+        // 兼容旧数据：把单独成行的「引用=X」转成楼层引用，并从正文中移除
+        if (!f.quote && typeof f.text === "string") {
+          var legacyQuote = f.text.match(/^\s*引用(?:楼层)?\s*[:：=]?\s*第?\s*(\d+)\s*楼?[。，,、;；]?\s*(?:\r?\n|$)/);
+          if (legacyQuote) {
+            f.quote = parseInt(legacyQuote[1], 10) || 0;
+            f.text = f.text.slice(legacyQuote[0].length);
+          }
+        }
         var quote = "";
         if (f.quote && byN[f.quote]) {
           var q = byN[f.quote];
@@ -6650,14 +6859,16 @@
         }
         var likeCount = fmtLike(f.like);
         var likeHtml = f.who === "me" ? "" :
-          '<div class="like">' + LIKE_THUMB_SVG + (likeCount ? '<span>' + esc(likeCount) + '</span>' : "") + '</div>';
+          '<div class="like">' + LIKE_HEART_SVG + (likeCount ? '<span>' + esc(likeCount) + '</span>' : "") + '</div>';
         var footHtml =
           '<div class="floor-foot">' +
             '<div class="foot-left">' +
               '<span class="fno">' + f.n + "楼</span>" +
-              likeHtml +
             '</div>' +
-            '<button class="floor-quote-btn" type="button" data-floor="' + f.n + '" aria-label="引用" title="引用">' + QUOTE_ARROW_SVG + '</button>' +
+            '<div class="foot-right">' +
+              likeHtml +
+              '<button class="floor-quote-btn" type="button" data-floor="' + f.n + '" aria-label="引用" title="引用">' + QUOTE_ARROW_SVG + '</button>' +
+            '</div>' +
           '</div>';
         el.innerHTML = head2 + quote + '<div class="txt">' + esc(f.text) + "</div>" + footHtml;
 
@@ -7037,6 +7248,374 @@
     });
   }
   if ($("btnSaveCustomBoard")) $("btnSaveCustomBoard").addEventListener("click", saveNewCustomBoard);
+
+  /* ───── 图片管理：查看帖子配图，按时间批量清理 ───── */
+  var photoMgrFilter = "all";
+  var photoMgrPreviewItem = null;
+  var photoMgrPreviewSrc = "";
+  var PHOTO_MGR_FILTERS = [
+    { key: "all", label: "全部" },
+    { key: "ai", label: "生图" },
+    { key: "unsplash", label: "搜图" },
+    { key: "user", label: "上传" }
+  ];
+  var PHOTO_SOURCE_LABELS = { ai: "生图", unsplash: "搜图", user: "上传" };
+
+  function photoSourceKey(photo) {
+    var s = photo && photo.source;
+    return PHOTO_SOURCE_LABELS[s] ? s : "unsplash";
+  }
+
+  function photoSourceLabel(photo) {
+    return PHOTO_SOURCE_LABELS[photoSourceKey(photo)] || "配图";
+  }
+
+  function collectPostPhotos() {
+    var out = [];
+    for (var i = 0; i < melons.length; i++) {
+      var m = melons[i];
+      if (!m || !m.photo) continue;
+      if (!m.photo.url && !m.photo.thumbUrl && !m.photo.mediaRef) continue;
+      out.push({
+        postId: m.id,
+        photo: m.photo,
+        source: photoSourceKey(m.photo),
+        title: m.title || "",
+        createdAt: m.createdAt || m.updatedAt || ""
+      });
+    }
+    return out;
+  }
+
+  function updateMinePhotoCount() {
+    var el = $("minePhotoCountVal");
+    if (!el) return;
+    el.textContent = collectPostPhotos().length + " 张";
+  }
+
+  function fillPhotoManagerImage(img, photo) {
+    if (!img || !photo) return;
+    if (photo.mediaRef) {
+      var cached = photoDataUrlCache[photo.mediaRef];
+      if (cached) { img.src = cached; return; }
+      if (api && api.media && typeof api.media.get === "function") {
+        api.media.get({ ref: photo.mediaRef }).then(function (res) {
+          var d = (res && res.dataUrl) ? res.dataUrl : "";
+          if (!d) return;
+          photoDataUrlCache[photo.mediaRef] = d;
+          img.src = d;
+        }).catch(function () {});
+      }
+      return;
+    }
+    img.src = photo.thumbUrl || photo.url || "";
+  }
+
+  function getFilteredPostPhotos() {
+    var photos = collectPostPhotos();
+    if (photoMgrFilter === "all") return photos;
+    return photos.filter(function (p) { return p.source === photoMgrFilter; });
+  }
+
+  function closePhotoCleanupMenu() {
+    var menu = $("photoManagerCleanupMenu");
+    if (menu) menu.classList.add("hidden");
+  }
+
+  function getExpiredPostPhotos(days) {
+    var cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+    return collectPostPhotos().filter(function (item) {
+      var time = Date.parse(item.createdAt);
+      return isFinite(time) && time < cutoff;
+    });
+  }
+
+  function formatPhotoMgrDate(value) {
+    var date = new Date(value);
+    if (isNaN(date.getTime())) return "";
+    return date.getFullYear() + "-" +
+      String(date.getMonth() + 1).padStart(2, "0") + "-" +
+      String(date.getDate()).padStart(2, "0");
+  }
+
+  function resolvePhotoFullSrc(photo) {
+    return new Promise(function (resolve) {
+      if (!photo) { resolve(""); return; }
+      if (photo.mediaRef) {
+        var cached = photoDataUrlCache[photo.mediaRef];
+        if (cached) { resolve(cached); return; }
+        if (api && api.media && typeof api.media.get === "function") {
+          api.media.get({ ref: photo.mediaRef }).then(function (res) {
+            var d = (res && res.dataUrl) ? res.dataUrl : "";
+            if (d) photoDataUrlCache[photo.mediaRef] = d;
+            resolve(d || "");
+          }).catch(function () { resolve(""); });
+        } else {
+          resolve("");
+        }
+        return;
+      }
+      resolve(photo.url || photo.thumbUrl || "");
+    });
+  }
+
+  function closePhotoManagerPreview() {
+    var overlay = $("photoManagerPreview");
+    if (overlay) overlay.classList.add("hidden");
+    var img = $("pmpImg");
+    if (img) {
+      img.classList.add("hidden");
+      img.removeAttribute("src");
+    }
+    var loadingEl = $("pmpLoading");
+    if (loadingEl) {
+      loadingEl.textContent = "图片加载中…";
+      loadingEl.classList.remove("hidden");
+    }
+    var downloadBtn = $("pmpDownload");
+    if (downloadBtn) downloadBtn.disabled = true;
+    photoMgrPreviewItem = null;
+    photoMgrPreviewSrc = "";
+  }
+
+  function openPhotoManagerPreview(item) {
+    if (!item) return;
+    var overlay = $("photoManagerPreview");
+    if (!overlay) return;
+    photoMgrPreviewItem = item;
+    photoMgrPreviewSrc = "";
+    if ($("pmpTitle")) {
+      $("pmpTitle").textContent = photoSourceLabel(item.photo) + (item.title ? (" · " + item.title) : "");
+    }
+    if ($("pmpSub")) {
+      var date = formatPhotoMgrDate(item.createdAt);
+      $("pmpSub").textContent = date ? ("帖子配图 · " + date) : "帖子配图";
+    }
+    var img = $("pmpImg");
+    if (img) {
+      img.classList.add("hidden");
+      img.removeAttribute("src");
+    }
+    var loadingEl = $("pmpLoading");
+    if (loadingEl) {
+      loadingEl.textContent = "图片加载中…";
+      loadingEl.classList.remove("hidden");
+    }
+    var downloadBtn = $("pmpDownload");
+    if (downloadBtn) downloadBtn.disabled = true;
+    overlay.classList.remove("hidden");
+    resolvePhotoFullSrc(item.photo).then(function (src) {
+      if (photoMgrPreviewItem !== item) return;
+      photoMgrPreviewSrc = src || "";
+      if (!src) {
+        if (loadingEl) loadingEl.textContent = "图片加载失败";
+        return;
+      }
+      if (loadingEl) loadingEl.classList.add("hidden");
+      if (img) {
+        img.src = src;
+        img.classList.remove("hidden");
+      }
+      var btn = $("pmpDownload");
+      if (btn) btn.disabled = false;
+    });
+  }
+
+  function triggerPhotoDownload(href, filename) {
+    var a = document.createElement("a");
+    a.href = href;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  function downloadPhotoManagerPreview() {
+    var item = photoMgrPreviewItem;
+    var src = photoMgrPreviewSrc;
+    if (!item || !src) return;
+    var baseName = "forum-photo-" + (item.postId || Date.now());
+    if (/^(data|blob):/.test(src)) {
+      var dataExt = /^data:image\/([\w+.-]+)/.exec(src);
+      var ext = dataExt ? dataExt[1].toLowerCase().replace("jpeg", "jpg") : "jpg";
+      triggerPhotoDownload(src, baseName + "." + ext);
+      toast("已开始下载");
+      return;
+    }
+    // 远程图片先取回 blob，避免 iframe 被直接导航到图片地址
+    fetch(src, { mode: "cors" }).then(function (res) {
+      if (!res.ok) throw new Error("download failed");
+      return res.blob();
+    }).then(function (blob) {
+      var url = URL.createObjectURL(blob);
+      var blobExt = (blob.type.split("/")[1] || "jpg").toLowerCase().replace("jpeg", "jpg");
+      triggerPhotoDownload(url, baseName + "." + blobExt);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+      toast("已开始下载");
+    }).catch(function () {
+      // 跨域取回失败时退回到新窗口打开，避免 iframe 被导航到图片地址
+      var a = document.createElement("a");
+      a.href = src;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.download = baseName + ".jpg";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast("已在新窗口打开图片");
+    });
+  }
+
+  function deletePhotoManagerPreview() {
+    var item = photoMgrPreviewItem;
+    if (!item) return;
+    api.ui.confirm({
+      title: "删除这张图片？",
+      message: "仅删除帖子里的配图，帖子文字内容会保留。删除后无法恢复。"
+    }).then(function (ok) {
+      if (!ok) return;
+      closePhotoManagerPreview();
+      deletePostPhotos([item]);
+    });
+  }
+
+  function renderPhotoManager() {
+    closePhotoManagerPreview();
+    var photos = collectPostPhotos();
+    var filterBox = $("photoManagerFilters");
+    if (filterBox) {
+      filterBox.innerHTML = "";
+      PHOTO_MGR_FILTERS.forEach(function (f) {
+        var count = f.key === "all" ? photos.length : photos.filter(function (p) {
+          return p.source === f.key;
+        }).length;
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "pm-filter" + (photoMgrFilter === f.key ? " on" : "");
+        btn.textContent = f.label + " " + count;
+        btn.addEventListener("click", function () {
+          if (photoMgrFilter === f.key) return;
+          photoMgrFilter = f.key;
+          renderPhotoManager();
+        });
+        filterBox.appendChild(btn);
+      });
+    }
+
+    var grid = $("photoManagerGrid");
+    if (grid) {
+      grid.innerHTML = "";
+      var filtered = getFilteredPostPhotos();
+      if (!filtered.length) {
+        var emptyEl = document.createElement("div");
+        emptyEl.className = "pm-empty";
+        emptyEl.textContent = photos.length ? "该分类下暂无图片" : "还没有帖子配图";
+        grid.appendChild(emptyEl);
+      } else {
+        filtered.forEach(function (item) {
+          var cell = document.createElement("div");
+          cell.className = "pm-cell";
+
+          var img = document.createElement("img");
+          img.alt = "帖子配图";
+          img.loading = "lazy";
+          fillPhotoManagerImage(img, item.photo);
+
+          var src = document.createElement("span");
+          src.className = "pm-src";
+          src.textContent = photoSourceLabel(item.photo);
+
+          cell.appendChild(img);
+          cell.appendChild(src);
+          cell.addEventListener("click", function () {
+            openPhotoManagerPreview(item);
+          });
+          grid.appendChild(cell);
+        });
+      }
+    }
+  }
+
+  function openPhotoManager() {
+    photoMgrFilter = "all";
+    closePhotoCleanupMenu();
+    renderPhotoManager();
+    show("viewPhotoManager");
+  }
+
+  function togglePhotoCleanupMenu() {
+    var menu = $("photoManagerCleanupMenu");
+    if (!menu) return;
+    menu.classList.toggle("hidden");
+  }
+
+  function deletePostPhotos(items) {
+    if (!items || !items.length) return;
+    busy(true, "正在删除图片…");
+    var removedRefs = [];
+    var tasks = [];
+    var deletedCount = 0;
+    for (var i = 0; i < items.length; i++) {
+      var post = null;
+      for (var j = 0; j < melons.length; j++) {
+        if (melons[j].id === items[i].postId) { post = melons[j]; break; }
+      }
+      if (!post || !post.photo) continue;
+      if (post.photo.mediaRef) removedRefs.push({ ref: post.photo.mediaRef, postId: post.id });
+      post.photo = null;
+      post.photoLoading = false;
+      post.photoError = "";
+      post.updatedAt = new Date().toISOString();
+      deletedCount++;
+      tasks.push(api.db.update(COLL, post.id, post));
+    }
+    if (!tasks.length) {
+      busy(false);
+      renderPhotoManager();
+      return;
+    }
+    Promise.all(tasks).then(function () {
+      // 没有其他帖子继续引用时，顺带清理媒体存储
+      removedRefs.forEach(function (item) {
+        var stillUsed = false;
+        for (var k = 0; k < melons.length; k++) {
+          var m = melons[k];
+          if (m && m.id !== item.postId && m.photo && m.photo.mediaRef === item.ref) {
+            stillUsed = true;
+            break;
+          }
+        }
+        if (stillUsed) return;
+        try { delete photoDataUrlCache[item.ref]; } catch (e) {}
+        if (api && api.media && typeof api.media["delete"] === "function") {
+          api.media["delete"]({ ref: item.ref }).catch(function () {});
+        }
+      });
+      busy(false);
+      renderPhotoManager();
+      renderMine();
+      renderHome(true);
+      if (current && $("viewChat") && !$("viewChat").classList.contains("hidden")) renderReader(true);
+      toast("已删除 " + deletedCount + " 张图片");
+    }).catch(function (e) {
+      busy(false);
+      toast("删除失败：" + (e && e.message || e));
+    });
+  }
+
+  function cleanupPostPhotosByAge(days) {
+    closePhotoCleanupMenu();
+    var expired = getExpiredPostPhotos(days);
+    api.ui.confirm({
+      title: "保留最近 " + days + " 天的图片？",
+      message: expired.length
+        ? ("更早的 " + expired.length + " 张图片将被删除，删除后无法恢复。")
+        : "没有更早的图片需要删除。"
+    }).then(function (ok) {
+      if (!ok || !expired.length) return;
+      deletePostPhotos(expired);
+    });
+  }
 
   /* ───── 设置项：就地展开（不弹窗） ───── */
   var openAccKey = "";
@@ -7760,6 +8339,7 @@
     updateWorldBookValUI();
     updateRandomRolesValUI();
     updateWorldFilterValUI();
+    updateMinePhotoCount();
 
     var userPosts = melons.filter(function (m) { return !!m.isUserPost; });
     var favPosts = melons.filter(function (m) { return !!m.isFav; });
@@ -8271,6 +8851,10 @@
       if (!head) return;
       var key = head.getAttribute("data-acc") || (head.parentNode && head.parentNode.getAttribute("data-acc"));
       if (!key) return;
+      if (key === "photos") {
+        openPhotoManager();
+        return;
+      }
       toggleAcc(key);
     });
   }
@@ -8280,6 +8864,48 @@
     });
   }
   // 配图设置统一收进发帖页的「帖子配图」卡片（默认收起，点标题展开）
+
+  /* ───── 图片管理页交互 ───── */
+  if ($("btnPhotoManagerBack")) {
+    $("btnPhotoManagerBack").addEventListener("click", function () {
+      closePhotoCleanupMenu();
+      closePhotoManagerPreview();
+      show("viewMine");
+      renderMine();
+    });
+  }
+  if ($("btnPhotoManagerDelete")) {
+    $("btnPhotoManagerDelete").addEventListener("click", togglePhotoCleanupMenu);
+  }
+  if ($("photoManagerCleanupMenu")) {
+    $("photoManagerCleanupMenu").querySelectorAll("button[data-days]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var days = Number(btn.getAttribute("data-days"));
+        if (!days) return;
+        cleanupPostPhotosByAge(days);
+      });
+    });
+  }
+  if ($("pmpClose")) {
+    $("pmpClose").addEventListener("click", closePhotoManagerPreview);
+  }
+  if ($("photoManagerPreview")) {
+    $("photoManagerPreview").addEventListener("click", function (e) {
+      if (e.target === $("photoManagerPreview")) closePhotoManagerPreview();
+    });
+  }
+  if ($("pmpDownload")) {
+    $("pmpDownload").addEventListener("click", downloadPhotoManagerPreview);
+  }
+  if ($("pmpDelete")) {
+    $("pmpDelete").addEventListener("click", deletePhotoManagerPreview);
+  }
+  document.addEventListener("click", function (e) {
+    var menu = $("photoManagerCleanupMenu");
+    if (!menu || menu.classList.contains("hidden")) return;
+    var wrap = e.target && e.target.closest ? e.target.closest(".pm-cleanup-wrap") : null;
+    if (!wrap) closePhotoCleanupMenu();
+  });
 
   if ($("mineTabs")) {
     $("mineTabs").querySelectorAll(".mine-tab").forEach(function (btn) {
@@ -8481,6 +9107,27 @@
     backFromPost();
   });
 
+  // 宿主侧边滑动/浏览器返回到达应用：当前在二级页面时由应用自行返回上一级，
+  // 只有一级页面（首页/圈子/消息/主页）才交回宿主退出到桌面。
+  document.addEventListener("aiphone:back", function (event) {
+    var previewEl = document.getElementById("photoManagerPreview");
+    if (previewEl && !previewEl.classList.contains("hidden")) {
+      event.preventDefault();
+      closePhotoManagerPreview();
+      return;
+    }
+    var secondaryViews = ["viewForum", "viewChat", "viewUserPost", "viewDmChat", "viewCharProfile", "viewAddBoard", "viewSetup", "viewPhotoManager"];
+    for (var i = 0; i < secondaryViews.length; i++) {
+      var view = document.getElementById(secondaryViews[i]);
+      if (!view || view.classList.contains("hidden")) continue;
+      var back = view.querySelector(".vhead .back");
+      if (!back) continue;
+      event.preventDefault();
+      back.click();
+      return;
+    }
+  });
+
   $("btnChatMore").addEventListener("click", function () { generate(continueInstruction(), false); });
 
   $("btnReplyRoleToggle").addEventListener("click", function () {
@@ -8582,6 +9229,14 @@
       showScrollNav();
     }, { passive: true });
   });
+
+  if ($("btnScrollBack")) {
+    $("btnScrollBack").addEventListener("click", function () {
+      stopGenerating(true);
+      hideScrollNavNow();
+      backFromPost();
+    });
+  }
 
   if ($("btnScrollTop")) {
     $("btnScrollTop").addEventListener("click", function () {
