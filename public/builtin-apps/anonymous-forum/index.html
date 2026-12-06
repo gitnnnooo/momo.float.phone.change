@@ -1074,9 +1074,12 @@
     flex: 1; min-width: 0; font-size: 17px; font-weight: 900;
     color: #2a3038; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  /* 全局顶部安全区：与聊天页对齐——状态栏 48px 下方只留一点空隙，标题行紧贴状态栏 */
+  /* 全局顶部安全区：与聊天页对齐（聊天页页头基线为 48px）。
+     宿主通过 --ai-phone-app-immersive 区分两种布局：
+     沉浸模式为 1，虚拟状态栏覆盖在应用上，顶栏让到 48px；
+     显示系统状态栏为 0，应用区域已在状态栏下方，只需 8px 空隙。 */
   .view > .vhead {
-    padding-top: clamp(40px, calc(var(--ai-phone-app-safe-top, 80px) - 40px), 56px) !important;
+    padding-top: calc(8px + var(--ai-phone-app-immersive, 1) * 40px) !important;
   }
   /* 设置页展开项里的选项字号统一收小（更换面具 / 论坛网名 / 世界选择 / 随机发帖角色 / 挂载世界书） */
   #mineSettingsPanel .acc-body .mask-chip,
@@ -1105,7 +1108,8 @@
   .empty .big { font-size: 36px; }
   .vhead .back { font-size: 21px !important; }
   .vhead .ht { font-size: 15.5px !important; }
-  #viewCircles .vhead .ht, #viewMine .vhead .ht { font-size: 17px !important; }
+  /* 四个一级页（首页/圈子/消息/主页）标题统一为「消息」页的字号 */
+  #viewHome .forum-logo { font-size: 15.5px !important; }
   #viewForum .vhead .bt { font-size: 13.5px; }
   .board-picker-btn { font-size: 12.5px; }
   .bp-opt { font-size: 12px; }

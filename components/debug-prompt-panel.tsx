@@ -1111,7 +1111,11 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
 
     let buttonStyle: CSSProperties | undefined;
     if (floatingPosition) {
-        buttonStyle = { left: floatingPosition.left, top: floatingPosition.top };
+        // 停靠模式下横向位置交给 CSS（data-dock-side）贴边，不再写像素 left：
+        // 不同浏览器/缩放下量出的容器宽度有细微差异，px 坐标会差几像素导致贴不到边。
+        buttonStyle = floatingDockEnabled
+            ? { top: floatingPosition.top }
+            : { left: floatingPosition.left, top: floatingPosition.top };
     }
     if (isPanelOpen) {
         buttonStyle = { ...buttonStyle, zIndex: 100001 };

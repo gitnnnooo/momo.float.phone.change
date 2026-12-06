@@ -2406,11 +2406,8 @@
     border: 1px solid var(--c-music-surface-solid);
     box-shadow: 0 6px 16px var(--c-music-accent-dim);
     animation: miniAppIn 0.25s cubic-bezier(0.32, 0.72, 0, 1);
-    /* Own compositing layer + paint containment: the window holds a full-size
-       chat UI shrunk via transform:scale, which the spinning vinyl behind it
-       forced to re-rasterize every animation frame. Isolating it stops that. */
-    isolation: isolate;
-    contain: layout paint;
+    /* 不再使用 contain:paint / isolation：漆层隔离会让部分浏览器（Edge/Safari）
+       跳过内部元素的圆角裁剪，缩放后的聊天界面方形边角会漏出机身圆弧。 */
 }
 
 @keyframes miniAppIn {
@@ -2470,18 +2467,18 @@
     flex: 1;
     overflow: hidden;
     position: relative;
+    border-radius: 24px;
 }
 
 .mini-app-inner {
     position: absolute;
     top: 0;
     left: 0;
-    /* Promote the scaled chat tree to its own GPU layer (the component sets the
-       actual transform:scale inline) so the downscale is composited rather than
-       re-painted whenever something behind it — e.g. the spinning vinyl — moves. */
-    will-change: transform;
-    backface-visibility: hidden;
-    contain: layout paint;
+    /* 组件通过行内 transform:scale 缩放内容。
+       不再叠加 will-change / backface-visibility / contain:paint：
+       Edge 下这些合成提示会让缩放层只栅格化一部分，出现右侧空白、标题错位的“渲染不完全”。 */
+    border-radius: var(--mini-radius, 24px);
+    overflow: hidden;
 }
 
 /* Chat app inside mini window — fill the inner container */
@@ -4624,8 +4621,13 @@
     border-radius: 24px;
     background: #fff;
     overflow: hidden;
-    /* 按屏幕圆角强制裁剪整个消息界面，方形边角不会冒出机身圆弧 */
-    clip-path: inset(0 round 24px);
+    /* overflow:clip 使用独立的裁剪路径，比 hidden（滚动容器）更可靠地裁掉
+       被 transform 提升为合成层的子元素，Edge/Safari 下不会漏出方形边角 */
+    overflow: clip;
+    /* WebKit/Edge 老问题：父级圆角 + overflow 裁不掉被 transform 提升为合成层的子元素。
+       加一层全不透明 mask 强制走合成裁剪路径（视觉无变化）。 */
+    -webkit-mask-image: -webkit-radial-gradient(white, black);
+    mask-image: linear-gradient(#000, #000);
     box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
     /* 小窗已经有自己的底部拖动条，聊天 App 不再预留整机状态栏高度 */
     --page-header-safe-top: 0px;

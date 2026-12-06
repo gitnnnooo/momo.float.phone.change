@@ -13,6 +13,9 @@ export type PwaHostedSafeArea = {
   barHeight: string;
   barClearLeft: string;
   barClearRight: string;
+  /* 当前是否为沉浸布局（虚拟状态栏覆盖在应用内容之上）。
+     false 表示系统状态栏单独占位，应用区域已经在状态栏下方。 */
+  immersive: boolean;
 };
 
 /** 宿主实测的浮层几何（px）；缺项用各表面的估算值兜底。 */
@@ -83,12 +86,18 @@ export function getRuntimePwaDisplayMode(): RuntimePwaDisplayMode {
   return navigatorWithStandalone.standalone ? "standalone" : "browser";
 }
 
-/** 非沉浸布局是否生效：必须用户显式开了「显示系统状态栏」且运行时确实不在全屏。
- *  只看运行时模式是不行的——iOS 装到桌面永远报 standalone，会把没碰过开关的
- *  用户也误判成非沉浸（这正是 pwa-manifest-injector 挂标记前要先过这道门的原因）。 */
+/** 与 phone-shell.css 的非沉浸布局媒体查询保持一致：只有手机端窄屏/触屏环境才会
+ *  真正让出系统状态栏。桌面端虚拟状态栏始终显示，不能按系统状态栏模式处理。 */
+export function isMobileShellViewport(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia("(max-width: 500px) and (hover: none) and (pointer: coarse)").matches;
+}
+
+/** 非沉浸布局是否生效：必须用户显式开了「显示系统状态栏」且运行时确实不在全屏。 */
 export function isNonImmersiveLayoutActive(): boolean {
   if (typeof document === "undefined") return false;
-  return readPwaDisplayPreference(document.cookie) === "standalone"
+  return isMobileShellViewport()
+    && readPwaDisplayPreference(document.cookie) === "standalone"
     && getRuntimePwaDisplayMode() !== "fullscreen";
 }
 
@@ -97,7 +106,7 @@ export function isNonImmersiveLayoutActive(): boolean {
  *  top 是"完全让开浮层"的保守值；bar* 描述浮层那一行本身，供想同排摆按钮的应用用。 */
 export function getPwaHostedSafeArea(surface: PwaHostedSurface, embedded = false, measured?: PwaHostedOverlayMetrics): PwaHostedSafeArea {
   if (embedded) {
-    return { top: "0px", right: "0px", bottom: "0px", left: "0px", barTop: "0px", barHeight: "0px", barClearLeft: "0px", barClearRight: "0px" };
+    return { top: "0px", right: "0px", bottom: "0px", left: "0px", barTop: "0px", barHeight: "0px", barClearLeft: "0px", barClearRight: "0px", immersive: false };
   }
 
   const nonImmersive = isNonImmersiveLayoutActive();
@@ -116,5 +125,6 @@ export function getPwaHostedSafeArea(surface: PwaHostedSurface, embedded = false
     barHeight: px(measured?.barHeightPx, isGame ? 44 : 30),
     barClearLeft: px(measured?.barClearLeftPx, isGame ? 66 : 0),
     barClearRight: px(measured?.barClearRightPx, isGame ? 0 : 96),
+    immersive: !nonImmersive,
   };
 }

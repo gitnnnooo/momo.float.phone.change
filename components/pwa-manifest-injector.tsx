@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 
-import { getRuntimePwaDisplayMode, readPwaDisplayPreference, PWA_DISPLAY_MODE_CHANGED_EVENT } from "@/lib/pwa-display-mode";
+import { getRuntimePwaDisplayMode, isNonImmersiveLayoutActive, PWA_DISPLAY_MODE_CHANGED_EVENT } from "@/lib/pwa-display-mode";
 
 export function PWAManifestInjector() {
   useEffect(() => {
@@ -11,10 +11,12 @@ export function PWAManifestInjector() {
       window.matchMedia(`(display-mode: ${mode})`)
     ));
 
+    const shellViewportQuery = window.matchMedia("(max-width: 500px) and (hover: none) and (pointer: coarse)");
+
     const syncRuntimeDisplayMode = () => {
-      // 只有用户显式选了「显示系统状态栏」才挂运行时标记。iOS 装到桌面的 PWA 永远
-      // 报 standalone（不支持 fullscreen），无门控会让所有 iOS 用户静默丢失虚拟状态栏。
-      if (readPwaDisplayPreference(document.cookie) === "standalone") {
+      // 与 phone-shell.css 的非沉浸布局媒体查询保持一致：桌面端虚拟状态栏始终显示，
+      // 即使存着「显示系统状态栏」的旧偏好也不能切走，否则应用会按系统状态栏让位。
+      if (isNonImmersiveLayoutActive()) {
         root.dataset.pwaDisplayMode = getRuntimePwaDisplayMode();
       } else {
         delete root.dataset.pwaDisplayMode;
@@ -39,12 +41,14 @@ export function PWAManifestInjector() {
     window.addEventListener("pageshow", syncRuntimeDisplayMode);
     window.addEventListener(PWA_DISPLAY_MODE_CHANGED_EVENT, handleSettingsChanged);
     displayModeQueries.forEach(query => query.addEventListener("change", syncRuntimeDisplayMode));
+    shellViewportQuery.addEventListener("change", syncRuntimeDisplayMode);
 
     return () => {
       document.removeEventListener("fullscreenchange", syncRuntimeDisplayMode);
       window.removeEventListener("pageshow", syncRuntimeDisplayMode);
       window.removeEventListener(PWA_DISPLAY_MODE_CHANGED_EVENT, handleSettingsChanged);
       displayModeQueries.forEach(query => query.removeEventListener("change", syncRuntimeDisplayMode));
+      shellViewportQuery.removeEventListener("change", syncRuntimeDisplayMode);
       delete root.dataset.pwaDisplayMode;
     };
   }, []);

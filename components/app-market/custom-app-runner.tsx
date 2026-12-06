@@ -172,6 +172,7 @@ ${body}
   --ai-phone-app-safe-bottom: ${embedded ? "0px" : "24px"};
   --ai-phone-app-safe-left: ${embedded ? "0px" : "16px"};
   --ai-phone-app-safe-right: ${embedded ? "0px" : "16px"};
+  --ai-phone-app-immersive: 1;
 }
 html, body { min-height: 100%; }
 * { -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
@@ -277,6 +278,7 @@ html, body { min-height: 100%; }
       root.style.setProperty('--ai-phone-app-safe-right', String(safeArea.right || '0px'));
       root.style.setProperty('--ai-phone-app-safe-bottom', String(safeArea.bottom || '0px'));
       root.style.setProperty('--ai-phone-app-safe-left', String(safeArea.left || '0px'));
+      root.style.setProperty('--ai-phone-app-immersive', safeArea.immersive ? '1' : '0');
       root.style.setProperty('--ai-phone-app-bar-top', String(safeArea.barTop || '0px'));
       root.style.setProperty('--ai-phone-app-bar-height', String(safeArea.barHeight || '0px'));
       root.style.setProperty('--ai-phone-app-bar-clear-left', String(safeArea.barClearLeft || '0px'));

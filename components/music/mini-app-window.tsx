@@ -1,7 +1,7 @@
 // components/music/mini-app-window.tsx — Draggable & resizable mini floating window
 "use client";
 
-import { useRef, useState, useCallback, useEffect, type ReactNode } from "react";
+import { useRef, useState, useCallback, useEffect, type ReactNode, type CSSProperties } from "react";
 
 // Original phone screen dimensions — content renders at this size then scales down
 const PHONE_W = 390;
@@ -200,7 +200,10 @@ export default function MiniAppWindow({
                                 height: contentH / scale,
                                 transform: `scale(${scale})`,
                                 transformOrigin: "top left",
-                            }}
+                                // 在缩放层自身也做一圈圆角：部分浏览器（Edge/Safari）裁切
+                                // 合成层时不可靠，方形边角会冒出白色屏幕的圆弧。
+                                "--mini-radius": `${24 / scale}px`,
+                            } as CSSProperties}
                         >
                             {children}
                         </div>
