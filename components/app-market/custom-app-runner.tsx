@@ -114,6 +114,8 @@ type CustomAppRunnerProps = {
   onNotice?: (message: string) => void;
   launchContext?: Record<string, unknown> | null;
   embedded?: boolean;
+  /** 内置应用使用：保留安全区留白，但不显示右上角的菜单/关闭胶囊 */
+  hideCapsule?: boolean;
   backgroundEvent?: {
     runId: string;
     eventName: string;
@@ -855,6 +857,7 @@ export function CustomAppRunner({
   onNotice,
   launchContext,
   embedded = false,
+  hideCapsule = false,
   backgroundEvent,
   onBackgroundEventComplete,
   backgroundTool,
@@ -2138,7 +2141,7 @@ export function CustomAppRunner({
 
   return (
     <div className={`custom-app-runner${embedded ? " custom-app-runner-embedded" : ""}`}>
-      {!embedded ? (
+      {!embedded && !hideCapsule ? (
         <div className="custom-app-runner-capsule">
           <button type="button" className="cap-btn" onClick={() => { setMenuActionError(""); setMenuOpen(true); }} aria-label="应用菜单">
             <MoreHorizontal size={15} strokeWidth={2.4} />

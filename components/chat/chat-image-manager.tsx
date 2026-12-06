@@ -320,11 +320,14 @@ export function ChatImageManager({ onBack }: { onBack: () => void }) {
                                 <button
                                     key={item.id}
                                     type="button"
-                                    className="relative aspect-square overflow-hidden rounded-lg bg-[var(--c-input)]"
+                                    className="relative block w-full overflow-hidden rounded-lg bg-[var(--c-input)]"
                                     onClick={() => setPreviewId(item.id)}
                                 >
+                                    {/* 用百分比 padding 撑出正方形：不依赖图片自身宽高比，
+                                        否则横向长图会把整个格子压成一条细缝、看起来像叠在一起 */}
+                                    <span aria-hidden className="block w-full" style={{ paddingTop: "100%" }} />
                                     {src ? (
-                                        <img src={src} alt="" loading="lazy" className="h-full w-full object-cover" />
+                                        <img src={src} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
                                     ) : (
                                         <span className="absolute inset-0 animate-pulse bg-[var(--c-input)]" />
                                     )}

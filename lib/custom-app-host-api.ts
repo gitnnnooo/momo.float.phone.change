@@ -1317,6 +1317,8 @@ export function readCustomAppCharacterWorlds(record: Record<string, unknown>): R
       name: world.name,
       description: world.description,
       memberCount: world.memberIds.length,
+      /* 成员角色 id：应用需要按世界筛选角色时用（如匿名论坛的「世界选择」） */
+      memberIds: world.memberIds.slice(),
       selected: world.id === currentWorldId,
     })),
   };

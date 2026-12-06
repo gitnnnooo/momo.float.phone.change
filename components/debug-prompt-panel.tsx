@@ -146,6 +146,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
     const [promptDockSide, setPromptDockSide] = useState<"left" | "right">("right");
     const dockState = useSyncExternalStore(subscribeFloatingDockState, getFloatingDockState, getFloatingDockState);
     const floatingDragRef = useRef<FloatingDragState | null>(null);
+    const floatingButtonRef = useRef<HTMLButtonElement | null>(null);
     const suppressFloatingClickRef = useRef(false);
     const [selectedChatSessionId, setSelectedChatSessionId] = useState("");
     const [followUpMode, setFollowUpMode] = useState(false);
@@ -806,6 +807,28 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
         return Math.min(Math.max(value, 12), max);
     }
 
+    // 恢复上次拖拽后停靠的位置：store 里存的是绝对像素，重新打开时按当前屏幕尺寸夹回可视范围内
+    useEffect(() => {
+        if (!floatingDockEnabled) return;
+        const anchor = getFloatingDockState().anchorPosition;
+        if (!anchor) return;
+        const button = floatingButtonRef.current;
+        const parent = button?.offsetParent instanceof HTMLElement ? button.offsetParent : null;
+        const parentWidth = parent?.clientWidth ?? window.innerWidth;
+        const parentHeight = parent?.clientHeight ?? window.innerHeight;
+        const barWidth = button?.offsetWidth || 15;
+        const barHeight = button?.offsetHeight || 56;
+        const side = anchor.dockSide ?? (anchor.left + barWidth / 2 < parentWidth / 2 ? "left" : "right");
+        const left = side === "left" ? 0 : Math.max(0, parentWidth - barWidth);
+        const top = Math.min(Math.max(anchor.top, 12), Math.max(12, parentHeight - barHeight - 12));
+        setPromptDockSide(side);
+        setFloatingPosition(current => (
+            current && Math.abs(current.left - left) < 1 && Math.abs(current.top - top) < 1
+                ? current
+                : { left, top }
+        ));
+    }, [floatingDockEnabled]);
+
     function getFloatingButtonBounds(button: HTMLButtonElement, currentPos: FloatingPosition | null) {
         const parent = button.offsetParent instanceof HTMLElement ? button.offsetParent : null;
         const parentRect = parent?.getBoundingClientRect() ?? {
@@ -1097,6 +1120,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
     const floatingButton = showFloatingButton ? (
         <button
             type="button"
+            ref={floatingButtonRef}
             className={buttonClass}
             aria-label={isPanelOpen ? "关闭提示词查看器" : "打开提示词查看器"}
             data-positioned={floatingPosition ? "" : undefined}

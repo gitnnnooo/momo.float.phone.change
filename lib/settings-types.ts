@@ -340,7 +340,7 @@ export type ImageGenerationSettings = {
 // Content apps that can have per-character bindings.
 export type ContentAppId =
     | "chat" | "diary" | "music" | "reading"
-    | "forum" | "cocreate" | "story" | "game" | "xiaohongshu" | "dwelling"
+    | "cocreate" | "story" | "game" | "xiaohongshu" | "dwelling"
     | "checkphone" | "shopping" | "calendar" | "interview_magazine"
     | "moments" | "group_chat" | "vn" | "facing" | "adventure";
 
@@ -356,7 +356,6 @@ export const CONTENT_APP_LABELS: Record<ContentAppId, string> = {
     diary: "手记",
     music: "音乐",
     reading: "阅读",
-    forum: "论坛（旧）",
     cocreate: "共创",
     story: "剧情",
     game: "游戏",
@@ -408,9 +407,11 @@ export type BindingConfig = {
     qaApiConfigId?: string;
     /** Auxiliary API: used to translate reasoning/chain-of-thought text (global, not per-character) */
     reasoningTranslateApiConfigId?: string;
-    /** Auxiliary API: used to extract schedules/plans from chat conversations (global, not per-character) */
+    /** Auxiliary API: used by chat helpers (schedule extraction / danmaku refresh / chat-to-forum posts) */
+    chatAuxApiConfigId?: string;
+    /** @deprecated 已合并到 chatAuxApiConfigId，仅用于旧数据迁移 */
     chatScheduleApiConfigId?: string;
-    /** Auxiliary API: used only when refreshing danmaku in the chat room (global, not per-character) */
+    /** @deprecated 已合并到 chatAuxApiConfigId，仅用于旧数据迁移 */
     danmakuApiConfigId?: string;
 };
 

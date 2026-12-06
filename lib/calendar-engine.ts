@@ -340,10 +340,10 @@ export async function extractScheduleItemsFromConversation(
     return { success: false, error: "没有可用于分析的对话内容。" };
   }
   try {
-    // 提取用「聊天日程」辅助 API；预设/世界书/正则仍沿用「日历」绑定
-    const apiConfig = resolveAuxiliaryApiConfig("chatScheduleApiConfigId");
+    // 提取用「聊天辅助 API」；预设/世界书/正则仍沿用「日历」绑定
+    const apiConfig = resolveAuxiliaryApiConfig("chatAuxApiConfigId");
     if (!apiConfig) {
-      return { success: false, error: "未配置聊天日程 API，请先在配置绑定 → 辅助 API 中设置。" };
+      return { success: false, error: "未配置聊天辅助 API，请先在配置绑定 → 辅助 API 中设置。" };
     }
     const bindings = loadBindingConfig();
     const ownerCharacterId = ownerType === "character" ? ownerId : undefined;

@@ -293,6 +293,9 @@ export function isCustomAppIconId(value: string): value is CustomAppIconId {
   return value.startsWith(CUSTOM_APP_ICON_PREFIX) && value.length > CUSTOM_APP_ICON_PREFIX.length;
 }
 
+/** 内置「匿名论坛」沿用的数据分区 id（迁移旧自定义应用时写入，保证数据不丢） */
+export const BUILTIN_ANONYMOUS_FORUM_DATA_ID_KEY = "ai_phone_builtin_anonymous_forum_data_id_v1";
+
 export function toCustomAppIconId(appId: string): CustomAppIconId {
   return `${CUSTOM_APP_ICON_PREFIX}${appId}` as CustomAppIconId;
 }

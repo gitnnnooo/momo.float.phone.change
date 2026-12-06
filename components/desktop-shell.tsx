@@ -8,46 +8,51 @@ import { startFollowUpService, stopFollowUpService } from "@/lib/follow-up-servi
 import { startMomentsService, stopMomentsService } from "@/lib/moments-engine";
 import { startMeetingAppointmentService } from "@/lib/meeting-appointment-service";
 import { bgTimerCleanup } from "@/lib/bg-timer";
-import { PhoneThemeApp } from "@/components/phone-theme-app";
-import { PhoneCharacterApp } from "@/components/phone-character-app";
-import { PhoneSettingsApp } from "@/components/phone-settings-app";
-import { PhoneChatApp } from "@/components/chat/phone-chat-app";
-import { FavoritesApp } from "@/components/favorites/favorites-app";
+import dynamic from "next/dynamic";
 import { PhonePlaceholderApp } from "@/components/phone-placeholder-app";
-import MusicApp from "@/components/music/music-app";
-import MusicPlayer from "@/components/music/music-player";
 import MusicFloat from "@/components/music/music-float";
 import { ListeningGlow } from "@/components/music/listening-glow";
-import MiniAppWindow from "@/components/music/mini-app-window";
-import { PhoneCalendarApp } from "@/components/calendar-app";
-import { PhoneQaApp } from "@/components/phone-qa-app";
-import { ChatPluginPageBoundary } from "@/components/chat/chat-plugin-page-boundary";
-import { ResourceHubApp } from "@/components/resource-hub/resource-hub-app";
-import "@/lib/qa-error-log";
-import { RealityBridgeApp } from "@/components/reality-bridge-app";
-import { REALITY_BRIDGE_APP_EVENT_NAME, REALITY_BRIDGE_DATA_EVENT } from "@/lib/reality-bridge/types";
-import { DiaryApp } from "@/components/diary/diary-app";
-import { XiaohongshuApp } from "@/components/xiaohongshu/xiaohongshu-app";
-import { StoryApp } from "@/components/story/story-app";
-import { FacingApp } from "@/components/facing/facing-app";
-import { VnApp } from "@/components/vn/vn-app";
-import ReadingApp from "@/components/reading/reading-app";
-import MapApp from "@/components/map/map-app";
-import { DwellingApp } from "@/components/dwelling/dwelling-app";
 import { MascotFloat } from "@/components/mascot/mascot-float";
 import { MascotPreviewHost } from "@/components/mascot/mascot-preview-host";
-import { useMusicControlsOptional } from "@/lib/music-context";
-import { PhoneResourcesApp, type ResourceSubPage } from "@/components/phone-resources-app";
-import { CheckPhoneApp } from "@/components/checkphone/checkphone-app";
-import { ShoppingApp } from "@/components/shopping/shopping-app";
-import { CampusForumApp } from "@/components/forum/forum-app";
-import { GameHubApp } from "@/components/game/game-hub-app";
-import { MixologyApp } from "@/components/mixology/mixology-app";
-import InterviewMagazineApp from "@/components/interview/interview-magazine-app";
-import { CoCreateApp } from "@/components/cocreate/cocreate-app";
-import { AppMarketApp } from "@/components/app-market/app-market-app";
-import { CustomAppRunner } from "@/components/app-market/custom-app-runner";
+import { ChatPluginPageBoundary } from "@/components/chat/chat-plugin-page-boundary";
 import { CustomAppForegroundBoundary } from "@/components/app-market/custom-app-failure";
+import { useMusicControlsOptional } from "@/lib/music-context";
+import "@/lib/qa-error-log";
+import { REALITY_BRIDGE_APP_EVENT_NAME, REALITY_BRIDGE_DATA_EVENT } from "@/lib/reality-bridge/types";
+import type { ResourceSubPage } from "@/components/phone-resources-app";
+
+// 大型 App 全部改为按需加载：首屏只加载桌面壳，进入具体 App 时才拉取对应 chunk，
+// 避免启动时把四十多个 App 一次性下载、解析、执行。
+const PhoneThemeApp = dynamic(() => import("@/components/phone-theme-app").then(m => m.PhoneThemeApp), { ssr: false });
+const PhoneCharacterApp = dynamic(() => import("@/components/phone-character-app").then(m => m.PhoneCharacterApp), { ssr: false });
+const PhoneSettingsApp = dynamic(() => import("@/components/phone-settings-app").then(m => m.PhoneSettingsApp), { ssr: false });
+const PhoneChatApp = dynamic(() => import("@/components/chat/phone-chat-app").then(m => m.PhoneChatApp), { ssr: false });
+const AnonymousForumApp = dynamic(() => import("@/components/forum/anonymous-forum-app").then(m => m.AnonymousForumApp), { ssr: false });
+const FavoritesApp = dynamic(() => import("@/components/favorites/favorites-app").then(m => m.FavoritesApp), { ssr: false });
+const MusicApp = dynamic(() => import("@/components/music/music-app"), { ssr: false });
+const MusicPlayer = dynamic(() => import("@/components/music/music-player"), { ssr: false });
+const MiniAppWindow = dynamic(() => import("@/components/music/mini-app-window"), { ssr: false });
+const PhoneCalendarApp = dynamic(() => import("@/components/calendar-app").then(m => m.PhoneCalendarApp), { ssr: false });
+const PhoneQaApp = dynamic(() => import("@/components/phone-qa-app").then(m => m.PhoneQaApp), { ssr: false });
+const ResourceHubApp = dynamic(() => import("@/components/resource-hub/resource-hub-app").then(m => m.ResourceHubApp), { ssr: false });
+const RealityBridgeApp = dynamic(() => import("@/components/reality-bridge-app").then(m => m.RealityBridgeApp), { ssr: false });
+const DiaryApp = dynamic(() => import("@/components/diary/diary-app").then(m => m.DiaryApp), { ssr: false });
+const XiaohongshuApp = dynamic(() => import("@/components/xiaohongshu/xiaohongshu-app").then(m => m.XiaohongshuApp), { ssr: false });
+const StoryApp = dynamic(() => import("@/components/story/story-app").then(m => m.StoryApp), { ssr: false });
+const FacingApp = dynamic(() => import("@/components/facing/facing-app").then(m => m.FacingApp), { ssr: false });
+const VnApp = dynamic(() => import("@/components/vn/vn-app").then(m => m.VnApp), { ssr: false });
+const ReadingApp = dynamic(() => import("@/components/reading/reading-app"), { ssr: false });
+const MapApp = dynamic(() => import("@/components/map/map-app"), { ssr: false });
+const DwellingApp = dynamic(() => import("@/components/dwelling/dwelling-app").then(m => m.DwellingApp), { ssr: false });
+const PhoneResourcesApp = dynamic(() => import("@/components/phone-resources-app").then(m => m.PhoneResourcesApp), { ssr: false });
+const CheckPhoneApp = dynamic(() => import("@/components/checkphone/checkphone-app").then(m => m.CheckPhoneApp), { ssr: false });
+const ShoppingApp = dynamic(() => import("@/components/shopping/shopping-app").then(m => m.ShoppingApp), { ssr: false });
+const GameHubApp = dynamic(() => import("@/components/game/game-hub-app").then(m => m.GameHubApp), { ssr: false });
+const MixologyApp = dynamic(() => import("@/components/mixology/mixology-app").then(m => m.MixologyApp), { ssr: false });
+const InterviewMagazineApp = dynamic(() => import("@/components/interview/interview-magazine-app"), { ssr: false });
+const CoCreateApp = dynamic(() => import("@/components/cocreate/cocreate-app").then(m => m.CoCreateApp), { ssr: false });
+const AppMarketApp = dynamic(() => import("@/components/app-market/app-market-app").then(m => m.AppMarketApp), { ssr: false });
+const CustomAppRunner = dynamic(() => import("@/components/app-market/custom-app-runner").then(m => m.CustomAppRunner), { ssr: false });
 import { hydrateKvDb, kvGet, kvSet, kvRemove, kvKeysWithPrefix } from "@/lib/kv-db";
 import { installEdgeBackGesture, isRecentSidebarTouch, resolveAndTriggerBack } from "@/lib/phone-back";
 import { deleteDatabase } from "@/lib/data-management/idb";
@@ -69,7 +74,8 @@ import {
   type IconId,
   type IconPosition
 } from "@/lib/desktop-config";
-import { customAppIdFromIconId, isCustomAppIconId, toCustomAppIconId } from "@/lib/custom-app-types";
+import { BUILTIN_ANONYMOUS_FORUM_DATA_ID_KEY, customAppIdFromIconId, isCustomAppIconId, toCustomAppIconId } from "@/lib/custom-app-types";
+import { ensureBuiltinAnonymousForumPresets } from "@/lib/builtin-anonymous-forum";
 import type { InstalledCustomApp } from "@/lib/custom-app-types";
 import {
   registerCustomAppBackgroundToolExecutor,
@@ -131,8 +137,9 @@ import {
 import { WidgetRenderer } from "@/components/widgets/widget-renderer";
 import type { DIYWidgetTemplate } from "@/lib/widget-types";
 import { FloatingTools } from "@/components/floating-tools";
+import { MiniPhoneLauncher } from "@/components/chat/mini-phone-launcher";
 import { FloatingSidebar } from "@/components/floating-sidebar";
-import { CHAT_MESSAGE_PUSHED_EVENT, CHAT_REQUEST_REPLY_EVENT, findChatSessionById, hydrateChatStorage, loadChatSessions, loadChatMessages, pushChatMessage, type ChatMessage, type ChatSession } from "@/lib/chat-storage";
+import { CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_MESSAGE_PUSHED_EVENT, CHAT_REQUEST_REPLY_EVENT, findChatSessionById, hydrateChatStorage, loadChatAppSettings, loadChatSessions, loadChatMessages, pushChatMessage, type ChatMessage, type ChatSession } from "@/lib/chat-storage";
 import { ensureGlobalBindingDefaults, resolveUserIdentity } from "@/lib/settings-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import { generateChatCompletion, flattenCompletionResult } from "@/lib/chat-engine";
@@ -262,7 +269,7 @@ type PendingCustomAppUpdatePrompt = {
   launchContext: Record<string, unknown>;
 };
 
-const CHAT_CUSTOM_APP_RETURN_SOURCES = new Set(["chat_plus_action", "chat_card", "chat_directive"]);
+const CHAT_CUSTOM_APP_RETURN_SOURCES = new Set(["chat_plus_action", "chat_card", "chat_directive", "chat_post"]);
 const CUSTOM_APP_BACKGROUND_RUNNER_TIMEOUT_MS = 5 * 60_000;
 
 type CustomAppEventRecord = {
@@ -419,7 +426,7 @@ function getInstalledCustomIconIds(): Set<string> {
 function migrateLegacyDesktopIconId(id: string, customIconIds = getInstalledCustomIconIds()): DesktopIconId | null {
   if (id === "weibo") return "game";
   if (id === "fortune") return "interview_magazine";
-  if (id === "forum") return "cocreate";
+  if (id === "forum") return null;
   if (isCustomAppIconId(id) && customIconIds.has(id)) return id;
   return id in ICONS ? id as IconId : null;
 }
@@ -693,6 +700,55 @@ function findNearestFreeCell(
     }
   }
   return best;
+}
+
+const ANONYMOUS_FORUM_ICON_ID = "anonymous_forum" as DesktopIconId;
+const ANONYMOUS_FORUM_PLACED_KEY = "ai_phone_builtin_anonymous_forum_placed_v1";
+
+/** 把旧的「匿名论坛」自定义应用图标原地替换为内置应用图标；没有旧图标时一次性摆到空位 */
+function migrateAnonymousForumIcon(
+  layout: DesktopLayout,
+  widgets: WidgetInstance[],
+  dock: DesktopIconId[],
+): DesktopLayout {
+  const installed = loadInstalledCustomApps();
+  const legacyApps = installed.filter(app => app.manifest?.id === "anonymous.forum" || app.name === "匿名论坛");
+  if (legacyApps.length > 0) {
+    kvSet(BUILTIN_ANONYMOUS_FORUM_DATA_ID_KEY, legacyApps[0].id);
+  }
+  const legacyIconIds = new Set<string>(legacyApps.map(app => toCustomAppIconId(app.id)));
+  const next = cloneDesktopLayout(layout, widgets);
+  let changed = false;
+
+  if (legacyIconIds.size > 0) {
+    for (const pageKey of getDesktopPageKeysForState(next, widgets)) {
+      next[pageKey] = (next[pageKey] ?? []).map(icon => {
+        if (!legacyIconIds.has(icon.id)) return icon;
+        changed = true;
+        return { ...icon, id: ANONYMOUS_FORUM_ICON_ID };
+      });
+    }
+  }
+
+  const hasBuiltin = getDesktopIconLayoutItems(next).some(icon => icon.id === ANONYMOUS_FORUM_ICON_ID)
+    || dock.includes(ANONYMOUS_FORUM_ICON_ID);
+  if (!hasBuiltin && !kvGet(ANONYMOUS_FORUM_PLACED_KEY)) {
+    const maxPage = Math.max(2, ...getDesktopPageKeysForState(next, widgets).map(getDesktopPageNumber));
+    for (let page = 1; page <= maxPage + 1; page += 1) {
+      const pageKey = getDesktopPageKey(page);
+      ensureDesktopPage(next, pageKey);
+      const widgetOcc = buildWidgetOccupancy(widgets.filter(w => w.page === page));
+      const usedCells = new Set((next[pageKey] ?? []).map(icon => `${icon.row},${icon.col}`));
+      const free = findNearestFreeCell(1, 1, widgetOcc, usedCells);
+      if (!free) continue;
+      next[pageKey] = [...(next[pageKey] ?? []), { id: ANONYMOUS_FORUM_ICON_ID, row: free.row, col: free.col }];
+      kvSet(ANONYMOUS_FORUM_PLACED_KEY, "1");
+      changed = true;
+      break;
+    }
+  }
+
+  return changed ? trimEmptyTrailingPages(next, widgets) : layout;
 }
 
 /** Displace only icons that overlap with widgets. Others stay put.
@@ -1562,11 +1618,12 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
         try {
           const normalized = normalizeLayout(JSON.parse(rawV2), hydratedWidgets, dockIds, hydratedFolders);
           const sane = sanitizeDesktopFolders(hydratedFolders, normalized, hydratedDock, hydratedWidgets);
+          const finalLayout = migrateAnonymousForumIcon(sane.layout, hydratedWidgets, hydratedDock);
           setFolders(sane.folders);
-          setLayout(sane.layout);
-          if (sane.changed) {
+          setLayout(finalLayout);
+          if (sane.changed || finalLayout !== sane.layout) {
             writeDesktopFolders(sane.folders);
-            kvSet(ICON_LAYOUT_STORAGE_KEY, JSON.stringify(sane.layout));
+            kvSet(ICON_LAYOUT_STORAGE_KEY, JSON.stringify(finalLayout));
           }
           setDesktopReady(true);
           return;
@@ -1578,16 +1635,22 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
           const parsed = JSON.parse(rawV1) as Record<string, unknown>;
           const w1 = hydratedWidgets.filter(w => w.page === 1);
           const w2 = hydratedWidgets.filter(w => w.page === 2);
-          setLayout({
+          const baseLayout = {
             page1: migratePageV1(parsed.page1, PAGE_1_DEFAULT, w1).filter(ic => !dockIds.has(ic.id)),
             page2: migratePageV1(parsed.page2, PAGE_2_DEFAULT, w2).filter(ic => !dockIds.has(ic.id)),
-          } as DesktopLayout);
+          } as DesktopLayout;
+          const finalLayout = migrateAnonymousForumIcon(baseLayout, hydratedWidgets, hydratedDock);
+          setLayout(finalLayout);
+          kvSet(ICON_LAYOUT_STORAGE_KEY, JSON.stringify(finalLayout));
           kvRemove(ICON_LAYOUT_STORAGE_KEY_V1);
           setDesktopReady(true);
           return;
         } catch {}
       }
-      setLayout(createDefaultDesktopIconLayout(hydratedWidgets));
+      const baseLayout = createDefaultDesktopIconLayout(hydratedWidgets);
+      const finalLayout = migrateAnonymousForumIcon(baseLayout, hydratedWidgets, hydratedDock);
+      setLayout(finalLayout);
+      if (finalLayout !== baseLayout) kvSet(ICON_LAYOUT_STORAGE_KEY, JSON.stringify(finalLayout));
       setDesktopReady(true);
     });
   }, []);
@@ -2057,6 +2120,12 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
     };
   }, [desktopReady]);
 
+  // 把内置匿名论坛的板块预设写进默认预设（不依赖打开应用）
+  useEffect(() => {
+    if (!desktopReady) return;
+    void ensureBuiltinAnonymousForumPresets();
+  }, [desktopReady]);
+
   useEffect(() => {
     const ids = collectThemeAssetIds(draftTheme);
     if (ids.length === 0) {
@@ -2412,6 +2481,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     }
     if (builtinIconId === "resources") setResourcesInitialPage("main");
     if (builtinIconId === "chat") setChatInitSessionId(null);
+    if (builtinIconId === ANONYMOUS_FORUM_ICON_ID) setAnonymousForumLaunchContext(null);
     setActiveApp(builtinIconId);
   }
 
@@ -2454,6 +2524,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
   const [chatInitSessionId, setChatInitSessionId] = useState<string | null>(null);
   const [activeChatSession, setActiveChatSession] = useState<ChatSession | null>(null);
   const [customAppLaunchContext, setCustomAppLaunchContext] = useState<CustomAppLaunchState | null>(null);
+  const [anonymousForumLaunchContext, setAnonymousForumLaunchContext] = useState<Record<string, unknown> | null>(null);
   const [appMarketLaunchContext, setAppMarketLaunchContext] = useState<Record<string, unknown> | null>(null);
   useEffect(() => {
     const handler = (e: Event) => {
@@ -2477,6 +2548,13 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
           openCustomAppWithBackgroundUpdateCheck(toCustomAppIconId(customAppId), launchContextRecord);
           if (detail.sessionId) setChatInitSessionId(detail.sessionId);
           else setChatInitSessionId(null);
+          return;
+        }
+        // 内置匿名论坛：聊天「发帖」会带 launchContext（板块/标题/正文/发帖人）
+        if (nextAppId === ANONYMOUS_FORUM_ICON_ID) {
+          setAnonymousForumLaunchContext(launchContextRecord);
+          setAppMarketLaunchContext(null);
+          setActiveApp(ANONYMOUS_FORUM_ICON_ID);
           return;
         }
         setCustomAppLaunchContext(customAppId
@@ -2529,6 +2607,14 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     };
     window.addEventListener("open-mini-chat", handler);
     return () => window.removeEventListener("open-mini-chat", handler);
+  }, []);
+  // 关闭「侧边小手机」开关时，已经打开的小窗也要一起收起
+  useEffect(() => {
+    const sync = () => {
+      if (loadChatAppSettings().miniPhoneEnabled !== true) setShowMiniChat(false);
+    };
+    window.addEventListener(CHAT_APP_SETTINGS_UPDATED_EVENT, sync);
+    return () => window.removeEventListener(CHAT_APP_SETTINGS_UPDATED_EVENT, sync);
   }, []);
 
   const openChatSessionFromNotice = useCallback((sessionId: string) => {
@@ -4181,6 +4267,25 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       );
     }
 
+    if (activeApp === "anonymous_forum") {
+      return (
+        <AnonymousForumApp
+          launchContext={anonymousForumLaunchContext}
+          onClose={() => {
+            const returnTo = customAppReturnTargetFromLaunchContext(anonymousForumLaunchContext || {});
+            setAnonymousForumLaunchContext(null);
+            if (returnTo?.appId === "chat") {
+              if (returnTo.sessionId) setChatInitSessionId(returnTo.sessionId);
+              setActiveApp("chat");
+              return;
+            }
+            setActiveApp(null);
+          }}
+          onNotice={setNotice}
+        />
+      );
+    }
+
     if (activeApp === "chat") {
       return (
         <PhoneChatApp
@@ -4305,10 +4410,6 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
 
     if (activeApp === "shopping") {
       return null;
-    }
-
-    if (activeApp === "forum") {
-      return <CampusForumApp onClose={() => setActiveApp(null)} />;
     }
 
     if (activeApp === "game") {
@@ -4688,7 +4789,10 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
               <MiniAppWindow
                 title="聊天"
                 visible={showMiniChat}
-                onClose={handleMiniChatClose}
+                defaultWidth={280}
+                defaultHeight={560}
+                minWidth={180}
+                minHeight={240}
                 onExpand={handleMiniChatExpand}
               >
                 <PhoneChatApp
@@ -5062,6 +5166,13 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                 </footer>
               ) : null}
               <FloatingTools />
+              <MiniPhoneLauncher
+                open={showMiniChat}
+                onToggle={() => {
+                  setMiniSharePayload(null);
+                  setShowMiniChat(value => !value);
+                }}
+              />
               <FloatingSidebar />
               <MascotFloat />
               {/* 预览弹窗宿主：独立于桌宠的展开/收起状态，否则桌宠收成小球时弹不出来 */}

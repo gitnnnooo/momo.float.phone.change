@@ -459,6 +459,21 @@ async function buildNPCReactionMessages(
 
     llmMessages.push(await buildMomentSnapshotMessage(post, character.id, apiConfig, "npc_reaction_post"));
 
+    // 兜底格式要求：即使当前预设没有启用「朋友圈NPC互动」，也能稳定解析出点赞与评论
+    llmMessages.push({
+        role: "user",
+        content: "【输出格式（必须严格遵守，优先于其它预设）】\n" +
+            "[NPC点赞]\n" +
+            "昵称, 昵称\n" +
+            "[/NPC点赞]\n" +
+            "[NPC评论]\n" +
+            "昵称: 评论内容\n" +
+            "昵称 回复 被回复者昵称: 评论内容\n" +
+            "[/NPC评论]\n" +
+            "要求：两个区块都必须输出，没有内容就留空；不要输出区块之外的任何解释、标题或 Markdown。",
+        _debugMeta: { marker: "moments_npc_reaction_format" },
+    });
+
     return {
         messages: llmMessages,
         apiConfig,
@@ -497,15 +512,15 @@ async function callLLM(
 async function generateNPCReactionsViaLLM(
     post: MomentPost,
     character: Character,
-): Promise<boolean> {
+): Promise<{ ok: boolean; commentCount: number }> {
     const result = await buildNPCReactionMessages(post, character);
-    if (!result) return false;
+    if (!result) return { ok: false, commentCount: 0 };
 
     const { messages, apiConfig, preset, regexes, appTags, userName } = result;
-    if (!apiConfig) return false;
+    if (!apiConfig) return { ok: false, commentCount: 0 };
 
     const responseText = await callLLM(apiConfig, preset, messages, `NPC-for-${character.name}`, regexes, appTags, userName);
-    if (!responseText) return false;
+    if (!responseText) return { ok: false, commentCount: 0 };
 
     const chars = loadCharacters();
     const userDisplayName = getUserName(character.id);
@@ -739,7 +754,7 @@ async function generateNPCReactionsViaLLM(
         triggerCharacterReplyIfNeeded(post, npcCommentsCreated);
     }
 
-    return true;
+    return { ok: true, commentCount: npcCommentsCreated.length };
 }
 
 /** Manually regenerate likes & comments for one post (used when the automatic run failed). */
@@ -775,7 +790,7 @@ export async function regenerateMomentReactions(postId: string): Promise<boolean
 
     const freshPost = loadMomentPosts().find(p => p.id === postId);
     if (!freshPost) return false;
-    return generateNPCReactionsViaLLM(freshPost, character);
+    return (await generateNPCReactionsViaLLM(freshPost, character)).ok;
 }
 
 // ── AI Reactions (for user posts) ──
@@ -1536,31 +1551,49 @@ function pollPendingReactions() {
         if (task.fireAt > now || firingSet.has(task.id)) continue;
         firingSet.add(task.id);
         executeReactionTask(task)
-            .then(() => removePendingReaction(task.id))       // remove only on success
+            .then((ok) => {
+                if (ok) { removePendingReaction(task.id); return; }
+                // 空评论或调用失败：有限次重试，避免一次模型偷懒就永久没有评论
+                const attempts = (task.attempts || 0) + 1;
+                removePendingReaction(task.id);
+                if (attempts >= 3) {
+                    console.warn("[Moments] NPC reaction gave up after retries:", task.postId);
+                    return;
+                }
+                addPendingReaction({
+                    type: task.type,
+                    postId: task.postId,
+                    characterId: task.characterId,
+                    fireAt: Date.now() + 2 * 60 * 1000,
+                    triggeringCommentIds: task.triggeringCommentIds,
+                    targetNpcName: task.targetNpcName,
+                    attempts,
+                });
+            })
             .catch(err => console.error("[Moments] Reaction task error, will retry:", err))
             .finally(() => firingSet.delete(task.id));
     }
 }
 
-async function executeReactionTask(task: PendingReaction) {
+async function executeReactionTask(task: PendingReaction): Promise<boolean> {
     const chars = loadCharacters();
     const posts = loadMomentPosts();
     const post = posts.find(p => p.id === task.postId);
-    if (!post) return;
+    if (!post) return true;
 
     const isUserPost = post.authorType === "user";
 
     switch (task.type) {
         case "npc_reaction": {
             const character = chars.find(c => c.id === task.characterId);
-            if (!character) return;
-            await generateNPCReactionsViaLLM(post, character);
+            if (!character) return true;
+            const result = await generateNPCReactionsViaLLM(post, character);
             if (isUserPost) sendBrowserNotification("朋友圈", { body: "有新的NPC互动" });
-            break;
+            return result.ok && result.commentCount > 0;
         }
         case "ai_comment": {
             const character = chars.find(c => c.id === task.characterId);
-            if (!character) return;
+            if (!character) return true;
             const likeProb = loadMomentsConfig().likeProb;
             let didLike = false;
             if (Math.random() < likeProb) {
@@ -1572,7 +1605,7 @@ async function executeReactionTask(task: PendingReaction) {
             } else if (isUserPost && didLike) {
                 sendBrowserNotification("朋友圈", { body: `${character.name} 赞了你的朋友圈` });
             }
-            break;
+            return true;
         }
         case "character_reply": {
             const allComments = loadMomentComments(post.id);
@@ -1580,25 +1613,26 @@ async function executeReactionTask(task: PendingReaction) {
                 ? allComments.filter(c => task.triggeringCommentIds!.includes(c.id))
                 : [];
             const visibleTriggeringComments = getVisibleMomentCommentsForCharacter(post, task.characterId, triggeringComments);
-            if (visibleTriggeringComments.length === 0) return;
+            if (visibleTriggeringComments.length === 0) return true;
             const replyChar = chars.find(c => c.id === task.characterId);
             const didReply = await triggerCharacterReply(post, task.characterId, visibleTriggeringComments);
             if (didReply) sendBrowserNotification("朋友圈", { body: `${replyChar?.name || "角色"} 回复了你的评论` });
-            break;
+            return true;
         }
         case "npc_reply": {
             const ownerChar = chars.find(c => c.id === task.characterId);
-            if (!ownerChar || !task.targetNpcName) return;
+            if (!ownerChar || !task.targetNpcName) return true;
             const allComments = loadMomentComments(post.id);
             const triggeringComment = task.triggeringCommentIds?.[0]
                 ? allComments.find(c => c.id === task.triggeringCommentIds![0])
                 : undefined;
-            if (!triggeringComment) return;
+            if (!triggeringComment) return true;
             const didReply = await generateTargetedNPCReply(post, ownerChar, triggeringComment, task.targetNpcName);
             if (didReply) sendBrowserNotification("朋友圈", { body: `${task.targetNpcName} 回复了你的评论` });
-            break;
+            return true;
         }
     }
+    return true;
 }
 
 // ── Preview Functions (for Debug Panel) ──

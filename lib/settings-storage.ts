@@ -1045,14 +1045,25 @@ function normalizeBindingConfig(config: BindingConfig): { config: BindingConfig;
         }
         return { ...binding, appOverrides: appOverrides as CharacterBinding["appOverrides"] };
     });
-    return {
-        config: {
-            ...config,
-            appDefaults: config.appDefaults && typeof config.appDefaults === "object" ? config.appDefaults : {},
-            characterBindings,
-        },
-        changed,
+    const next: BindingConfig = {
+        ...config,
+        appDefaults: config.appDefaults && typeof config.appDefaults === "object" ? config.appDefaults : {},
+        characterBindings,
     };
+    // 聊天日程 / 弹幕刷新合并为「聊天辅助 API」：旧配置迁移到新字段后删除旧键
+    if (!next.chatAuxApiConfigId) {
+        const legacy = next.chatScheduleApiConfigId || next.danmakuApiConfigId;
+        if (legacy) {
+            next.chatAuxApiConfigId = legacy;
+            changed = true;
+        }
+    }
+    if (next.chatScheduleApiConfigId || next.danmakuApiConfigId) {
+        delete next.chatScheduleApiConfigId;
+        delete next.danmakuApiConfigId;
+        changed = true;
+    }
+    return { config: next, changed };
 }
 
 export function loadBindingConfig(): BindingConfig {
@@ -1156,8 +1167,7 @@ export function removeApiConfigReferences(apiConfigId: string): void {
         "mascotApiConfigId",
         "qaApiConfigId",
         "reasoningTranslateApiConfigId",
-        "chatScheduleApiConfigId",
-        "danmakuApiConfigId",
+        "chatAuxApiConfigId",
     ] as const;
     for (const field of auxFields) {
         if (next[field] === apiConfigId) {
@@ -1244,7 +1254,7 @@ export function resolveBinding(
  * Falls back to global default apiConfigId if not explicitly set.
  */
 export function resolveAuxiliaryApiConfig(
-    field: "memorySummaryApiConfigId" | "embeddingApiConfigId" | "mascotApiConfigId" | "reasoningTranslateApiConfigId" | "qaApiConfigId" | "chatScheduleApiConfigId" | "danmakuApiConfigId"
+    field: "memorySummaryApiConfigId" | "embeddingApiConfigId" | "mascotApiConfigId" | "reasoningTranslateApiConfigId" | "qaApiConfigId" | "chatAuxApiConfigId"
 ): ApiConfig | null {
     const config = loadBindingConfig();
     const apiConfigs = loadApiConfigs();

@@ -164,11 +164,12 @@ export async function generateDanmakuItems(params: GenerateDanmakuParams): Promi
     const transcript = buildTranscript(recentMessages, params.characterName);
     if (!transcript) return { items: [], error: "还没有可以生成弹幕的对话" };
 
-    // 优先使用辅助 API 中单独配置的「弹幕刷新 API」，未配置时回退到角色 chat 槽位/全局默认
+    // 优先使用辅助 API 中单独配置的「聊天辅助 API」，未配置时回退到角色 chat 槽位/全局默认
     const bindings = loadBindingConfig();
     const apiConfigs = loadApiConfigs();
-    const auxApiConfig = bindings.danmakuApiConfigId
-        ? apiConfigs.find(config => config.id === bindings.danmakuApiConfigId)
+    const auxId = bindings.chatAuxApiConfigId || bindings.chatScheduleApiConfigId || bindings.danmakuApiConfigId;
+    const auxApiConfig = auxId
+        ? apiConfigs.find(config => config.id === auxId)
         : undefined;
     const slot = resolveBinding(bindings, params.characterId, "chat");
     const apiConfigId = slot.apiConfigId || bindings.globalDefaults.apiConfigId;

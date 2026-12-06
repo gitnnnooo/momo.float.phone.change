@@ -179,6 +179,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
     const [timeAware, setTimeAware] = useState(true);
     const [promptViewerEnabled, setPromptViewerEnabled] = useState(false);
     const [quickActionEnabled, setQuickActionEnabled] = useState(false);
+    const [miniPhoneEnabled, setMiniPhoneEnabled] = useState(false);
     const [roleplayDiscussionEnabled, setRoleplayDiscussionEnabled] = useState(false);
     const [floatingDockEnabled, setFloatingDockEnabled] = useState(false);
     const [floatingDockSheetOpen, setFloatingDockSheetOpen] = useState(false);
@@ -323,6 +324,12 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
         onNotice(next ? "已开启快捷操作" : "已关闭快捷操作");
     }, [onNotice]);
 
+    const handleMiniPhoneChange = useCallback((next: boolean) => {
+        setMiniPhoneEnabled(next);
+        saveChatAppSettings({ ...loadChatAppSettings(), miniPhoneEnabled: next });
+        onNotice(next ? "已开启侧边小手机" : "已关闭侧边小手机");
+    }, [onNotice]);
+
     const handleFloatingDockChange = useCallback((next: boolean) => {
         setFloatingDockEnabled(next);
         saveChatAppSettings({ ...loadChatAppSettings(), floatingDockEnabled: next });
@@ -455,6 +462,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
         setTimeAware(settings.timeAware !== false);
         setPromptViewerEnabled(settings.promptViewerEnabled === true);
         setQuickActionEnabled(settings.quickActionEnabled === true);
+        setMiniPhoneEnabled(settings.miniPhoneEnabled === true);
         setFloatingDockEnabled(settings.floatingDockEnabled === true);
         setFloatingSidebarEnabled(settings.floatingSidebarEnabled === true);
         setFloatingSidebarAppIds(Array.isArray(settings.floatingSidebarAppIds) ? settings.floatingSidebarAppIds : DEFAULT_SIDEBAR_APP_IDS);
@@ -630,6 +638,18 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                     </span>
                                     <span className="menu-right settings-tools-menu-toggle">
                                         <Toggle checked={quickActionEnabled} onChange={handleQuickActionChange} className="settings-toggle-control" />
+                                    </span>
+                                </div>
+                                <div className="menu-item settings-tools-menu-item">
+                                    <span className="card-icon card-icon-glass">
+                                        <GlassIcon name="icons" />
+                                    </span>
+                                    <span className="settings-tools-menu-copy">
+                                        <span className="menu-label appearance-menu-item-label">侧边小手机</span>
+                                        <span className="menu-desc settings-tools-menu-desc">开启后显示悬浮按钮，点击打开聊天小窗</span>
+                                    </span>
+                                    <span className="menu-right settings-tools-menu-toggle">
+                                        <Toggle checked={miniPhoneEnabled} onChange={handleMiniPhoneChange} className="settings-toggle-control" />
                                     </span>
                                 </div>
                                 <div className="menu-item settings-tools-menu-item">

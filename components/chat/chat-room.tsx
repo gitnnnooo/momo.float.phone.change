@@ -28,6 +28,7 @@ import { EmojiPanel, StickerPanel } from "./emoji-panel";
 import { StickerSearchSuggest } from "./sticker-search-suggest";
 import { StateValuesPanel } from "./state-values-panel";
 import { generateChatCompletion, generateOfflineChatCompletion, flattenCompletionResult, ChatEngineError } from "@/lib/chat-engine";
+import { simpleLLMCall } from "@/lib/api-helpers";
 import { CHAT_DANMAKU_GENERATED_EVENT, generateDanmakuItems } from "@/lib/danmaku-engine";
 import { loadChatDanmaku, loadDanmakuScrollTop, saveChatDanmaku, saveDanmakuScrollTop } from "@/lib/chat-danmaku-storage";
 import { formatOfflineTurnXml as formatOfflineTurnXmlShared, buildOfflinePromptHistory as buildOfflinePromptHistoryShared } from "@/lib/offline-prompt-builder";
@@ -58,7 +59,7 @@ import { TransferTargetModal } from "./transfer-target-modal";
 import { GiftPickerModal } from "./gift-picker-modal";
 import { ConfirmDialog } from "@/components/ui/modal";
 import { deleteWeixinCloudMessagesFromCloud, emitWeixinSyncToast, syncAllWeixinBotRuntimesToCloud } from "@/lib/weixin-cloud-sync";
-import { loadBindingConfig, loadPresets, loadRegexes, resolveBinding, USER_IDENTITIES_UPDATED_EVENT } from "@/lib/settings-storage";
+import { loadApiConfigs, loadBindingConfig, loadPresets, loadRegexes, resolveBinding, USER_IDENTITIES_UPDATED_EVENT } from "@/lib/settings-storage";
 import { resolveChatAccountUserIdentity } from "@/lib/chat-scope-storage";
 import { generateGroupChatCompletion, generateGroupOfflineChatCompletion, parseGroupChatResponse, buildEditableGroupRoundText } from "@/lib/group-chat-engine";
 import { appendChatOfflineTurn, clearChatOfflineTurns, deleteChatOfflineTurn, deleteChatOfflineTurnsFrom, extractThinkingTag, loadChatOfflineTurns, parseOfflineResponse, preserveChatOfflineSummaries, saveChatOfflineTurns, updateChatOfflineTurn, type ChatOfflineTurn } from "@/lib/chat-offline-storage";
@@ -73,10 +74,11 @@ import { useKeyboardDismissAutoSend } from "@/components/chat/use-keyboard-dismi
 import { cancelBailoutKey } from "@/lib/push-bailout-client";
 import { PENDING_REPLY_PREFIX } from "@/lib/friend-request-engine";
 import type { UserIdentity } from "@/components/settings/user-identity";
-import { AlertCircle, Blocks, Bookmark, BookmarkCheck, CalendarDays, Check, ChevronLeft, ChevronRight, Clapperboard, Clock, Copy, CornerUpLeft, Gift, Languages, ListChecks, Loader2, MessageCircle, MoreHorizontal, PhoneCall, RotateCcw, SquarePen, Trash, Trash2, Undo2, User, WandSparkles, X } from "lucide-react";
+import { AlertCircle, Blocks, Bookmark, BookmarkCheck, CalendarDays, Check, ChevronLeft, ChevronRight, Clapperboard, Clock, Copy, CornerUpLeft, Gift, Languages, ListChecks, Loader2, MessageCircle, MoreHorizontal, Newspaper, PhoneCall, RotateCcw, SquarePen, Trash, Trash2, Undo2, User, WandSparkles, X } from "lucide-react";
 import { extractScheduleItemsFromConversation, type ConversationScheduleDraft } from "@/lib/calendar-engine";
 import { upsertCalendarScheduleItem, loadCalendarWeekPlan, deleteCalendarScheduleItem } from "@/lib/calendar-storage";
-import { getWeekStartIso, getWeekdayLabel } from "@/lib/calendar-utils";
+import { getWeekStartIso, getWeekdayLabel, formatIsoDate, timeToMinutes } from "@/lib/calendar-utils";
+import type { CalendarScheduleItem } from "@/lib/calendar-types";
 import { setDebugChatState } from "@/lib/debug-store";
 import { SessionCustomCSS } from "@/components/ui/session-custom-css";
 import { setChatActive } from "@/lib/music-action-queue";
@@ -162,6 +164,24 @@ function uiRole(msg: ChatMessage): string {
 }
 
 const CTX_MENU_ICON_SIZE = 17;
+
+// 与内置匿名论坛的板块 id 保持一致；聊天里发帖只允许落在这 8 个板块
+const FORUM_POST_BOARDS = [
+    { id: "free", name: "自由畅谈" },
+    { id: "confess", name: "心动信号" },
+    { id: "chat", name: "吃瓜爆料" },
+    { id: "tree", name: "树洞吐槽" },
+    { id: "love", name: "情感天地" },
+    { id: "sos", name: "江湖救急" },
+    { id: "live", name: "直播现场" },
+    { id: "shadow", name: "光影捕手" },
+] as const;
+
+type ForumPostDraft = {
+    board: string;
+    title: string;
+    body: string;
+};
 
 type CtxMenuItemProps = {
     label: string;
@@ -960,6 +980,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     onOpenRichModal: (modal: RichModalKind) => void;
     onOpenCustomPlusAction: (action: RegisteredCustomAppChatPlusAction) => void;
     onOpenChatStats: () => void;
+    onOpenDaySchedule: () => void;
     onStartVideoCall: () => void;
     onStartVoiceCall: () => void;
     onReversePhone: () => void;
@@ -1003,6 +1024,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     onOpenRichModal,
     onOpenCustomPlusAction,
     onOpenChatStats,
+    onOpenDaySchedule,
     onStartVideoCall,
     onStartVoiceCall,
     onReversePhone,
@@ -1186,6 +1208,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
         { id: "location", icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" /><circle cx="12" cy="10" r="3" /></svg>, label: "位置", onClick: () => onOpenRichModal("location") },
         { id: "voice-msg", icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="22" /><line x1="8" y1="22" x2="16" y2="22" /></svg>, label: "语音条", onClick: () => onOpenRichModal("voice_msg") },
         { id: "chat-stats", icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><line x1="6" y1="20" x2="6" y2="11" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="18" y1="20" x2="18" y2="8" /></svg>, label: "聊天统计", onClick: onOpenChatStats },
+        { id: "day-schedule", icon: <CalendarDays size={22} strokeWidth={1.5} color="var(--c-text)" />, label: "日程", onClick: onOpenDaySchedule },
         ...customPlusActions.map(action => ({
             id: `custom:${action.appId}:${action.id}`,
             icon: action.appIconDataUrl
@@ -1734,6 +1757,41 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
         if (resizeFrameRef.current) window.cancelAnimationFrame(resizeFrameRef.current);
     }, []);
 
+    // 安卓上下线输入框偶尔会自己失焦、连带收起键盘（线上输入栏不复现）。
+    // 兜底：失焦发生的瞬间键盘仍处于打开状态、焦点掉回了 body（不是用户点了别的控件），
+    // 就把焦点补回来。用户主动点别处或先收键盘再失焦时都不会触发。
+    const focusGuardGestureAtRef = useRef(0);
+    useEffect(() => {
+        const ta = textareaRef.current;
+        if (!ta) return;
+        const viewport = window.visualViewport;
+        const keyboardInset = () => Math.max(
+            0,
+            viewport ? window.innerHeight - viewport.height - viewport.offsetTop : 0,
+        );
+        const markGesture = () => { focusGuardGestureAtRef.current = Date.now(); };
+        const onBlur = () => {
+            // 用户刚有过触摸/点击：尊重用户操作
+            if (Date.now() - focusGuardGestureAtRef.current < 800) return;
+            // 失焦时键盘已经收起 = 用户自己收起的键盘
+            if (keyboardInset() < 80) return;
+            window.setTimeout(() => {
+                if (!ta.isConnected) return;
+                const active = document.activeElement;
+                if (active && active !== document.body) return;
+                ta.focus({ preventScroll: true });
+            }, 60);
+        };
+        document.addEventListener("pointerdown", markGesture, true);
+        document.addEventListener("touchstart", markGesture, true);
+        ta.addEventListener("blur", onBlur);
+        return () => {
+            document.removeEventListener("pointerdown", markGesture, true);
+            document.removeEventListener("touchstart", markGesture, true);
+            ta.removeEventListener("blur", onBlur);
+        };
+    }, []);
+
     const setTextAndResize = useCallback((text: string) => {
         inputTextRef.current = text;
         setInputText(text);
@@ -1966,10 +2024,6 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         scale: number;
         active: boolean;
     } | null>(null);
-    useEffect(() => {
-        const timer = window.setInterval(() => setMeetingNowTick(Date.now()), 30_000);
-        return () => window.clearInterval(timer);
-    }, []);
     const [pendingOfflineUserText, setPendingOfflineUserText] = useState("");
     // 线下生成失败/停止时回填输入栏的草稿（state 驱动，避免组件引用为空时丢失）
     const [offlineDraftRestore, setOfflineDraftRestore] = useState<{ text: string; nonce: number } | null>(null);
@@ -2012,6 +2066,9 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [activeCustomChatPlus, setActiveCustomChatPlus] = useState<ActiveCustomChatPlus | null>(null);
     const [showSettings, setShowSettings] = useState(false);
     const [showChatStats, setShowChatStats] = useState(false);
+    const [showDaySchedule, setShowDaySchedule] = useState(false);
+    const [scheduleSheetMemberId, setScheduleSheetMemberId] = useState("");
+    const [scheduleMemberPickerVisible, setScheduleMemberPickerVisible] = useState(false);
     const [showCharacterMoments, setShowCharacterMoments] = useState(false);
     // 日程默认不显示：当前时段有日程时标题栏才出现日历图标；显示/隐藏选择会被记住
     const [showScheduleBar, setShowScheduleBar] = useState(() => kvGet(SCHEDULE_BAR_VISIBLE_KEY) === "1");
@@ -2347,6 +2404,15 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const menuOpenedAtRef = useRef(0);
     const [instructionRetryTargetId, setInstructionRetryTargetId] = useState<string | null>(null);
     const [instructionRetryDraft, setInstructionRetryDraft] = useState("");
+    // 发帖到匿名论坛：右键消息 -> 选择发帖人 -> 生成预览 -> 进论坛发布
+    const [forumPostTranscript, setForumPostTranscript] = useState("");
+    const [forumPostStage, setForumPostStage] = useState<"role" | "preview" | null>(null);
+    const [forumPostRole, setForumPostRole] = useState<"character" | "passerby">("character");
+    const [forumPostCharacterId, setForumPostCharacterId] = useState("");
+    const [forumPostDraft, setForumPostDraft] = useState<ForumPostDraft | null>(null);
+    const [forumPostBusy, setForumPostBusy] = useState(false);
+    // 生成过程中关闭弹窗时作废这次请求，避免结果回来又把弹窗弹起来
+    const forumPostSeqRef = useRef(0);
     const [isMultiSelectMode, setIsMultiSelectMode] = useState(false);
     const [selectedMessageIds, setSelectedMessageIds] = useState<Set<string>>(new Set());
     const [showConfirmMultiDelete, setShowConfirmMultiDelete] = useState(false);
@@ -2705,6 +2771,9 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
 
     // Flat array of group characters for components that need it
     const groupCharacters = useMemo(() => [...groupCharMap.values()], [groupCharMap]);
+    // 发帖时可选的发帖人：单聊是当前角色，群聊是全部群成员
+    const forumPostCandidates = character ? [character] : (session.isGroup ? groupCharacters : []);
+    const forumPostCharacter = forumPostCandidates.find(item => item.id === forumPostCharacterId) ?? null;
     const groupCharacterNames = useMemo(() => groupCharacters.map(item => item.name).filter(Boolean).join("、"), [groupCharacters]);
     // 日程条：单聊取当前角色，群聊取全部群成员（显示所有角色进行中的日程）
     const scheduleMembers = useMemo(
@@ -2713,6 +2782,36 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             : character ? [{ id: character.id, name: character.name }] : [],
         [session.isGroup, groupCharacters, character]
     );
+    // 「日程」弹窗：当前角色 / 全部群成员今天的全部日程
+    // 「日程」弹窗：默认看第一位成员；群聊点左上角头像可切换角色
+    const scheduleSheetMember = scheduleMembers.find(member => member.id === scheduleSheetMemberId) ?? scheduleMembers[0] ?? null;
+    // 头像选择卡片的候选：单聊是当前角色，群聊是全部群成员
+    const scheduleMemberOptions = useMemo(() => {
+        const source = session.isGroup ? groupCharacters : character ? [character] : [];
+        return source.map(item => ({ id: item.id, name: item.name, avatar: item.avatar }));
+    }, [session.isGroup, groupCharacters, character]);
+    const scheduleSheetAvatar = scheduleMemberOptions.find(item => item.id === scheduleSheetMember?.id)?.avatar;
+    const todayScheduleEntries = useMemo(() => {
+        const entries: Array<{ key: string; item: CalendarScheduleItem; ownerName?: string; active: boolean }> = [];
+        if (!showDaySchedule || !scheduleSheetMember) return entries;
+        const now = new Date();
+        const todayIso = formatIsoDate(now);
+        const nowMinutes = now.getHours() * 60 + now.getMinutes();
+        const plan = loadCalendarWeekPlan("character", scheduleSheetMember.id, getWeekStartIso(now));
+        if (!plan) return entries;
+        plan.items.forEach(item => {
+            if (item.date !== todayIso) return;
+            const start = timeToMinutes(item.startTime);
+            const end = timeToMinutes(item.endTime);
+            entries.push({
+                key: scheduleSheetMember.id + "|" + item.id,
+                item,
+                active: !Number.isNaN(start) && !Number.isNaN(end) && start <= nowMinutes && nowMinutes < end,
+            });
+        });
+        return entries.sort((a, b) => timeToMinutes(a.item.startTime) - timeToMinutes(b.item.startTime));
+    }, [showDaySchedule, scheduleSheetMember]);
+    const todayScheduleLabel = `${new Date().getMonth() + 1}月${new Date().getDate()}日 ${getWeekdayLabel(new Date())}`;
 
     const activeRegexes = useMemo<RegexConfig[]>(() => {
         const bindings = loadBindingConfig();
@@ -6880,6 +6979,157 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         void extractScheduleFromText(text);
     };
 
+    /** 聊天发帖：把截止被点消息的最近 20 条对话整理成纯文本 */
+    const buildForumPostTranscript = (m: ChatMessage) => {
+        const index = messages.findIndex(item => item.id === m.id);
+        const end = index < 0 ? messages.length : index + 1;
+        const roleName = (role: string) => (role === "user" ? "我" : character?.name || "对方");
+        return messages
+            .slice(Math.max(0, end - 20), end)
+            .filter(item => (item.role === "user" || item.role === "assistant") && typeof item.content === "string" && item.content.trim())
+            .map(item => `${roleName(item.role)}：${stripXmlTagBlocks(item.content, ["thinking", "reasoning"]).replace(/\s+/g, " ").trim().slice(0, 400)}`)
+            .join("\n");
+    };
+
+    const resetForumPost = () => {
+        forumPostSeqRef.current += 1;
+        setForumPostTranscript("");
+        setForumPostStage(null);
+        setForumPostDraft(null);
+        setForumPostBusy(false);
+        setForumPostCharacterId("");
+    };
+
+    const startForumPost = (m: ChatMessage) => {
+        setActiveMessageId(null);
+        setContextMenuAnchor(null);
+        setForumPostTranscript(buildForumPostTranscript(m).trim());
+        setForumPostRole(forumPostCandidates.length ? "character" : "passerby");
+        setForumPostCharacterId(forumPostCandidates[0]?.id || "");
+        setForumPostDraft(null);
+        setForumPostStage("role");
+    };
+
+    /** 线下模式：把截止被点轮次的最近 10 轮对话整理成纯文本 */
+    const startForumPostFromOfflineTurn = (turn: ChatOfflineTurn) => {
+        const index = offlineTurns.findIndex(item => item.id === turn.id);
+        const end = index < 0 ? offlineTurns.length : index + 1;
+        const transcript = offlineTurns
+            .slice(Math.max(0, end - 10), end)
+            .map(item => `我：${stripXmlTagBlocks(item.userContent, ["thinking", "reasoning"]).trim()}\n${character?.name || "对方"}：${stripXmlTagBlocks(item.assistantContent, ["thinking", "reasoning"]).trim()}`)
+            .join("\n")
+            .trim();
+        setActiveOfflineTarget(null);
+        setContextMenuAnchor(null);
+        setForumPostTranscript(transcript);
+        setForumPostRole(forumPostCandidates.length ? "character" : "passerby");
+        setForumPostCharacterId(forumPostCandidates[0]?.id || "");
+        setForumPostDraft(null);
+        setForumPostStage("role");
+    };
+
+    /** 兜底脱敏：把正文里出现的真实角色名替换成路人代称，避免模型漏改 */
+    const sanitizeForumPostText = (text: string, posterName: string) => {
+        const names = new Set<string>();
+        loadCharacters().forEach(item => {
+            const name = (item.name || "").trim();
+            if (name.length >= 2) names.add(name);
+        });
+        forumPostCandidates.forEach(item => {
+            const name = (item.name || "").trim();
+            if (name.length >= 2) names.add(name);
+        });
+        const selfName = (posterName || "").trim();
+        if (selfName.length >= 2) names.add(selfName);
+        const aliases = ["我朋友", "那个学长", "同事", "一个熟人"];
+        let aliasIndex = 0;
+        let out = text;
+        // 长名字优先替换，避免短名字先命中把长名字拆坏
+        [...names].sort((a, b) => b.length - a.length).forEach(name => {
+            if (!out.includes(name)) return;
+            const alias = name === selfName ? "我" : aliases[aliasIndex++ % aliases.length];
+            out = out.split(name).join(alias);
+        });
+        return out;
+    };
+
+    /** 用聊天 AI 通道生成论坛帖草稿：板块、标题、正文 */
+    const generateForumPostDraft = async () => {
+        if (!forumPostTranscript || forumPostBusy) return;
+        const transcript = forumPostTranscript.trim();
+        if (!transcript) {
+            showChatToast("这段对话没有可用的文字内容");
+            return;
+        }
+        const charId = forumPostCharacter?.id || "";
+        const charName = forumPostCharacter?.name || "对方";
+        const bindings = loadBindingConfig();
+        const configs = loadApiConfigs();
+        // 优先用「聊天辅助 API」，没有配置时回退到角色 chat 槽位/全局默认
+        const auxId = bindings.chatAuxApiConfigId || bindings.chatScheduleApiConfigId || bindings.danmakuApiConfigId;
+        const auxConfig = auxId ? configs.find(item => item.id === auxId) : undefined;
+        const binding = resolveBinding(bindings, charId, "chat");
+        const apiConfig = auxConfig || configs.find(item => item.id === binding.apiConfigId) || configs[0];
+        if (!apiConfig) {
+            showChatToast("还没有配置可用的文字 API");
+            return;
+        }
+        const boards = FORUM_POST_BOARDS.map(item => `${item.id}=${item.name}`).join("，");
+        const persona = forumPostRole === "character"
+            ? `发帖人身份：${charName}本人。用${charName}的第一人称口吻发帖，保留其性格、说话习惯和情绪；不要把聊天记录逐句照搬，改写成一篇像真人随手发的论坛帖。即使以第一人称叙事，也绝对不能写出自己或任何人的真实姓名/角色名，需要提及时用「我朋友」「那个学长」「同事」等代称。`
+            : "发帖人身份：与聊天双方无关的匿名路人网友。用第三人称旁观口吻转述这件事。必须彻底脱敏：不得出现聊天里任何真实姓名或身份信息，把当事人自然代称为「我朋友」「那个学长」「路上偶遇的陌生人」「同事」等；不要暴露聊天记录原文，也不要写“聊天记录里”这类字眼。";
+        const prompt = `请根据下面这段聊天记录，写一篇匿名论坛帖子。\n${persona}\n可选板块：${boards}\n要求：\n1. 选出最合适的板块；\n2. 标题不超过 26 个字，可用【】前缀，要有让人想点进来的欲望；\n3. 正文 150~350 字，口语化，像真人打字，可分 1~2 段；\n4. 标题和正文中严禁出现任何真实姓名、角色名、昵称或备注名（包括你自己和聊天里出现的所有人），一律用「我朋友」「那个学长」「同事」「路上偶遇的陌生人」等代称；直接讲故事，不要提到“聊天记录”“对话”这类字眼；\n5. 只输出 JSON，格式：{"board":"板块id","title":"标题","body":"正文"}\n\n聊天记录：\n${transcript}`;
+        setForumPostBusy(true);
+        const seq = ++forumPostSeqRef.current;
+        try {
+            const result = await simpleLLMCall(apiConfig, [
+                { role: "system", content: "你是匿名论坛的资深网友，擅长把日常对话改写成有网感、有钩子、像真人随手发的论坛帖。只输出 JSON，不要任何解释。" },
+                { role: "user", content: prompt },
+            ], { max_tokens: 900, label: "论坛发帖" });
+            if (seq !== forumPostSeqRef.current) return;
+            if (!result.content) throw new Error(result.error || "生成失败，请重试");
+            const raw = stripXmlTagBlocks(result.content, ["thinking", "reasoning", "think"]);
+            const matched = raw.match(/\{[\s\S]*\}/);
+            let parsed: { board?: unknown; title?: unknown; body?: unknown } | null = null;
+            try {
+                parsed = matched ? JSON.parse(matched[0]) : null;
+            } catch {
+                parsed = null;
+            }
+            const parsedBoard = typeof parsed?.board === "string" ? parsed.board : "";
+            const board = FORUM_POST_BOARDS.some(item => item.id === parsedBoard) ? parsedBoard : "tree";
+            const title = sanitizeForumPostText(String(parsed?.title || "").trim(), charName).slice(0, 40);
+            const body = sanitizeForumPostText(String(parsed?.body || "").trim(), charName);
+            if (!body) throw new Error("生成结果为空，请重试");
+            setForumPostDraft({ board, title, body });
+            setForumPostStage("preview");
+        } catch (error) {
+            if (seq === forumPostSeqRef.current) {
+                showChatToast(error instanceof Error ? error.message : "生成失败，请重试");
+            }
+        } finally {
+            if (seq === forumPostSeqRef.current) setForumPostBusy(false);
+        }
+    };
+
+    /** 带着草稿打开内置匿名论坛，落到「我要发帖」页 */
+    const openForumPost = () => {
+        if (!forumPostDraft) return;
+        const launchContext = {
+            source: "chat_post",
+            board: forumPostDraft.board,
+            title: forumPostDraft.title,
+            body: forumPostDraft.body,
+            posterRole: forumPostRole,
+            characterId: forumPostRole === "character" ? forumPostCharacter?.id || "" : "",
+            characterName: forumPostRole === "character" ? forumPostCharacter?.name || "" : "",
+            sessionId: session.id,
+            returnTo: { appId: "chat", sessionId: session.id },
+        };
+        resetForumPost();
+        window.dispatchEvent(new CustomEvent("open-app", { detail: { appId: "anonymous_forum", launchContext } }));
+    };
+
     /** 写入日历；overwrite 时先删掉冲突的原有日程 */
     const writeScheduleItems = (conflictsToOverwrite: ScheduleConflict[]) => {
         if (!scheduleDrafts || scheduleDrafts.length === 0) return;
@@ -6951,6 +7201,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 <CtxMenuItem label="编辑" icon={<SquarePen size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => handleOfflineEditStart(turn, role)} />
                 <CtxMenuItem label="添加日程" icon={<CalendarDays size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => handleAddScheduleFromOfflineTurn(turn)} />
                 <CtxMenuItem label="重试以下" danger icon={<RotateCcw size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => void handleOfflineRetryFrom(turn.id)} />
+                <CtxMenuItem label="发帖" icon={<Newspaper size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => startForumPostFromOfflineTurn(turn)} />
                 <CtxMenuDivider />
                 <CtxMenuItem label="删除" danger icon={<Trash2 size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => handleOfflineDeleteTurn(turn.id, role)} />
                 <CtxMenuItem label="删除以下" danger icon={<Trash size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => handleOfflineDeleteTurnsFrom(turn.id, role)} />
@@ -7027,6 +7278,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 )}
                 <CtxMenuDivider />
                 <CtxMenuItem label="引用" icon={<CornerUpLeft size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => { setQuotingMessage(m); setActiveMessageId(null); }} />
+                <CtxMenuItem label="发帖" icon={<Newspaper size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => startForumPost(m)} />
                 <CtxMenuItem label="收藏" icon={<BookmarkCheck size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => { setActiveMessageId(null); void favoriteStoredMessages([storedMessageId]); }} />
                 {options?.allowMultiSelect !== false && (
                     <CtxMenuItem label="多选" icon={<ListChecks size={CTX_MENU_ICON_SIZE} strokeWidth={1.8} />} onClick={() => startMultiSelectFromMessage(m)} />
@@ -7328,6 +7580,25 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             return status === "accepted" || status === "declined";
         });
     }, [dedupedMessages, normalizeDisplayParts, renderDisplayText, session.id, meetingNowTick]);
+
+    // 只有确实存在见面预约、或未到时间的邀请卡倒计时时，才需要 30 秒心跳刷新；
+    // 普通聊天不该每 30 秒把整段消息重投影、重渲染一次（移动端会明显卡一下）。
+    const needsMeetingTick = useMemo(() => {
+        if (typeof window === "undefined") return false;
+        if (loadMeetingAppointments().some(item => item.sessionId === session.id)) return true;
+        const now = Date.now();
+        return projectedMessages.some(msg => {
+            if (msg.mediaType !== "meeting_invite" || msg.isRetracted) return false;
+            const fireAt = msg.mediaData?.meetingInviteFireAt;
+            return typeof fireAt === "number" && fireAt > now;
+        });
+    }, [projectedMessages, session.id, meetingNowTick]);
+
+    useEffect(() => {
+        if (!needsMeetingTick) return;
+        const timer = window.setInterval(() => setMeetingNowTick(Date.now()), 30_000);
+        return () => window.clearInterval(timer);
+    }, [needsMeetingTick]);
 
     // Build a map: startMsgId → { startIdx, endIdx, duration }
     // and a set of all message indices that belong to a voice call group
@@ -8854,6 +9125,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
 	                onOpenRichModal={(modal) => { setShowPlusMenu(false); if ((modal as string) === "listening") setShowMusicPanel(true); else setRichModal(modal); }}
                 onOpenCustomPlusAction={handleOpenCustomPlusAction}
                 onOpenChatStats={() => { setShowPlusMenu(false); setShowChatStats(true); }}
+                onOpenDaySchedule={() => { setShowPlusMenu(false); setScheduleMemberPickerVisible(false); setScheduleSheetMemberId(scheduleMembers[0]?.id || ""); setShowDaySchedule(true); }}
                 onStartVideoCall={() => { cancelFollowUp(session.id); setShowPlusMenu(false); setCallInitiator("user"); setShowVideoCall(true); }}
                 onStartVoiceCall={() => { cancelFollowUp(session.id); setShowPlusMenu(false); setCallInitiator("user"); setShowVoiceCall(true); }}
                 onReversePhone={() => { cancelFollowUp(session.id); clearStuckGeneration(); setShowPlusMenu(false); if (!reverseInvitation) setReverseInvitation({}); }}
@@ -9148,6 +9420,134 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 />
             )}
 
+            {showDaySchedule && (
+                <div className="modal-overlay" data-ui="modal" role="dialog" aria-modal="true" aria-label="今日日程" onClick={() => setShowDaySchedule(false)}>
+                    <div
+                        onClick={event => {
+                            event.stopPropagation();
+                            if (scheduleMemberPickerVisible) setScheduleMemberPickerVisible(false);
+                        }}
+                        style={{
+                            width: "min(78%, 320px)",
+                            maxHeight: "84%",
+                            overflowY: "auto",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 12,
+                            padding: "16px 14px 12px",
+                            borderRadius: 22,
+                            background: "color-mix(in srgb, var(--c-panel) 74%, transparent)",
+                            backdropFilter: "blur(22px) saturate(150%)",
+                            WebkitBackdropFilter: "blur(22px) saturate(150%)",
+                            border: "1px solid color-mix(in srgb, var(--c-card-border) 40%, transparent)",
+                            boxShadow: "0 18px 48px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.5)",
+                        }}
+                    >
+                        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                            <div style={{ position: "relative", flexShrink: 0 }}>
+                                <button
+                                    type="button"
+                                    onClick={event => {
+                                        event.stopPropagation();
+                                        if (!session.isGroup || scheduleMembers.length <= 1) return;
+                                        setScheduleMemberPickerVisible(visible => !visible);
+                                    }}
+                                    aria-label={session.isGroup && scheduleMembers.length > 1 ? "切换角色" : undefined}
+                                    style={{ width: 36, height: 36, padding: 0, minHeight: 0, border: 0, borderRadius: "50%", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14, fontWeight: 700, color: "var(--c-text-title)", background: "color-mix(in srgb, var(--c-accent) 14%, transparent)", cursor: session.isGroup && scheduleMembers.length > 1 ? "pointer" : "default" }}
+                                >
+                                    {scheduleSheetAvatar ? (
+                                        <img src={scheduleSheetAvatar} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                                    ) : ((scheduleSheetMember?.name || "?").trim().charAt(0))}
+                                </button>
+                                {scheduleMemberPickerVisible && scheduleMemberOptions.length > 0 && (
+                                    <div
+                                        onClick={event => event.stopPropagation()}
+                                        style={{
+                                            position: "absolute",
+                                            top: 42,
+                                            left: 0,
+                                            zIndex: 30,
+                                            display: "flex",
+                                            gap: 4,
+                                            padding: 6,
+                                            borderRadius: 14,
+                                            maxWidth: 180,
+                                            overflowX: "auto",
+                                            background: "color-mix(in srgb, var(--c-panel) 92%, transparent)",
+                                            backdropFilter: "blur(20px) saturate(150%)",
+                                            WebkitBackdropFilter: "blur(20px) saturate(150%)",
+                                            border: "1px solid color-mix(in srgb, var(--c-card-border) 45%, transparent)",
+                                            boxShadow: "0 12px 30px rgba(0,0,0,.22)",
+                                        }}
+                                    >
+                                        {scheduleMemberOptions.map(item => {
+                                            const selected = item.id === scheduleSheetMember?.id;
+                                            return (
+                                                <button
+                                                    key={item.id}
+                                                    type="button"
+                                                    onClick={() => { setScheduleSheetMemberId(item.id); setScheduleMemberPickerVisible(false); }}
+                                                    style={{ flex: "0 0 auto", width: 30, display: "flex", flexDirection: "column", alignItems: "center", gap: 3, padding: 0, minHeight: 0, border: 0, background: "none", cursor: "pointer" }}
+                                                >
+                                                    <span style={{ width: 16, height: 16, borderRadius: "50%", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 8, fontWeight: 700, color: "var(--c-text-title)", background: "color-mix(in srgb, var(--c-accent) 14%, transparent)", boxShadow: selected ? "0 0 0 1.5px var(--c-icon-active)" : "none" }}>
+                                                        {item.avatar ? <img src={item.avatar} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : (item.name || "?").trim().charAt(0)}
+                                                    </span>
+                                                    <span className="truncate" style={{ maxWidth: 30, fontSize: 9.5, fontWeight: selected ? 700 : 500, color: selected ? "var(--c-text-title)" : "var(--c-text-sub)" }}>{item.name || "未命名"}</span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+                            <div style={{ flex: 1, minWidth: 0, textAlign: "center" }}>
+                                <div className="text-[calc(15px*var(--app-text-scale,1))] font-semibold text-[var(--c-text-title)]">今日日程</div>
+                                <div className="menu-desc" style={{ marginTop: 2 }}>
+                                    {todayScheduleLabel} · {(scheduleSheetMember?.name || (session.isGroup ? "群成员" : "对方"))}
+                                </div>
+                            </div>
+                            <div style={{ width: 36, flexShrink: 0 }} />
+                        </div>
+                        {todayScheduleEntries.length === 0 ? (
+                            <p className="menu-desc" style={{ textAlign: "center", padding: "16px 0" }}>今天没有安排日程</p>
+                        ) : (
+                            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                                {todayScheduleEntries.map(entry => (
+                                    <div
+                                        key={entry.key}
+                                        style={{
+                                            display: "flex",
+                                            gap: 10,
+                                            padding: "10px 12px",
+                                            borderRadius: 14,
+                                            background: entry.active ? "color-mix(in srgb, var(--c-accent) 10%, transparent)" : "color-mix(in srgb, var(--c-card) 62%, transparent)",
+                                            border: entry.active ? "1px solid color-mix(in srgb, var(--c-accent) 45%, transparent)" : "1px solid transparent",
+                                        }}
+                                    >
+                                        <div style={{ width: 44, flexShrink: 0 }}>
+                                            <div className="text-[calc(12.5px*var(--app-text-scale,1))] font-bold text-[var(--c-text-title)]">{entry.item.startTime}</div>
+                                            <div className="text-[calc(10.5px*var(--app-text-scale,1))] text-[var(--c-text-sub)]">{entry.item.endTime}</div>
+                                        </div>
+                                        <div style={{ flex: 1, minWidth: 0 }}>
+                                            <div className="text-[calc(13px*var(--app-text-scale,1))] font-semibold text-[var(--c-text-title)]" style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                                <span style={{ wordBreak: "break-word" }}>{entry.item.emoji ? `${entry.item.emoji} ` : ""}{entry.item.title}</span>
+                                                {entry.active && (
+                                                    <span className="text-[calc(9.5px*var(--app-text-scale,1))] font-bold" style={{ color: "var(--c-icon-active)", border: "1px solid currentColor", borderRadius: 999, padding: "0 5px", lineHeight: 1.5 }}>进行中</span>
+                                                )}
+                                            </div>
+                                            {(entry.ownerName || entry.item.location) && (
+                                                <div className="menu-desc" style={{ marginTop: 2, whiteSpace: "normal", overflow: "visible", textOverflow: "clip", wordBreak: "break-word" }}>
+                                                    {entry.ownerName ? `${entry.ownerName}${entry.item.location ? " · " : ""}` : ""}{entry.item.location || ""}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            )}
+
             {!inspection && !session.isGroup && <ReversePhoneNotice key={session.id} characterId={session.contactId} blocked={!!reversePhone || !!reverseInvitation || showSettings || showVoiceCall || showVideoCall || forcedStoryTransition} onView={id=>setReversePhone({replayId:id})} />}
             {reversePhone && !inspection && <ReversePhoneLayer><ReversePhoneApp initialCharacterId={session.contactId} resumeSessionId={reversePhone.resumeId} autoContinue={reversePhone.autoContinue} initialReplayId={reversePhone.replayId} initialPanel={reversePhone.replayId?"history":undefined} onClose={closeReversePhone} /></ReversePhoneLayer>}
             {activeCustomChatPlus && activeCustomChatPlus.presentation === "none" && (
@@ -9339,6 +9739,111 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                 }}
                             >重新生成</button>
                         </div>
+                    </div>
+                </div>
+            )}
+
+            {forumPostStage === "role" && forumPostTranscript && (
+                <div className="modal-overlay" data-ui="modal" role="dialog" aria-modal="true" aria-label="发帖" onClick={resetForumPost}>
+                    <div className="modal-dialog" style={{ overflowY: "auto" }} onClick={event => event.stopPropagation()}>
+                        <span className="modal-header-title">发帖</span>
+                        <p className="menu-desc">选择发帖角色（群聊可选任一成员）</p>
+                        <div style={{ display: "flex", gap: 12, overflowX: "auto", width: "100%", paddingBottom: 4 }}>
+                            {forumPostCandidates.map(item => {
+                                const selected = forumPostRole === "character" && forumPostCharacterId === item.id;
+                                return (
+                                    <button
+                                        key={item.id}
+                                        type="button"
+                                        onClick={() => {
+                                            setForumPostRole("character");
+                                            setForumPostCharacterId(item.id);
+                                        }}
+                                        style={{ border: 0, background: "none", padding: 0, minHeight: 0, width: 46, flex: "0 0 auto", display: "flex", flexDirection: "column", alignItems: "center", gap: 5, cursor: "pointer" }}
+                                    >
+                                        <span style={{ width: 24, height: 24, borderRadius: "50%", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, color: "#fff", background: selected ? "var(--c-accent)" : "rgba(0,0,0,.12)", boxShadow: selected ? "0 0 0 2px var(--c-accent)" : "none", transition: "all .15s ease" }}>
+                                            {item.avatar
+                                                ? <img src={item.avatar} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                                                : (item.name || "?").trim().charAt(0)}
+                                        </span>
+                                        <span style={{ maxWidth: 46, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10, color: selected ? "var(--c-accent)" : "var(--c-text-sub, #71717a)" }}>{item.name || "未命名"}</span>
+                                    </button>
+                                );
+                            })}
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setForumPostRole("passerby");
+                                    setForumPostCharacterId("");
+                                }}
+                                style={{ border: 0, background: "none", padding: 0, minHeight: 0, width: 46, flex: "0 0 auto", display: "flex", flexDirection: "column", alignItems: "center", gap: 5, cursor: "pointer" }}
+                            >
+                                <span style={{ width: 24, height: 24, borderRadius: "50%", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, color: "#111", background: "#f1f2f4", boxShadow: forumPostRole === "passerby" ? "0 0 0 2px var(--c-accent)" : "none", transition: "all .15s ease" }}>匿</span>
+                                <span style={{ maxWidth: 46, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10, color: forumPostRole === "passerby" ? "var(--c-accent)" : "var(--c-text-sub, #71717a)" }}>匿名路人</span>
+                            </button>
+                        </div>
+                        <p className="menu-desc" style={{ minHeight: 34 }}>
+                            {forumPostRole === "passerby"
+                                ? "以匿名路人视角转述，角色名会脱敏成「我朋友」「那个学长」「路上偶遇的陌生人」等。"
+                                : forumPostCharacter
+                                    ? `以「${forumPostCharacter.name || "角色"}」的身份匿名发帖，正文用 TA 的第一人称口吻。`
+                                    : ""}
+                        </p>
+                        <div className="grid w-full grid-cols-2 gap-2">
+                            <button type="button" className="ui-btn ui-btn-ghost" style={{ minHeight: 0, padding: "4px 10px", fontSize: 10, borderRadius: 8 }} onClick={resetForumPost}>取消</button>
+                            <button
+                                type="button"
+                                className="ui-btn ui-btn-primary"
+                                style={{ minHeight: 0, padding: "4px 10px", fontSize: 10, borderRadius: 8 }}
+                                disabled={forumPostBusy}
+                                onClick={() => void generateForumPostDraft()}
+                            >{forumPostBusy ? "生成中…" : "生成预览"}</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {forumPostStage === "preview" && forumPostDraft && (
+                <div className="modal-overlay" data-ui="modal" role="dialog" aria-modal="true" aria-label="发帖预览" onClick={resetForumPost}>
+                    <div className="modal-dialog" style={{ overflowY: "auto" }} onClick={event => event.stopPropagation()}>
+                        <span className="modal-header-title">发帖预览</span>
+                        <p className="menu-desc">{forumPostRole === "character" ? `以「${forumPostCharacter?.name || "角色"}本人」的口吻` : "以匿名路人视角"}生成，可改板块、标题和正文后再进论坛。</p>
+                        <label className="w-full">
+                            <span className="menu-desc">板块</span>
+                            <select
+                                className="ui-textarea w-full"
+                                style={{ minHeight: 44, height: 44 }}
+                                value={forumPostDraft.board}
+                                onChange={event => setForumPostDraft(prev => (prev ? { ...prev, board: event.target.value } : prev))}
+                            >
+                                {FORUM_POST_BOARDS.map(item => (
+                                    <option key={item.id} value={item.id}>{item.name}</option>
+                                ))}
+                            </select>
+                        </label>
+                        <input
+                            className="ui-textarea w-full"
+                            style={{ minHeight: 46 }}
+                            value={forumPostDraft.title}
+                            onChange={event => setForumPostDraft(prev => (prev ? { ...prev, title: event.target.value } : prev))}
+                            placeholder="标题"
+                        />
+                        <textarea
+                            className="ui-textarea min-h-[160px] w-full"
+                            value={forumPostDraft.body}
+                            onChange={event => setForumPostDraft(prev => (prev ? { ...prev, body: event.target.value } : prev))}
+                            placeholder="正文"
+                        />
+                        <div className="grid w-full grid-cols-2 gap-2">
+                            <button type="button" className="ui-btn ui-btn-ghost" disabled={forumPostBusy} onClick={() => void generateForumPostDraft()}>{forumPostBusy ? "生成中…" : "换一版"}</button>
+                            <button type="button" className="ui-btn ui-btn-ghost" onClick={resetForumPost}>取消</button>
+                        </div>
+                        <button
+                            type="button"
+                            className="ui-btn ui-btn-primary w-full"
+                            disabled={!forumPostDraft.title.trim() || !forumPostDraft.body.trim()}
+                            onClick={openForumPost}
+                        >直接发布</button>
                     </div>
                 </div>
             )}

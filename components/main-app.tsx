@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { ArrowRight } from "lucide-react";
 
 import { AccountGate } from "@/components/auth/account-gate";
 import { CloudBackupScheduler } from "@/components/cloud-backup-scheduler";
 import { RealityBridgeScheduler } from "@/components/reality-bridge-scheduler";
 import { MediaMaintenanceScheduler } from "@/components/media-maintenance-scheduler";
-import { DesktopShell } from "./desktop-shell";
 import { OfflinePushRevampAnnouncement } from "./offline-push-revamp-announcement";
 import { SplashAnimation } from "./splash-animation";
 import { MusicProvider } from "@/lib/music-context";
@@ -17,6 +17,9 @@ import { getThemeAssetMap, readThemeProfile } from "@/lib/theme-storage";
 import { resolveActiveIconSkins, type ThemeProfile } from "@/lib/theme-types";
 import { hasPendingMcpOAuthCallback } from "@/lib/tool-executor";
 import { shouldRequestPwaFullscreen } from "@/lib/pwa-display-mode";
+
+// 桌面壳单独拆包：启动画面期间并行预取，首屏不再等待四十多个 App 的代码一起下载执行。
+const DesktopShell = dynamic(() => import("./desktop-shell").then(m => m.DesktopShell), { ssr: false });
 
 const TEXT = {
   loading: "\u52A0\u8F7D\u4E2D...",
@@ -243,6 +246,9 @@ export function MainApp() {
     // （摊主钥匙、聊天记录等都存在里面）。静默尽力而为，被拒也无碍。
     void navigator.storage?.persist?.().catch(() => {});
 
+    // 桌面壳代码与 KV 水合并行：启动画面展示期间就把壳的 chunk 预取好。
+    void import("./desktop-shell").catch(() => undefined);
+
     void (async () => {
       await hydrateKvDb();
       if (cancelled) return;
@@ -253,23 +259,24 @@ export function MainApp() {
         return;
       }
       setKvHydrateFailed(false);
-      void backfillCharacterMomentsCoverMemories().catch(error => {
-        console.warn("[MainApp] moments cover memory backfill failed:", error);
-      });
-
-      let nextPreparedTheme: PreparedDesktopTheme | null = null;
-      try {
-        nextPreparedTheme = await prepareDesktopThemeForFirstPaint();
-      } catch (error) {
-        console.warn("[MainApp] desktop theme preload failed:", error);
-      }
-
-      if (cancelled) return;
-      setPreparedDesktopTheme(nextPreparedTheme);
+      // 水合成功即放行进入桌面，不再等壁纸/图标解码完成。
+      // 桌面壳挂载后会自行读取主题，首帧资源准备好时再补上。
       setHydrated(true);
       if (hasPendingMcpOAuthCallback()) {
         setSplashDismissed(true);
       }
+
+      void backfillCharacterMomentsCoverMemories().catch(error => {
+        console.warn("[MainApp] moments cover memory backfill failed:", error);
+      });
+
+      void prepareDesktopThemeForFirstPaint()
+        .then(theme => {
+          if (!cancelled) setPreparedDesktopTheme(theme);
+        })
+        .catch(error => {
+          console.warn("[MainApp] desktop theme preload failed:", error);
+        });
     })();
 
     // 安卓全屏兜底。是否请求全屏在每次点击时读取，设置切换后无需重载。

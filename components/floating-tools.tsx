@@ -323,7 +323,7 @@ export function FloatingTools() {
         <button
           ref={launcher}
           type="button"
-          className="floating-sidebar-tab"
+          className="floating-sidebar-tab discussion-side-tab"
           data-no-back-swipe
           aria-label="打开破壁聊天（按住可拖动换边）"
           {...discussionTab.handlers}

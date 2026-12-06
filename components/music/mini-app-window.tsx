@@ -6,11 +6,13 @@ import { useRef, useState, useCallback, useEffect, type ReactNode } from "react"
 // Original phone screen dimensions — content renders at this size then scales down
 const PHONE_W = 390;
 const PHONE_H = 844;
-const TITLEBAR_H = 28;
+/** 手机金属边框宽度 */
+const BEZEL = 6;
+/** 顶部状态条高度（展开/关闭按钮） */
+const STATUS_H = 20;
 
 interface MiniAppWindowProps {
     children: ReactNode;
-    onClose: () => void;
     onExpand?: () => void;
     title?: string;
     defaultWidth?: number;
@@ -21,7 +23,7 @@ interface MiniAppWindowProps {
 }
 
 export default function MiniAppWindow({
-    children, onClose, onExpand, title,
+    children, onExpand, title,
     defaultWidth = 200,
     defaultHeight = 360,
     minWidth = 140,
@@ -31,12 +33,46 @@ export default function MiniAppWindow({
     const containerRef = useRef<HTMLDivElement>(null);
     const [pos, setPos] = useState({ x: 20, y: 60 });
     const [size, setSize] = useState({ w: defaultWidth, h: defaultHeight });
+    const [keyboardInset, setKeyboardInset] = useState(0);
+    const [boundsH, setBoundsH] = useState(0);
+    const [dragArmed, setDragArmed] = useState(false);
     const dragState = useRef<{ startX: number; startY: number; startPosX: number; startPosY: number } | null>(null);
+    const pendingDrag = useRef<{ pointerId: number; startX: number; startY: number; lastX: number; lastY: number; startPosX: number; startPosY: number } | null>(null);
+    const longPressTimer = useRef<number | null>(null);
     const resizeState = useRef<{ startX: number; startY: number; startW: number; startH: number } | null>(null);
 
-    // Scale based on width only — height scrolls
-    const scale = size.w / PHONE_W;
-    const contentH = size.h - TITLEBAR_H;
+    // 小窗内打字时，键盘会覆盖屏幕底部；把窗口抬到键盘上方，避免输入框被挡住
+    useEffect(() => {
+        const viewport = window.visualViewport;
+        if (!viewport) return;
+        const sync = () => setKeyboardInset(Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop));
+        sync();
+        viewport.addEventListener("resize", sync);
+        viewport.addEventListener("scroll", sync);
+        return () => {
+            viewport.removeEventListener("resize", sync);
+            viewport.removeEventListener("scroll", sync);
+        };
+    }, []);
+
+    useEffect(() => {
+        const bounds = (containerRef.current?.closest("[data-ui='phone-screen']") || containerRef.current?.parentElement) as HTMLElement | null;
+        if (!bounds) return;
+        const sync = () => setBoundsH(bounds.clientHeight);
+        sync();
+        const observer = new ResizeObserver(sync);
+        observer.observe(bounds);
+        return () => observer.disconnect();
+    }, []);
+
+    // 屏幕宽度去掉左右金属边框后再按 390 基准缩放
+    const screenW = Math.max(1, size.w - BEZEL * 2);
+    const scale = screenW / PHONE_W;
+    const screenH = boundsH || PHONE_H;
+    const visibleH = Math.max(minHeight, screenH - keyboardInset - 8);
+    const displayH = Math.max(BEZEL * 2 + STATUS_H + 40, Math.min(size.h, visibleH));
+    const displayY = Math.max(0, Math.min(pos.y, screenH - displayH - keyboardInset));
+    const contentH = displayH - BEZEL * 2 - STATUS_H;
 
     // Clamp position within the phone screen
     const clamp = useCallback((x: number, y: number, w: number, h: number) => {
@@ -50,22 +86,71 @@ export default function MiniAppWindow({
         };
     }, []);
 
-    // ── Drag ──
+    // ── 长按底部拖动条再拖动窗口 ──
+    const clearLongPress = useCallback(() => {
+        if (longPressTimer.current !== null) {
+            window.clearTimeout(longPressTimer.current);
+            longPressTimer.current = null;
+        }
+    }, []);
+
+    useEffect(() => clearLongPress, [clearLongPress]);
+
     const onDragStart = useCallback((e: React.PointerEvent) => {
+        if (!e.isPrimary || e.button !== 0) return;
         e.preventDefault();
-        dragState.current = { startX: e.clientX, startY: e.clientY, startPosX: pos.x, startPosY: pos.y };
+        pendingDrag.current = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            lastX: e.clientX,
+            lastY: e.clientY,
+            startPosX: pos.x,
+            startPosY: pos.y,
+        };
+        clearLongPress();
+        longPressTimer.current = window.setTimeout(() => {
+            longPressTimer.current = null;
+            const pending = pendingDrag.current;
+            if (!pending) return;
+            dragState.current = {
+                startX: pending.lastX,
+                startY: pending.lastY,
+                startPosX: pending.startPosX,
+                startPosY: pending.startPosY,
+            };
+            setDragArmed(true);
+        }, 320);
         (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    }, [pos]);
+    }, [pos, clearLongPress]);
 
     const onDragMove = useCallback((e: React.PointerEvent) => {
-        if (!dragState.current) return;
+        const pending = pendingDrag.current;
+        if (!pending || pending.pointerId !== e.pointerId) return;
+        pending.lastX = e.clientX;
+        pending.lastY = e.clientY;
+        if (!dragState.current) {
+            // 长按还没生效时移动过多，取消本次长按
+            if (Math.hypot(e.clientX - pending.startX, e.clientY - pending.startY) > 8) {
+                clearLongPress();
+                pendingDrag.current = null;
+            }
+            return;
+        }
         const dx = e.clientX - dragState.current.startX;
         const dy = e.clientY - dragState.current.startY;
         const clamped = clamp(dragState.current.startPosX + dx, dragState.current.startPosY + dy, size.w, size.h);
         setPos(clamped);
-    }, [size, clamp]);
+    }, [size, clamp, clearLongPress]);
 
-    const onDragEnd = useCallback(() => { dragState.current = null; }, []);
+    const onDragEnd = useCallback(() => {
+        clearLongPress();
+        pendingDrag.current = null;
+        if (dragState.current) {
+            dragState.current = null;
+            setDragArmed(false);
+        }
+    }, [clearLongPress]);
 
     // ── Resize (bottom-right corner, free aspect ratio) ──
     const onResizeStart = useCallback((e: React.PointerEvent) => {
@@ -80,8 +165,8 @@ export default function MiniAppWindow({
         const dx = e.clientX - resizeState.current.startX;
         const dy = e.clientY - resizeState.current.startY;
         const newW = Math.max(minWidth, resizeState.current.startW + dx);
-        // Cap height: cannot be taller than original aspect ratio (w/h >= PHONE_W/PHONE_H)
-        const maxH = newW * (PHONE_H / PHONE_W) + TITLEBAR_H;
+        // 高度上限：屏幕内容保持不超过手机原始宽高比
+        const maxH = Math.max(1, newW - BEZEL * 2) * (PHONE_H / PHONE_W) + STATUS_H + BEZEL * 2;
         const newH = Math.min(maxH, Math.max(minHeight, resizeState.current.startH + dy));
         setSize({ w: newW, h: newH });
         const clamped = clamp(pos.x, pos.y, newW, newH);
@@ -100,46 +185,52 @@ export default function MiniAppWindow({
         <div
             ref={containerRef}
             className="mini-app-window"
-            style={{ left: pos.x, top: pos.y, width: size.w, height: size.h, display: visible ? undefined : "none" }}
+            aria-label={title}
+            style={{ left: pos.x, top: displayY, width: size.w, height: displayH, display: visible ? undefined : "none" }}
         >
-            {/* Title bar — draggable */}
-            <div
-                className="mini-app-titlebar"
-                onPointerDown={onDragStart}
-                onPointerMove={onDragMove}
-                onPointerUp={onDragEnd}
-                onPointerCancel={onDragEnd}
-            >
-                {title && <span className="mini-app-title">{title}</span>}
-                <div className="mini-app-titlebar-btns">
-                    {onExpand && (
-                        <button className="mini-app-btn" onClick={onExpand} title="展开">
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                                <polyline points="15 3 21 3 21 9" /><polyline points="9 21 3 21 3 15" />
-                                <line x1="21" y1="3" x2="14" y2="10" /><line x1="3" y1="21" x2="10" y2="14" />
-                            </svg>
-                        </button>
-                    )}
-                    <button className="mini-app-btn" onClick={onClose} title="关闭">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                            <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
-                        </svg>
-                    </button>
-                </div>
-            </div>
+            {/* 金属边框 + 白色屏幕，整体做成一部悬浮的小手机 */}
+            <div className="mini-phone-frame">
+                <div className="mini-phone-screen">
+                    {/* Content — render at full phone width, scale by width, internal scroll */}
+                    <div className="mini-app-content">
+                        <div
+                            className="mini-app-inner"
+                            style={{
+                                width: PHONE_W,
+                                height: contentH / scale,
+                                transform: `scale(${scale})`,
+                                transformOrigin: "top left",
+                            }}
+                        >
+                            {children}
+                        </div>
+                    </div>
 
-            {/* Content — render at full phone width, scale by width, internal scroll */}
-            <div className="mini-app-content">
-                <div
-                    className="mini-app-inner"
-                    style={{
-                        width: PHONE_W,
-                        height: contentH / scale,
-                        transform: `scale(${scale})`,
-                        transformOrigin: "top left",
-                    }}
-                >
-                    {children}
+                    {/* 底部拖动条 —— 长按后可拖动窗口，右上角展开 */}
+                    <div
+                        className="mini-phone-dragbar"
+                        data-dragging={dragArmed ? "true" : undefined}
+                        onPointerDown={onDragStart}
+                        onPointerMove={onDragMove}
+                        onPointerUp={onDragEnd}
+                        onPointerCancel={onDragEnd}
+                    >
+                        <div className="mini-phone-actions">
+                            {onExpand && (
+                                <button
+                                    className="mini-phone-btn"
+                                    onPointerDown={e => e.stopPropagation()}
+                                    onClick={onExpand}
+                                    title="展开"
+                                >
+                                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                                        <polyline points="15 3 21 3 21 9" /><polyline points="9 21 3 21 3 15" />
+                                        <line x1="21" y1="3" x2="14" y2="10" /><line x1="3" y1="21" x2="10" y2="14" />
+                                    </svg>
+                                </button>
+                            )}
+                        </div>
+                    </div>
                 </div>
             </div>
 

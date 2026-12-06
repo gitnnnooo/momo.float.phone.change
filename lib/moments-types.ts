@@ -65,4 +65,5 @@ export type PendingReaction = {
     fireAt: number;                   // 触发时间戳 ms
     triggeringCommentIds?: string[];   // character_reply 专用
     targetNpcName?: string;            // npc_reply 专用
+    attempts?: number;                 // 失败/空评论重试次数
 };

@@ -1674,7 +1674,7 @@
   border-right: none;
   border-radius: 12px 0 0 12px;
   color: color-mix(in srgb, var(--c-text-title, #343052) 88%, transparent);
-  background: linear-gradient(135deg, rgba(224, 229, 240, 0.76), rgba(198, 205, 221, 0.6));
+  background: rgba(255, 255, 255, 0.7);
   box-shadow: 0 8px 24px rgba(25, 28, 32, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.7);
   backdrop-filter: blur(18px) saturate(160%);
   -webkit-backdrop-filter: blur(18px) saturate(160%);
@@ -1720,6 +1720,17 @@
 .prompt-viewer-float-button svg {
   width: 14px;
   height: 14px;
+}
+
+/* 贴边停靠时，图标向外侧探出，被屏幕边缘遮住一半 */
+.prompt-viewer-float-button:not([data-positioned]) svg,
+.prompt-viewer-float-button[data-dock-side="right"] svg,
+.floating-sidebar-anchor[data-side="right"] .discussion-side-tab svg {
+  transform: translateX(7px);
+}
+.prompt-viewer-float-button[data-dock-side="left"] svg,
+.floating-sidebar-anchor:not([data-side="right"]) .discussion-side-tab svg {
+  transform: translateX(-7px);
 }
 
 .prompt-viewer-float-button:hover {
@@ -6628,6 +6639,71 @@
 .phone-tools-radial[data-dock-side="right"] .phone-tools-drag-handle svg { transform: translateX(-8px); }
 @media (prefers-reduced-motion: reduce) { .phone-tools-radial { transition: none; } }
 
+/* ── 侧边小手机悬浮键 ── */
+.mini-phone-launcher {
+  position: absolute;
+  width: 36px;
+  height: 64px;
+  z-index: 100002;
+  pointer-events: none;
+  /* 松手贴边时平滑吸附；拖动过程中关闭过渡 */
+  transition: left .2s cubic-bezier(.32, .72, 0, 1), top .2s cubic-bezier(.32, .72, 0, 1);
+}
+.mini-phone-launcher[data-dragging="true"] {
+  transition: none;
+}
+/* 银色金属边框 + 白色屏幕 */
+.mini-phone-launcher-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 64px;
+  padding: 2px;
+  border: 1px solid rgba(255, 255, 255, .62);
+  border-radius: 12px;
+  background: linear-gradient(145deg,
+    #f6f6f8 0%,
+    #cfcfd6 26%,
+    #ececf1 48%,
+    #b9b9c3 74%,
+    #f3f3f6 100%);
+  color: #7a7a84;
+  box-shadow:
+    0 4px 12px rgba(0, 0, 0, .22),
+    inset 0 0 0 1px rgba(255, 255, 255, .7);
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+}
+.mini-phone-launcher-screen {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06);
+}
+/* 有聊天室未读时，左上角灰蓝点 */
+.mini-phone-launcher-dot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8095b0;
+  box-shadow: 0 0 0 1.5px #fff, 0 1px 2px rgba(0, 0, 0, .18);
+}
+/* 贴左边时图标只露右半，未读点移到右上角 */
+.mini-phone-launcher[data-dock-side="left"] .mini-phone-launcher-dot {
+  left: auto;
+  right: 0;
+}
+.mini-phone-launcher-btn:active { cursor: grabbing; }
+
 /* ── 悬浮侧边栏（左侧可收起的应用快捷栏） ── */
 .floating-sidebar-anchor {
   position: absolute;
@@ -6649,7 +6725,7 @@
   border-left: none;
   border-radius: 0 12px 12px 0;
   color: color-mix(in srgb, var(--c-text-title, #343052) 88%, transparent);
-  background: linear-gradient(135deg, rgba(224, 229, 240, 0.76), rgba(198, 205, 221, 0.6));
+  background: rgba(255, 255, 255, 0.7);
   box-shadow: 0 8px 24px rgba(25, 28, 32, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.7);
   backdrop-filter: blur(18px) saturate(160%);
   -webkit-backdrop-filter: blur(18px) saturate(160%);
