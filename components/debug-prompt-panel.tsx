@@ -83,6 +83,8 @@ type PromptPreviewResult = {
 type FloatingPosition = {
     left: number;
     top: number;
+    // 与快捷操作悬浮键一致：记录贴合的是哪一侧，渲染时横向交给 CSS 贴边
+    side?: "left" | "right";
 };
 
 type FloatingDragState = FloatingPosition & {
@@ -900,18 +902,20 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
         event.stopPropagation();
         if (drag.moved) {
             suppressFloatingClickRef.current = true;
+            // 与快捷操作悬浮键一致：松手后始终吸附到最近的一侧边缘，并记住贴边侧，
+            // 这样无论是否开启停靠模式，横向都由 CSS 贴边，不会因像素宽度差留缝。
+            const bounds = getFloatingButtonBounds(event.currentTarget, floatingPosition);
+            const midX = bounds.parentWidth / 2;
+            const currentX = drag.left + (event.clientX - drag.startClientX);
+            const currentTop = drag.top + (event.clientY - drag.startClientY);
+            const isLeft = currentX < midX;
+            const barWidth = event.currentTarget.offsetWidth || 15;
+            const snappedLeft = isLeft ? 0 : Math.max(0, bounds.parentWidth - barWidth);
+            const snappedTop = clampFloatingPosition(currentTop, bounds.maxTop);
+            const newPos = { left: snappedLeft, top: snappedTop, side: isLeft ? "left" as const : "right" as const };
+            setFloatingPosition(newPos);
+            setPromptDockSide(isLeft ? "left" : "right");
             if (floatingDockEnabled) {
-                const bounds = getFloatingButtonBounds(event.currentTarget, floatingPosition);
-                const midX = bounds.parentWidth / 2;
-                const currentX = drag.left + (event.clientX - drag.startClientX);
-                const currentTop = drag.top + (event.clientY - drag.startClientY);
-                const isLeft = currentX < midX;
-                const barWidth = event.currentTarget.offsetWidth || 15;
-                const snappedLeft = isLeft ? 0 : Math.max(0, bounds.parentWidth - barWidth);
-                const snappedTop = clampFloatingPosition(currentTop, bounds.maxTop);
-                const newPos = { left: snappedLeft, top: snappedTop };
-                setFloatingPosition(newPos);
-                setPromptDockSide(isLeft ? "left" : "right");
                 setFloatingDockAnchor({ ...newPos, dockSide: isLeft ? "left" : "right" });
                 if (collapsed) {
                     collapseFloatingDock();
@@ -1102,6 +1106,9 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
     // 提示词查看器与快捷操作各自独立悬浮，不再合并成双条停靠组
     const isDocked = floatingDockEnabled && !isPanelOpen && dockState.isDocked && !draggingFloatingButton;
     const dockSide = promptDockSide;
+    // 已吸附过边缘时以位置记录里的 side 为准（与快捷操作悬浮键逻辑一致），
+    // 未拖拽过再回落到停靠模式的默认侧。
+    const restSide: "left" | "right" | undefined = floatingPosition?.side ?? (floatingDockEnabled ? dockSide : undefined);
 
     const buttonClass = [
         "prompt-viewer-float-button",
@@ -1113,7 +1120,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
     if (floatingPosition) {
         // 停靠模式下横向位置交给 CSS（data-dock-side）贴边，不再写像素 left：
         // 不同浏览器/缩放下量出的容器宽度有细微差异，px 坐标会差几像素导致贴不到边。
-        buttonStyle = floatingDockEnabled
+        buttonStyle = restSide
             ? { top: floatingPosition.top }
             : { left: floatingPosition.left, top: floatingPosition.top };
     }
@@ -1129,7 +1136,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
             aria-label={isPanelOpen ? "关闭提示词查看器" : "打开提示词查看器"}
             data-positioned={floatingPosition ? "" : undefined}
             data-dragging={draggingFloatingButton ? "" : undefined}
-            data-dock-side={floatingDockEnabled ? dockSide : undefined}
+            data-dock-side={restSide}
             onPointerDown={handleFloatingPointerDown}
             onPointerMove={handleFloatingPointerMove}
             onPointerUp={handleFloatingPointerEnd}

@@ -37,6 +37,10 @@ export default function MiniAppWindow({
     const [boundsH, setBoundsH] = useState(0);
     const [dragArmed, setDragArmed] = useState(false);
     const dragState = useRef<{ startX: number; startY: number; startPosX: number; startPosY: number } | null>(null);
+    // 拖动过程中用 transform 位移，松手才提交到 left/top：
+    // 直接改 left/top 会让整个缩放后的聊天界面每帧重新布局/重绘，手机上会闪烁。
+    const dragOffsetRef = useRef({ x: 0, y: 0 });
+    const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
     const pendingDrag = useRef<{ pointerId: number; startX: number; startY: number; lastX: number; lastY: number; startPosX: number; startPosY: number } | null>(null);
     const longPressTimer = useRef<number | null>(null);
     const resizeState = useRef<{ startX: number; startY: number; startW: number; startH: number } | null>(null);
@@ -140,7 +144,12 @@ export default function MiniAppWindow({
         const dx = e.clientX - dragState.current.startX;
         const dy = e.clientY - dragState.current.startY;
         const clamped = clamp(dragState.current.startPosX + dx, dragState.current.startPosY + dy, size.w, size.h);
-        setPos(clamped);
+        const offset = {
+            x: clamped.x - dragState.current.startPosX,
+            y: clamped.y - dragState.current.startPosY,
+        };
+        dragOffsetRef.current = offset;
+        setDragOffset(offset);
     }, [size, clamp, clearLongPress]);
 
     const onDragEnd = useCallback(() => {
@@ -150,7 +159,13 @@ export default function MiniAppWindow({
             dragState.current = null;
             setDragArmed(false);
         }
-    }, [clearLongPress]);
+        const offset = dragOffsetRef.current;
+        if (offset.x || offset.y) {
+            dragOffsetRef.current = { x: 0, y: 0 };
+            setDragOffset({ x: 0, y: 0 });
+            setPos(prev => clamp(prev.x + offset.x, prev.y + offset.y, size.w, size.h));
+        }
+    }, [clearLongPress, clamp, size]);
 
     // ── Resize (bottom-right corner, free aspect ratio) ──
     const onResizeStart = useCallback((e: React.PointerEvent) => {
@@ -186,7 +201,15 @@ export default function MiniAppWindow({
             ref={containerRef}
             className="mini-app-window"
             aria-label={title}
-            style={{ left: pos.x, top: displayY, width: size.w, height: displayH, display: visible ? undefined : "none" }}
+            style={{
+                left: pos.x,
+                top: displayY,
+                width: size.w,
+                height: displayH,
+                display: visible ? undefined : "none",
+                transform: dragOffset.x || dragOffset.y ? `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)` : undefined,
+                willChange: dragOffset.x || dragOffset.y ? "transform" : undefined,
+            }}
         >
             {/* 金属边框 + 白色屏幕，整体做成一部悬浮的小手机 */}
             <div className="mini-phone-frame">

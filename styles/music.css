@@ -4621,13 +4621,6 @@
     border-radius: 24px;
     background: #fff;
     overflow: hidden;
-    /* overflow:clip 使用独立的裁剪路径，比 hidden（滚动容器）更可靠地裁掉
-       被 transform 提升为合成层的子元素，Edge/Safari 下不会漏出方形边角 */
-    overflow: clip;
-    /* WebKit/Edge 老问题：父级圆角 + overflow 裁不掉被 transform 提升为合成层的子元素。
-       加一层全不透明 mask 强制走合成裁剪路径（视觉无变化）。 */
-    -webkit-mask-image: -webkit-radial-gradient(white, black);
-    mask-image: linear-gradient(#000, #000);
     box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
     /* 小窗已经有自己的底部拖动条，聊天 App 不再预留整机状态栏高度 */
     --page-header-safe-top: 0px;
