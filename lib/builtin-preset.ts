@@ -6,7 +6,7 @@ import type { PresetConfig } from "./settings-types";
 import { getCheckPhonePromptTags } from "./checkphone-config";
 
 export const BUILTIN_PRESET_ID = "builtin_default_v1";
-export const BUILTIN_PRESET_VERSION = 265; // 升版本会用出厂内容重写用户的内置预设副本（自定义会丢），非必要不升
+export const BUILTIN_PRESET_VERSION = 266; // 升版本会用出厂内容重写用户的内置预设副本（自定义会丢），非必要不升
 
 export function createBuiltinPreset(): PresetConfig {
     const now = Date.now();
@@ -62,6 +62,7 @@ export function createBuiltinPreset(): PresetConfig {
             { identifier: "chat_period_care", enabled: true },
             { identifier: "chat_voice_format", enabled: true },
             { identifier: "chat_video_format", enabled: true },
+            { identifier: "chat_forum_post", enabled: true },
             { identifier: "moments_post", enabled: true },
             { identifier: "moments_comment", enabled: true },
             { identifier: "moments_npc_reaction", enabled: true },
@@ -667,6 +668,36 @@ export function createBuiltinPreset(): PresetConfig {
                 injection_depth: 0,
                 enabled: true,
                 tags: ["chat", "video"],
+            },
+            {
+                identifier: "chat_forum_post",
+                name: "▸ 聊天发帖",
+                role: "system",
+                content: [
+                    "<chat_forum_post_instruction>",
+                    "{{timeContext}}",
+                    "你正在把最近的聊天经历写成一篇匿名论坛帖子。请以{{char}}的身份匿名发帖。",
+                    "帖子必须完全站在{{char}}的立场，用 TA 的第一人称「我」来写，写 TA 自己的见闻、心情和吐槽；不要把{{user}}说过或做过的事安到发帖人头上，也不要模仿{{user}}的语气。",
+                    "",
+                    "#内容要求",
+                    "- 标题不超过 26 个字，可用【】前缀，要有让人想点进来的欲望。",
+                    "- 正文 150~350 字，口语化，像真人随手打字，可分 1~2 段。",
+                    "- 只写帖子本身，不要提到“聊天记录”“对话”这类字眼。",
+                    "- 称呼只能用角色关系里明确写出的关系（关系里写了室友就写「我室友」，写了同事就写「同事」，写了表哥就写「表哥」）；关系里没有的人一律用「我朋友」「一个熟人」这类泛称。",
+                    "- 每个人物按各自的关系设定称呼，同一篇帖子里不同人物用各自对应的称呼。",
+                    "- 提到{{user}}时，按 TA 在人物关系设定里的真实身份来称呼（例如关系里写明是某人的女友，就写「某人的女友」）。",
+                    "- 严禁出现任何真实姓名、角色名、昵称或备注名。",
+                    "- 内容要与角色记忆、日程和当前时间一致，不要写出互相矛盾的事。",
+                    "",
+                    "#输出格式",
+                    "只输出 JSON，不要任何解释、不要 Markdown 代码块：",
+                    '{"board":"板块id","title":"标题","body":"正文"}',
+                    "</chat_forum_post_instruction>",
+                ].join("\n"),
+                injection_position: 0,
+                injection_depth: 0,
+                enabled: true,
+                tags: ["forum", "post"],
             },
             {
                 identifier: "moments_post",

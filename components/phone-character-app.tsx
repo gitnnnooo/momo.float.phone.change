@@ -28,6 +28,7 @@ import {
   loadCharacterWorldGroups,
   moveCharacterToWorld,
   renameCharacterWorldGroup,
+  updateCharacterWorldCity,
   updateCharacterWorldDescription,
   updateCharacterWorldRelationLabel,
   updateCharacterWorldUserNodePosition,
@@ -1875,6 +1876,7 @@ function CharListView({
           group={currentGroup}
           onRename={name => renameCharacterWorldGroup(currentGroup.id, name)}
           onUpdateDescription={description => updateCharacterWorldDescription(currentGroup.id, description)}
+          onUpdateCity={city => updateCharacterWorldCity(currentGroup.id, city)}
           onDelete={() => {
             deleteCharacterWorldGroup(currentGroup.id);
             setShowWorldEditor(false);

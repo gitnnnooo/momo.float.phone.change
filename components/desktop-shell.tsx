@@ -24,6 +24,7 @@ import { PhoneCharacterApp } from "@/components/phone-character-app";
 import { PhoneSettingsApp } from "@/components/phone-settings-app";
 import { PhoneChatApp } from "@/components/chat/phone-chat-app";
 import { AnonymousForumApp } from "@/components/forum/anonymous-forum-app";
+import { CityGuideApp } from "@/components/city-guide/city-guide-app";
 import { FavoritesApp } from "@/components/favorites/favorites-app";
 import MusicApp from "@/components/music/music-app";
 import MusicPlayer from "@/components/music/music-player";
@@ -745,6 +746,42 @@ function migrateAnonymousForumIcon(
   }
 
   return changed ? trimEmptyTrailingPages(next, widgets) : layout;
+}
+
+const CITY_GUIDE_ICON_ID = "city_guide" as DesktopIconId;
+const CITY_GUIDE_PLACED_KEY = "ai_phone_builtin_city_guide_placed_v1";
+
+/** 老用户升级后，把「城市指南」图标一次性摆到桌面空位 */
+function migrateCityGuideIcon(
+  layout: DesktopLayout,
+  widgets: WidgetInstance[],
+  dock: DesktopIconId[],
+): DesktopLayout {
+  const hasIcon = getDesktopIconLayoutItems(layout).some(icon => icon.id === CITY_GUIDE_ICON_ID)
+    || dock.includes(CITY_GUIDE_ICON_ID);
+  if (hasIcon || kvGet(CITY_GUIDE_PLACED_KEY)) return layout;
+  const next = cloneDesktopLayout(layout, widgets);
+  const maxPage = Math.max(2, ...getDesktopPageKeysForState(next, widgets).map(getDesktopPageNumber));
+  for (let page = 1; page <= maxPage + 1; page += 1) {
+    const pageKey = getDesktopPageKey(page);
+    ensureDesktopPage(next, pageKey);
+    const widgetOcc = buildWidgetOccupancy(widgets.filter(w => w.page === page));
+    const usedCells = new Set((next[pageKey] ?? []).map(icon => `${icon.row},${icon.col}`));
+    const free = findNearestFreeCell(1, 1, widgetOcc, usedCells);
+    if (!free) continue;
+    next[pageKey] = [...(next[pageKey] ?? []), { id: CITY_GUIDE_ICON_ID, row: free.row, col: free.col }];
+    kvSet(CITY_GUIDE_PLACED_KEY, "1");
+    return trimEmptyTrailingPages(next, widgets);
+  }
+  return layout;
+}
+
+function migrateBuiltinDesktopIcons(
+  layout: DesktopLayout,
+  widgets: WidgetInstance[],
+  dock: DesktopIconId[],
+): DesktopLayout {
+  return migrateCityGuideIcon(migrateAnonymousForumIcon(layout, widgets, dock), widgets, dock);
 }
 
 /** Displace only icons that overlap with widgets. Others stay put.
@@ -1614,7 +1651,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
         try {
           const normalized = normalizeLayout(JSON.parse(rawV2), hydratedWidgets, dockIds, hydratedFolders);
           const sane = sanitizeDesktopFolders(hydratedFolders, normalized, hydratedDock, hydratedWidgets);
-          const finalLayout = migrateAnonymousForumIcon(sane.layout, hydratedWidgets, hydratedDock);
+          const finalLayout = migrateBuiltinDesktopIcons(sane.layout, hydratedWidgets, hydratedDock);
           setFolders(sane.folders);
           setLayout(finalLayout);
           if (sane.changed || finalLayout !== sane.layout) {
@@ -1635,7 +1672,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
             page1: migratePageV1(parsed.page1, PAGE_1_DEFAULT, w1).filter(ic => !dockIds.has(ic.id)),
             page2: migratePageV1(parsed.page2, PAGE_2_DEFAULT, w2).filter(ic => !dockIds.has(ic.id)),
           } as DesktopLayout;
-          const finalLayout = migrateAnonymousForumIcon(baseLayout, hydratedWidgets, hydratedDock);
+          const finalLayout = migrateBuiltinDesktopIcons(baseLayout, hydratedWidgets, hydratedDock);
           setLayout(finalLayout);
           kvSet(ICON_LAYOUT_STORAGE_KEY, JSON.stringify(finalLayout));
           kvRemove(ICON_LAYOUT_STORAGE_KEY_V1);
@@ -1644,7 +1681,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
         } catch {}
       }
       const baseLayout = createDefaultDesktopIconLayout(hydratedWidgets);
-      const finalLayout = migrateAnonymousForumIcon(baseLayout, hydratedWidgets, hydratedDock);
+      const finalLayout = migrateBuiltinDesktopIcons(baseLayout, hydratedWidgets, hydratedDock);
       setLayout(finalLayout);
       if (finalLayout !== baseLayout) kvSet(ICON_LAYOUT_STORAGE_KEY, JSON.stringify(finalLayout));
       setDesktopReady(true);
@@ -4289,6 +4326,10 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
           onNotice={setNotice}
         />
       );
+    }
+
+    if (activeApp === "city_guide") {
+      return <CityGuideApp onClose={() => setActiveApp(null)} />;
     }
 
     if (activeApp === "chat") {

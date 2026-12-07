@@ -211,7 +211,7 @@ function findBgElements(shell: HTMLElement, activeApp: string | null): HTMLEleme
 
   // 按优先级：具体子页面 > app 容器 > workspace 兜底
   const selectors = [
-    '[class*="session-"]',        // 聊天室（z-20，最上层）
+    '.chat-room-wrapper',          // 聊天室（z-20，最上层）
     '.qa-app-shell',               // 工坊
     '.reading-app-surface',        // 阅读书架/阅读器（暖黄色背景）
     '.page-body',                  // 页面内容底色（page-shell 自身通常透明）
@@ -230,12 +230,20 @@ function findBgElements(shell: HTMLElement, activeApp: string | null): HTMLEleme
     const hit = document.elementFromPoint(x, y);
     return !!hit && hit !== el && !el.contains(hit);
   };
+  const shellRect = shell.getBoundingClientRect();
+  // 屏幕外的元素（如滑到一半的会话卡片、左滑操作层）不能当作页面底色，否则会把状态栏染成它的颜色
+  const inShellViewport = (el: HTMLElement): boolean => {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0
+      && rect.right > shellRect.left && rect.left < shellRect.right
+      && rect.bottom > shellRect.top && rect.top < shellRect.bottom;
+  };
   for (const sel of selectors) {
     const elements = Array.from(shell.querySelectorAll(sel)) as HTMLElement[];
     for (const el of elements) {
       const style = getComputedStyle(el);
       const visible = style.display !== "none" && style.visibility !== "hidden" && el.getClientRects().length > 0;
-      if (visible && !isCovered(el) && !found.includes(el)) found.push(el);
+      if (visible && inShellViewport(el) && !isCovered(el) && !found.includes(el)) found.push(el);
     }
   }
   return found;

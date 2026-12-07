@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, Search, X } from "lucide-react";
-import { CHAT_MESSAGE_PUSHED_EVENT, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_FOLDERS_UPDATED_EVENT, loadChatAppSettings, loadChatSessions, loadChatContacts, loadChatFolders, loadCollapsedChatFolderIds, createChatFolder, renameChatFolder, setChatSessionFolder, setChatFolderCollapsed, deleteChatSession, ChatSession, ChatFolder, createOrGetSession, createGroupSession, pushChatMessage, addChatContact, loadChatMessages, getLastVisibleSessionMessage, getChatMessagePreview, resolveChatCharacterAvatar } from "@/lib/chat-storage";
+import { CHAT_MESSAGE_PUSHED_EVENT, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_FOLDERS_UPDATED_EVENT, loadChatAppSettings, loadChatSessions, loadChatContacts, loadChatFolders, loadCollapsedChatFolderIds, createChatFolder, renameChatFolder, deleteChatFolder, setChatSessionFolder, setChatFolderCollapsed, deleteChatSession, ChatSession, ChatFolder, createOrGetSession, createGroupSession, pushChatMessage, addChatContact, loadChatMessages, getLastVisibleSessionMessage, getChatMessagePreview, resolveChatCharacterAvatar } from "@/lib/chat-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import { loadCharacterWorldGroups } from "@/lib/character-world-storage";
 import { resolveChatUiStyle } from "@/lib/chat-beauty-preset";
@@ -192,6 +192,10 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
     const [folderMenuSessionId, setFolderMenuSessionId] = useState<string | null>(null);
     const [folderNameModal, setFolderNameModal] = useState<{ sessionId?: string } | null>(null);
     const [inlineFolderRenameId, setInlineFolderRenameId] = useState<string | null>(null);
+    const [folderDeleteTarget, setFolderDeleteTarget] = useState<ChatFolder | null>(null);
+    // 分组标题左滑显示删除按钮
+    const [folderSwipe, setFolderSwipe] = useState<{ id: string; offset: number; dragging: boolean } | null>(null);
+    const folderSwipeRef = useRef<{ id: string; startX: number; startY: number; axis: "x" | "y" | null; openOffset: number } | null>(null);
     const [folderName, setFolderName] = useState("");
     const [folderNameError, setFolderNameError] = useState("");
     const [listFilter, setListFilter] = useState("");
@@ -363,6 +367,67 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
 
     const toggleFolder = (folderId: string) => {
         setChatFolderCollapsed(folderId, !collapsedFolderIds.has(folderId));
+    };
+
+    const FOLDER_DELETE_WIDTH = 72;
+    /** 分组标题左滑：与删除聊天一致的交互 */
+    const handleFolderSwipeDown = (folderId: string) => (event: React.PointerEvent<HTMLDivElement>) => {
+        if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+        folderSwipeRef.current = {
+            id: folderId,
+            startX: event.clientX,
+            startY: event.clientY,
+            axis: null,
+            openOffset: folderSwipe?.id === folderId ? folderSwipe.offset : 0,
+        };
+        try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+    };
+    const handleFolderSwipeMove = (folderId: string) => (event: React.PointerEvent<HTMLDivElement>) => {
+        const swipe = folderSwipeRef.current;
+        if (!swipe || swipe.id !== folderId) return;
+        const dx = event.clientX - swipe.startX;
+        const dy = event.clientY - swipe.startY;
+        if (!swipe.axis) {
+            if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) swipe.axis = "x";
+            else if (Math.abs(dy) > 8) swipe.axis = "y";
+        }
+        if (swipe.axis !== "x") return;
+        setFolderSwipe({
+            id: folderId,
+            offset: Math.min(0, Math.max(-FOLDER_DELETE_WIDTH, swipe.openOffset + dx)),
+            dragging: true,
+        });
+    };
+    const handleFolderSwipeUp = (folderId: string) => () => {
+        const swipe = folderSwipeRef.current;
+        folderSwipeRef.current = null;
+        if (!swipe || swipe.id !== folderId || swipe.axis !== "x") return;
+        const current = folderSwipe?.id === folderId ? folderSwipe.offset : 0;
+        setFolderSwipe({
+            id: folderId,
+            offset: current <= -FOLDER_DELETE_WIDTH / 2 ? -FOLDER_DELETE_WIDTH : 0,
+            dragging: false,
+        });
+    };
+    const closeFolderSwipe = (folderId: string) => {
+        if (folderSwipe?.id === folderId) setFolderSwipe(null);
+    };
+    const handleFolderToggle = (folderId: string) => {
+        if (folderSwipe?.id === folderId && folderSwipe.offset !== 0) {
+            setFolderSwipe({ id: folderId, offset: 0, dragging: false });
+            return;
+        }
+        toggleFolder(folderId);
+    };
+
+    /** 删除分组：组内会话自动回到未分组 */
+    const confirmDeleteFolder = () => {
+        if (!folderDeleteTarget) return;
+        deleteChatFolder(folderDeleteTarget.id);
+        setFolderDeleteTarget(null);
+        setChatFolders(loadChatFolders());
+        setCollapsedFolderIds(new Set(loadCollapsedChatFolderIds()));
+        setSessions([...loadChatSessions()]);
     };
 
     const handleMoveSessionToFolder = (folderId?: string) => {
@@ -645,9 +710,41 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
                                                 const folderSessions = regularSessions.filter(session => session.folderId === folder.id);
                                                 const folderUnreadCount = getUnreadTotal(listableSessions.filter(session => session.folderId === folder.id));
                                                 const collapsed = collapsedFolderIds.has(folder.id);
+                                                const folderOffset = folderSwipe?.id === folder.id ? folderSwipe.offset : 0;
+                                                const folderDragging = Boolean(folderSwipe?.id === folder.id && folderSwipe.dragging);
                                                 return (
                                                     <section className="chat-folder-section" key={folder.id}>
-                                                        <div className="chat-folder-heading">
+                                                        <div className="chat-folder-swipe" style={{ overflow: folderOffset !== 0 || folderDragging ? "hidden" : "visible" }}>
+                                                        <button
+                                                            type="button"
+                                                            className="chat-folder-swipe-delete"
+                                                            aria-label={`删除分组${folder.name}`}
+                                                            style={{
+                                                                opacity: folderOffset < 0 || folderDragging ? 1 : 0,
+                                                                pointerEvents: folderOffset < 0 ? "auto" : "none",
+                                                            }}
+                                                            onClick={(event) => {
+                                                                event.stopPropagation();
+                                                                setFolderSwipe(null);
+                                                                setFolderDeleteTarget(folder);
+                                                            }}
+                                                        >
+                                                            删除
+                                                        </button>
+                                                        <div
+                                                            className="chat-folder-heading"
+                                                            style={{
+                                                                position: "relative",
+                                                                zIndex: 1,
+                                                                transform: `translateX(${folderOffset}px)`,
+                                                                transition: folderDragging ? "none" : "transform 0.2s ease",
+                                                                touchAction: "pan-y",
+                                                            }}
+                                                            onPointerDown={handleFolderSwipeDown(folder.id)}
+                                                            onPointerMove={handleFolderSwipeMove(folder.id)}
+                                                            onPointerUp={handleFolderSwipeUp(folder.id)}
+                                                            onPointerCancel={() => closeFolderSwipe(folder.id)}
+                                                        >
                                                             {inlineFolderRenameId === folder.id ? (
                                                                 <FolderTitleInlineInput
                                                                     initialValue={folder.name}
@@ -661,7 +758,7 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
                                                                         className="chat-folder-toggle"
                                                                         aria-expanded={!collapsed}
                                                                         aria-label={`${collapsed ? "展开" : "折叠"}分组${folder.name}`}
-                                                                        onClick={() => toggleFolder(folder.id)}
+                                                                        onClick={() => handleFolderToggle(folder.id)}
                                                                     >
                                                                         {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                                                                         <span className="chat-folder-title">{folder.name}</span>
@@ -672,6 +769,7 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
                                                                     </button>
                                                                 </>
                                                             )}
+                                                        </div>
                                                         </div>
                                                         {!collapsed && (folderSessions.length > 0
                                                             ? folderSessions.map(renderSession)
@@ -1044,6 +1142,20 @@ export function ChatMessageList({ inspection, onCloseApp, activeSession, onSelec
                         <div className="flex gap-2 w-full">
                             <button type="button" className="ui-btn ui-btn-ghost flex-1" onClick={() => setFolderNameModal(null)}>取消</button>
                             <button type="button" className="ui-btn ui-btn-primary flex-1" onClick={handleCreateFolder}>创建</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Folder Delete Confirm */}
+            {folderDeleteTarget && (
+                <div className="modal-overlay" onClick={() => setFolderDeleteTarget(null)}>
+                    <div className="modal-dialog chat-folder-dialog" onClick={event => event.stopPropagation()}>
+                        <span className="modal-header-title">删除分组</span>
+                        <p className="menu-desc">删除「{folderDeleteTarget.name}」后，组内聊天会回到「未分组」，聊天记录不会被删除。</p>
+                        <div className="flex gap-2 w-full">
+                            <button type="button" className="ui-btn ui-btn-ghost flex-1" onClick={() => setFolderDeleteTarget(null)}>取消</button>
+                            <button type="button" className="ui-btn ui-btn-primary flex-1" onClick={confirmDeleteFolder}>删除</button>
                         </div>
                     </div>
                 </div>

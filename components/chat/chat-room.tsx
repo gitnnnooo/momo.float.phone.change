@@ -27,7 +27,7 @@ import { applyListeningRoomReply } from "@/lib/listen-together";
 import { EmojiPanel, StickerPanel } from "./emoji-panel";
 import { StickerSearchSuggest } from "./sticker-search-suggest";
 import { StateValuesPanel } from "./state-values-panel";
-import { generateChatCompletion, generateOfflineChatCompletion, flattenCompletionResult, ChatEngineError } from "@/lib/chat-engine";
+import { generateChatCompletion, generateOfflineChatCompletion, flattenCompletionResult, ChatEngineError, buildChatPromptMessages } from "@/lib/chat-engine";
 import { simpleLLMCall } from "@/lib/api-helpers";
 import { CHAT_DANMAKU_GENERATED_EVENT, generateDanmakuItems } from "@/lib/danmaku-engine";
 import { loadChatDanmaku, loadDanmakuScrollTop, saveChatDanmaku, saveDanmakuScrollTop } from "@/lib/chat-danmaku-storage";
@@ -44,6 +44,9 @@ import remarkGfm from "remark-gfm";
 import { createPortal } from "react-dom";
 
 import { CHARACTERS_UPDATED_EVENT, loadCharacters } from "@/lib/character-storage";
+import { formatCharacterRelationsForPrompt, getCharacterWorldUserNodeId, loadCharacterWorldGroups } from "@/lib/character-world-storage";
+import { loadMemoryConfig } from "@/lib/memory-storage";
+import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "@/lib/memory-service";
 import { Character } from "@/lib/character-types";
 import { loadCustomAppChatPlusActions, type RegisteredCustomAppChatPlusAction } from "@/lib/custom-app-chat-directives";
 import { CUSTOM_APPS_UPDATED_EVENT, getInstalledCustomApp } from "@/lib/custom-app-storage";
@@ -6980,14 +6983,22 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     };
 
     /** 聊天发帖：把截止被点消息的最近 20 条对话整理成纯文本 */
+    /** 拼出发帖用的聊天记录：用户一侧标成「用户」，避免模型把用户的话当成发帖人本人说的 */
     const buildForumPostTranscript = (m: ChatMessage) => {
         const index = messages.findIndex(item => item.id === m.id);
         const end = index < 0 ? messages.length : index + 1;
-        const roleName = (role: string) => (role === "user" ? "我" : character?.name || "对方");
+        const speakerName = (item: ChatMessage) => {
+            if (item.role === "user") return "用户";
+            if (session.isGroup) {
+                const sender = item.senderCharacterId ? groupCharMap.get(item.senderCharacterId) : undefined;
+                return item.senderName || sender?.name || "对方";
+            }
+            return character?.name || "对方";
+        };
         return messages
             .slice(Math.max(0, end - 20), end)
             .filter(item => (item.role === "user" || item.role === "assistant") && typeof item.content === "string" && item.content.trim())
-            .map(item => `${roleName(item.role)}：${stripXmlTagBlocks(item.content, ["thinking", "reasoning"]).replace(/\s+/g, " ").trim().slice(0, 400)}`)
+            .map(item => `${speakerName(item)}：${stripXmlTagBlocks(item.content, ["thinking", "reasoning"]).replace(/\s+/g, " ").trim().slice(0, 400)}`)
             .join("\n");
     };
 
@@ -7016,7 +7027,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         const end = index < 0 ? offlineTurns.length : index + 1;
         const transcript = offlineTurns
             .slice(Math.max(0, end - 10), end)
-            .map(item => `我：${stripXmlTagBlocks(item.userContent, ["thinking", "reasoning"]).trim()}\n${character?.name || "对方"}：${stripXmlTagBlocks(item.assistantContent, ["thinking", "reasoning"]).trim()}`)
+            .map(item => `用户：${stripXmlTagBlocks(item.userContent, ["thinking", "reasoning"]).trim()}\n${character?.name || "对方"}：${stripXmlTagBlocks(item.assistantContent, ["thinking", "reasoning"]).trim()}`)
             .join("\n")
             .trim();
         setActiveOfflineTarget(null);
@@ -7028,27 +7039,51 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setForumPostStage("role");
     };
 
-    /** 兜底脱敏：把正文里出现的真实角色名替换成路人代称，避免模型漏改 */
+    /** 兜底脱敏：把正文里的真实角色名替换成符合人物关系的代称，避免模型漏改或把关系写错 */
     const sanitizeForumPostText = (text: string, posterName: string) => {
-        const names = new Set<string>();
+        const selfName = (posterName || "").trim();
+        const charIdByName = new Map<string, string>();
         loadCharacters().forEach(item => {
             const name = (item.name || "").trim();
-            if (name.length >= 2) names.add(name);
+            if (name.length >= 2) charIdByName.set(name, item.id);
         });
         forumPostCandidates.forEach(item => {
             const name = (item.name || "").trim();
-            if (name.length >= 2) names.add(name);
+            if (name.length >= 2 && !charIdByName.has(name)) charIdByName.set(name, item.id);
         });
-        const selfName = (posterName || "").trim();
-        if (selfName.length >= 2) names.add(selfName);
-        const aliases = ["我朋友", "那个学长", "同事", "一个熟人"];
-        let aliasIndex = 0;
+        const posterId = forumPostRole === "character" ? forumPostCharacter?.id || "" : "";
+        const group = posterId ? loadCharacterWorldGroups().find(item => item.memberIds.includes(posterId)) ?? null : null;
+        // 只认「对方是我的 X」这一方向，避免反向关系误判成同一称呼
+        const relationAlias = (otherId: string) => {
+            if (!group || !posterId || !otherId || otherId === posterId) return "";
+            const reverse = group.relations.find(item => item.fromCharacterId === otherId && item.toCharacterId === posterId);
+            return reverse?.label?.trim() ? `我${reverse.label.trim()}` : "";
+        };
+        const fallbacks = ["我朋友", "同事", "一个熟人"];
+        let fallbackIndex = 0;
+        const aliasByName = new Map<string, string>();
+        if (selfName.length >= 2) aliasByName.set(selfName, "我");
+        // 用户身份名同样要脱敏：能查到关系就按关系称呼，否则用泛称
+        const identityName = (userIdentity?.name || "").trim();
+        if (identityName.length >= 2 && identityName !== selfName) {
+            let userAlias = "对方";
+            if (group && posterId && userIdentity) {
+                const userIdNode = getCharacterWorldUserNodeId(userIdentity.id);
+                const reverse = group.relations.find(item => item.fromCharacterId === userIdNode && item.toCharacterId === posterId);
+                const label = reverse?.label?.trim() || "";
+                if (label) userAlias = `我${label}`;
+            }
+            aliasByName.set(identityName, userAlias);
+        }
+        charIdByName.forEach((characterId, name) => {
+            if (name === selfName) return;
+            aliasByName.set(name, relationAlias(characterId) || fallbacks[fallbackIndex++ % fallbacks.length]);
+        });
         let out = text;
         // 长名字优先替换，避免短名字先命中把长名字拆坏
-        [...names].sort((a, b) => b.length - a.length).forEach(name => {
+        [...aliasByName.keys()].sort((a, b) => b.length - a.length).forEach(name => {
             if (!out.includes(name)) return;
-            const alias = name === selfName ? "我" : aliases[aliasIndex++ % aliases.length];
-            out = out.split(name).join(alias);
+            out = out.split(name).join(aliasByName.get(name) || "对方");
         });
         return out;
     };
@@ -7075,17 +7110,131 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             return;
         }
         const boards = FORUM_POST_BOARDS.map(item => `${item.id}=${item.name}`).join("，");
+        // 角色本人发帖时带上人设摘要，帮助模型抓住 TA 的性格和说话方式
+        const personaProfile = forumPostRole === "character"
+            ? [forumPostCharacter?.personality, forumPostCharacter?.briefPersona || forumPostCharacter?.persona]
+                .map(item => (item || "").trim())
+                .filter(Boolean)
+                .join("；")
+                .slice(0, 320)
+            : "";
+        // 角色关系/世界设定：让模型知道提到的人到底是谁（发小、室友、同事…），避免一律写成「学长」
+        const relationProfile = forumPostRole === "character" && charId
+            ? formatCharacterRelationsForPrompt(charId).slice(0, 700)
+            : "";
+        // 聊天对象（用户）的身份与 TA 的关系：避免把用户笼统写成「我朋友」
+        const userProfile = (() => {
+            if (forumPostRole !== "character" || !charId || !userIdentity) return "";
+            const details = [
+                userIdentity.gender ? `性别：${userIdentity.gender}` : "",
+                userIdentity.age ? `年龄：${userIdentity.age}` : "",
+                userIdentity.occupation ? `职业：${userIdentity.occupation}` : "",
+                userIdentity.bio?.trim() ? `简介：${userIdentity.bio.trim()}` : "",
+                userIdentity.customSettings?.trim() ? `补充设定：${userIdentity.customSettings.trim()}` : "",
+            ].filter(Boolean).join("；");
+            const group = loadCharacterWorldGroups().find(item => item.memberIds.includes(charId)) ?? null;
+            const userIdNode = getCharacterWorldUserNodeId(userIdentity.id);
+            const nameById = new Map<string, string>();
+            loadCharacters().forEach(item => nameById.set(item.id, item.name));
+            nameById.set(userIdNode, userIdentity.name?.trim() || "用户");
+            const relationLines: string[] = [];
+            if (group) {
+                for (const relation of group.relations) {
+                    if (relation.fromCharacterId !== userIdNode && relation.toCharacterId !== userIdNode) continue;
+                    const fromName = nameById.get(relation.fromCharacterId) || "某人";
+                    const toName = nameById.get(relation.toCharacterId) || "某人";
+                    relationLines.push(`${fromName}是${toName}的${relation.label}`);
+                }
+            }
+            if (!details && relationLines.length === 0) return "";
+            const lines = [`聊天对象（聊天记录里标为「用户」的人，不是发帖人本人）：${details || "暂无更多资料"}`];
+            if (relationLines.length > 0) lines.push(`用户相关的关系：${relationLines.join("；")}`);
+            lines.push("帖子里提到用户时，按 TA 在人物关系设定里的真实身份来称呼（例如关系里写明是某人的女友，就写成那层关系对应的说法）。");
+            return lines.join("\n");
+        })();
         const persona = forumPostRole === "character"
-            ? `发帖人身份：${charName}本人。用${charName}的第一人称口吻发帖，保留其性格、说话习惯和情绪；不要把聊天记录逐句照搬，改写成一篇像真人随手发的论坛帖。即使以第一人称叙事，也绝对不能写出自己或任何人的真实姓名/角色名，需要提及时用「我朋友」「那个学长」「同事」等代称。`
-            : "发帖人身份：与聊天双方无关的匿名路人网友。用第三人称旁观口吻转述这件事。必须彻底脱敏：不得出现聊天里任何真实姓名或身份信息，把当事人自然代称为「我朋友」「那个学长」「路上偶遇的陌生人」「同事」等；不要暴露聊天记录原文，也不要写“聊天记录里”这类字眼。";
-        const prompt = `请根据下面这段聊天记录，写一篇匿名论坛帖子。\n${persona}\n可选板块：${boards}\n要求：\n1. 选出最合适的板块；\n2. 标题不超过 26 个字，可用【】前缀，要有让人想点进来的欲望；\n3. 正文 150~350 字，口语化，像真人打字，可分 1~2 段；\n4. 标题和正文中严禁出现任何真实姓名、角色名、昵称或备注名（包括你自己和聊天里出现的所有人），一律用「我朋友」「那个学长」「同事」「路上偶遇的陌生人」等代称；直接讲故事，不要提到“聊天记录”“对话”这类字眼；\n5. 只输出 JSON，格式：{"board":"板块id","title":"标题","body":"正文"}\n\n聊天记录：\n${transcript}`;
+            ? `发帖人身份：${charName}本人。聊天记录里以「用户」开头的是和${charName}聊天的人（聊天对象）说的话，以「${charName}」开头的才是${charName}自己说的话。请完全站在${charName}的立场，用 TA 的第一人称「我」来写：写 TA 自己的见闻、感受和吐槽，不要把「用户」说过或做过的事安到发帖人头上，也不要模仿「用户」的语气。保留 TA 的性格和说话习惯，不要把聊天记录逐句照搬，改写成一篇像真人随手发的论坛帖。称呼只能用人物关系设定里明确写出的关系（写了室友就写「我室友」，写了同事就写「同事」，写了表哥就写「表哥」）；设定里没有关系的人一律用「我朋友」「一个熟人」这类泛称。每个人物按各自的关系设定称呼，不同人物用各自对应的称呼。即使以第一人称叙事，也绝对不能写出自己或任何人的真实姓名/角色名。${personaProfile ? `\n人物设定（仅用于把握语气，不要在文中出现）：${personaProfile}` : ""}${relationProfile ? `\n人物关系与世界观（仅供理解，正文中不要出现真实姓名）：\n${relationProfile}` : ""}${userProfile ? `\n${userProfile}` : ""}`
+            : "发帖人身份：与聊天双方无关的匿名路人网友。用第三人称旁观口吻转述这件事。必须彻底脱敏：不得出现聊天里任何真实姓名或身份信息，把当事人自然代称为「我朋友」「路上偶遇的陌生人」「同事」等；不要暴露聊天记录原文，也不要写“聊天记录里”这类字眼。";
         setForumPostBusy(true);
         const seq = ++forumPostSeqRef.current;
         try {
-            const result = await simpleLLMCall(apiConfig, [
-                { role: "system", content: "你是匿名论坛的资深网友，擅长把日常对话改写成有网感、有钩子、像真人随手发的论坛帖。只输出 JSON，不要任何解释。" },
-                { role: "user", content: prompt },
-            ], { max_tokens: 900, label: "论坛发帖" });
+            // 优先复用聊天预设组装：用户人设、世界书（前/后）、角色描述、角色性格、角色关系、
+            // 栖所、日程、核心记忆、长期记忆 + 最近对话。只保留 marker 条目，排除聊天格式/工具提示词。
+            let presetMessages: { role: string; content: string }[] = [];
+            if (forumPostRole === "character" && charId) {
+                try {
+                    const built = await buildChatPromptMessages(session, messages.slice(-20), {
+                        appId: "chat",
+                        // 让「聊天发帖」预设条目（tags: forum/post）通过标签过滤
+                        appTags: ["chat", "forum", "post"],
+                        toolsAllowed: false,
+                        promptProfile: {
+                            id: "anonymous_forum_post",
+                            label: "匿名论坛发帖",
+                            include: ["chat_forum_post", "personaDescription", "worldInfoBefore", "charDescription", "charPersonality", "characterRelations", "worldInfoAfter", "dwellingContext", "calendarSchedule", "memoryCore", "memoryLongTerm", "shortTermMemory"],
+                            enableWorldBooks: true,
+                            enableRegexes: false,
+                        },
+                    });
+                    presetMessages = built.llmMessages
+                        .map(item => ({
+                            role: item.role,
+                            content: typeof item.content === "string"
+                                ? item.content
+                                : item.content.map(part => ("text" in part && typeof part.text === "string" ? part.text : "")).join(""),
+                        }))
+                        .filter(item => item.content.trim());
+                } catch {
+                    presetMessages = [];
+                }
+            }
+            if (seq !== forumPostSeqRef.current) return;
+            const hasPresetContext = presetMessages.length > 0;
+            // 预设组装失败时才手动补角色记忆，避免重复注入
+            let memoryProfile = "";
+            if (!hasPresetContext && forumPostRole === "character" && charId) {
+                try {
+                    const memoryConfig = loadMemoryConfig();
+                    const [coreMemories, longTermMemories] = await Promise.all([
+                        retrieveCoreMemoriesForPrompt(charId, memoryConfig),
+                        retrieveMemoriesForPrompt(charId, transcript, memoryConfig),
+                    ]);
+                    memoryProfile = [...coreMemories, ...longTermMemories]
+                        .map(item => item.content.trim())
+                        .filter(Boolean)
+                        .join("\n")
+                        .slice(0, 800);
+                } catch {
+                    memoryProfile = "";
+                }
+            }
+            if (seq !== forumPostSeqRef.current) return;
+            const requirements = `要求：\n1. 选出最合适的板块；\n2. 标题不超过 26 个字，可用【】前缀，要有让人想点进来的欲望；\n3. 正文 150~350 字，口语化，像真人打字，可分 1~2 段；\n4. 正文的主语必须是发帖人自己的第一人称「我」，视角与上面指定的发帖人身份完全一致；\n5. 标题和正文中严禁出现任何真实姓名、角色名、昵称或备注名（包括你自己和聊天里出现的所有人）；提到他人时只能使用人物关系设定里明确写出的称呼（如「我室友」「同事」「同学」），设定里没有关系的人一律用「我朋友」「一个熟人」这类泛称；直接讲故事，不要提到“聊天记录”“对话”这类字眼；\n6. 可选板块：${boards}；只输出 JSON，格式：{"board":"板块id","title":"标题","body":"正文"}`;
+            const prompt = hasPresetContext
+                ? `请按上面的「聊天发帖」要求，基于给定的角色设定、人物关系、记忆和最近聊天记录，以「${charName}」的身份写这篇匿名论坛帖。\n可选板块：${boards}\n只输出 JSON，格式：{"board":"板块id","title":"标题","body":"正文"}`
+                : `请根据下面这段聊天记录，写一篇匿名论坛帖子。\n${persona}${memoryProfile ? `\n角色记忆（仅供理解，不要在正文里复述原句，也不要出现真实姓名）：\n${memoryProfile}` : ""}\n${requirements}\n\n聊天记录：\n${transcript}`;
+            const systemPrompt = forumPostRole === "character"
+                ? `你要扮演「${charName}」，把 TA 的经历写成一篇匿名论坛帖，全程用 TA 的第一人称「我」，不要用聊天对象的口吻。只输出 JSON，不要任何解释。`
+                : "你是匿名论坛的资深网友，擅长把日常对话改写成有网感、有钩子、像真人随手发的论坛帖。只输出 JSON，不要任何解释。";
+            // 多数模型只接受一条 system 消息（Anthropic 只取第一条），这里把预设的 system 块合并成一条
+            const requestMessages = (() => {
+                if (!hasPresetContext) {
+                    return [{ role: "system", content: systemPrompt }, { role: "user", content: prompt }];
+                }
+                const systemText = presetMessages
+                    .filter(item => item.role === "system")
+                    .map(item => item.content)
+                    .join("\n\n");
+                const historyMessages = presetMessages
+                    .filter(item => item.role !== "system")
+                    .map(item => ({ role: item.role === "assistant" ? "assistant" : "user", content: item.content }));
+                return [
+                    ...(systemText.trim() ? [{ role: "system", content: systemText }] : []),
+                    ...historyMessages,
+                    { role: "user", content: prompt },
+                ];
+            })();
+            const result = await simpleLLMCall(apiConfig, requestMessages, { max_tokens: 900, label: "论坛发帖" });
             if (seq !== forumPostSeqRef.current) return;
             if (!result.content) throw new Error(result.error || "生成失败，请重试");
             const raw = stripXmlTagBlocks(result.content, ["thinking", "reasoning", "think"]);

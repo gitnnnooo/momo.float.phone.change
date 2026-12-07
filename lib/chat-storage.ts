@@ -1548,6 +1548,27 @@ export function renameChatFolder(folderId: string, name: string): void {
     dispatchChatFoldersUpdated();
 }
 
+/** 删除分组：组内会话回到未分组，不删除任何聊天记录。 */
+export function deleteChatFolder(folderId: string): void {
+    const folders = loadChatFolders();
+    if (!folders.some(folder => folder.id === folderId)) return;
+    kvSet(CHAT_FOLDERS_KEY, JSON.stringify(folders.filter(folder => folder.id !== folderId)));
+    const sessions = loadChatSessions();
+    if (sessions.some(session => session.folderId === folderId)) {
+        saveChatSessions(sessions.map(session => {
+            if (session.folderId !== folderId) return session;
+            const updated = { ...session };
+            delete updated.folderId;
+            return updated;
+        }));
+    }
+    const collapsedIds = loadCollapsedChatFolderIds();
+    if (collapsedIds.includes(folderId)) {
+        kvSet(CHAT_FOLDER_COLLAPSED_KEY, JSON.stringify(collapsedIds.filter(id => id !== folderId)));
+    }
+    dispatchChatFoldersUpdated();
+}
+
 /** 只修改会话归属，不触碰 updatedAt、置顶、未读或消息数据。 */
 export function setChatSessionFolder(sessionId: string, folderId?: string | null): void {
     const sessions = loadChatSessions();

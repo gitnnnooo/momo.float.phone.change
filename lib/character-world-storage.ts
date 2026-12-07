@@ -35,6 +35,8 @@ export type CharacterWorldGroup = {
     id: string;
     name: string;
     description: string;
+    /** 角色所在城市，用于「城市指南」生成与查阅；空字符串表示未设置。 */
+    city: string;
     memberIds: string[];
     relations: CharacterWorldRelation[];
     /** 手动加入当前世界的身份；角色绑定的身份会自动出现，无需重复保存。 */
@@ -68,6 +70,7 @@ function createDefaultGroup(memberIds: string[], now = new Date().toISOString())
         id: DEFAULT_CHARACTER_WORLD_ID,
         name: "默认世界",
         description: "",
+        city: "",
         memberIds,
         relations: [],
         userIdentityIds: [],
@@ -178,6 +181,7 @@ function normalizeGroups(groups: CharacterWorldGroup[], characters: Character[])
                 id: group.id,
                 name: group.name.trim() || "未命名世界",
                 description: typeof group.description === "string" ? group.description.trim() : "",
+                city: typeof group.city === "string" ? group.city.trim() : "",
                 memberIds: members,
                 relations,
                 userIdentityIds,
@@ -233,6 +237,7 @@ export function createCharacterWorldGroup(name: string): CharacterWorldGroup {
         id: generateId("world"),
         name: name.trim() || "新的世界",
         description: "",
+        city: "",
         memberIds: [],
         relations: [],
         userIdentityIds: [],
@@ -258,6 +263,15 @@ export function updateCharacterWorldDescription(groupId: string, description: st
     saveCharacterWorldGroups(loadCharacterWorldGroups().map(group =>
         group.id === groupId
             ? { ...group, description, updatedAt: now }
+            : group
+    ));
+}
+
+export function updateCharacterWorldCity(groupId: string, city: string): void {
+    const now = new Date().toISOString();
+    saveCharacterWorldGroups(loadCharacterWorldGroups().map(group =>
+        group.id === groupId
+            ? { ...group, city: city.trim(), updatedAt: now }
             : group
     ));
 }

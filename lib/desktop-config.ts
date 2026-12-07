@@ -12,6 +12,7 @@ export type IconId =
   | "appmarket"
   | "xiaohongshu"
   | "anonymous_forum"
+  | "city_guide"
   | "dwelling"
   | "checkphone"
   | "shopping"
@@ -102,6 +103,7 @@ export const ICONS: Record<IconId, IconMeta> = {
   },
   shopping: { id: "shopping", label: "\u8D2D\u7269", tone: "var(--c-icon-amber)", placeholder: false },
   anonymous_forum: { id: "anonymous_forum", label: "匿名论坛", tone: "var(--c-icon-slate)", placeholder: false },
+  city_guide: { id: "city_guide", label: "城市指南", tone: "var(--c-icon-teal)", placeholder: false },
   calendar: { id: "calendar", label: "\u65E5\u5386", tone: "var(--c-icon-rose)", placeholder: true },
   interview_magazine: { id: "interview_magazine", label: "在场", tone: "var(--c-icon-lilac)", placeholder: false },
   facing: { id: "facing", label: "面对面", tone: "var(--c-icon-lilac)", placeholder: false },

@@ -666,6 +666,31 @@
 .chat-folder-rename:active {
   background: color-mix(in srgb, var(--c-icon) 10%, transparent);
 }
+/* 分组标题左滑删除：与聊天卡片一致的交互 */
+.chat-folder-swipe {
+  position: relative;
+  border-radius: 8px;
+}
+.chat-folder-swipe-delete {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 8px;
+  background: #fa5151;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 500;
+  transition: opacity 0.15s ease;
+}
+.chat-folder-swipe-delete:active {
+  background: #e04545;
+}
 .chat-folder-title {
   min-width: 0;
   overflow: hidden;

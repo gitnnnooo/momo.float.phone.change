@@ -63,6 +63,7 @@ const MDI_PATHS: Record<IconId, string> = {
   checkphone: mdiCellphone,
   shopping: mdiShopping,
   anonymous_forum: mdiCommentMultipleOutline,
+  city_guide: mdiCompass,
   calendar: mdiCalendarMonth,
   interview_magazine: mdiMicrophone,
   vnmode: mdiScriptTextOutline,

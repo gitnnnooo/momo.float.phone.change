@@ -56,28 +56,32 @@ export function WorldTabStrip({
   );
 }
 
-/** 卷宗编辑：改名 / 世界观描述 / 删除（角色并回默认世界） */
+/** 卷宗编辑：改名 / 世界观描述 / 城市 / 删除（角色并回默认世界） */
 export function WorldCaseSheet({
   group,
   onRename,
   onUpdateDescription,
+  onUpdateCity,
   onDelete,
   onClose,
 }: {
   group: CharacterWorldGroup;
   onRename: (name: string) => void;
   onUpdateDescription: (description: string) => void;
+  onUpdateCity: (city: string) => void;
   onDelete: () => void;
   onClose: () => void;
 }) {
   const [name, setName] = useState(group.name);
   const [description, setDescription] = useState(group.description);
+  const [city, setCity] = useState(group.city);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const isDefault = group.id === DEFAULT_CHARACTER_WORLD_ID;
 
   const save = () => {
     if (name.trim() && name.trim() !== group.name) onRename(name.trim());
     if (description.trim() !== group.description) onUpdateDescription(description.trim());
+    if (city.trim() !== group.city) onUpdateCity(city.trim());
     onClose();
   };
 
@@ -101,6 +105,13 @@ export function WorldCaseSheet({
           value={description}
           onChange={e => setDescription(e.target.value)}
           placeholder="写下这个世界的背景、时代、阵营边界、共同常识或角色互动前提…"
+        />
+        <label className="wt-paper-label">城市（「城市指南」按城市生成吃喝玩乐榜单）</label>
+        <input
+          className="wt-paper-input"
+          value={city}
+          onChange={e => setCity(e.target.value)}
+          placeholder="例如：杭州 / 长安 / 临海城"
         />
         <div className="wt-paper-actions">
           {!isDefault && (
