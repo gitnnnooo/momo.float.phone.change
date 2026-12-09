@@ -5,7 +5,7 @@ import { ChatSession, ChatMessage, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_INITIAL
 import { cleanStreamText, splitStreamPreviewSegments, stripLiteralTexts, stripXmlTagBlocks } from "@/lib/stream-preview";
 import type { StateValue } from "@/lib/chat-storage";
 import { parseStateValues, mergeStateValues } from "@/lib/state-value-parser";
-import { parseAIResponse, type ParsedMessagePart } from "@/lib/rich-message-parser";
+import { parseAIResponse, resolveMeetingInviteTime, type ParsedMessagePart } from "@/lib/rich-message-parser";
 import { isKnownStickerLabel } from "@/lib/sticker-data";
 import { translateReasoningText } from "@/lib/reasoning-translate";
 import { resolveChineseThinkingPrompt, withChineseThinkingPrompt } from "@/lib/chinese-thinking-prompt";
@@ -90,6 +90,7 @@ import { findPlayableMatch, getNeteaseLyrics, getNeteaseSongDetail } from "@/lib
 import { approveMemoryWriteRequest } from "@/lib/tool-executor";
 import type { MemoryWriteRequest, ToolResult } from "@/lib/tool-executor";
 import { formatChatUiTime } from "@/lib/chat-time";
+import { resolveVoiceConfig, synthesizeSpeech, playAudioBlobViaMediaElement, unlockAudioPlayback } from "@/lib/tts-service";
 import { parseActionTags } from "@/lib/action-parser";
 import { kvGet, kvSet, kvRemove } from "@/lib/kv-db";
 import { creditWalletBalance, payWithWalletBalance } from "@/lib/wallet-storage";
@@ -470,22 +471,44 @@ function hasOfflineHtmlPreview(text: string): boolean {
     return splitOfflineParagraphs(text).some(part => isStandaloneHtmlPreviewContent(part));
 }
 
+/** 线下正文转朗读文本：去掉 HTML/代码块/markdown 标记，只留能念出口的文字 */
+function toOfflineSpeechText(text: string): string {
+    return text
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/```[\s\S]*?```/g, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/!\[[^\]]*]\([^)]*\)/g, " ")
+        .replace(/\[([^\]]+)]\([^)]*\)/g, "$1")
+        .replace(/[*_~`#>|]+/g, " ")
+        .replace(/^\s*[-+]\s+/gm, " ")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
 const OfflineAssistantTextBlock = memo(function OfflineAssistantTextBlock({
     text,
     defaultExpanded,
+    voicePlaying,
+    voiceBusy,
+    onVoiceSpeak,
 }: {
     text: string;
     defaultExpanded: boolean;
+    voicePlaying?: string | null;
+    voiceBusy?: string | null;
+    onVoiceSpeak?: (text: string) => void;
 }) {
     const paragraphs = useMemo(() => splitOfflineParagraphs(text), [text]);
     if (paragraphs.length <= 1) {
-        return <BilingualTextBlock text={text} mode="markdown" defaultExpanded={defaultExpanded} htmlFrameVariant="offline" />;
+        return <BilingualTextBlock text={text} mode="markdown" defaultExpanded={defaultExpanded} htmlFrameVariant="offline" voicePlaying={voicePlaying} voiceBusy={voiceBusy} onVoiceSpeak={onVoiceSpeak} />;
     }
     return (
         <div className="chat-offline-paragraph-stack">
             {paragraphs.map((paragraph, index) => (
                 <div className="chat-offline-paragraph" key={`${index}-${paragraph.slice(0, 16)}`}>
-                    <BilingualTextBlock text={paragraph} mode="markdown" defaultExpanded={defaultExpanded} htmlFrameVariant="offline" />
+                    <BilingualTextBlock text={paragraph} mode="markdown" defaultExpanded={defaultExpanded} htmlFrameVariant="offline" voicePlaying={voicePlaying} voiceBusy={voiceBusy} onVoiceSpeak={onVoiceSpeak} />
                 </div>
             ))}
         </div>
@@ -2006,6 +2029,14 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [theaterMode, setTheaterMode] = useState(() => kvGet(CHAT_THEATER_MODE_PREFIX + session.id) === "1");
     const [offlineTurns, setOfflineTurns] = useState<ChatOfflineTurn[]>([]);
     const [offlineVisibleCount, setOfflineVisibleCount] = useState(OFFLINE_INITIAL_LOAD);
+    // 线下回复朗读：逐句台词独立合成，仅当前会话内缓存（刷新后重新合成）
+    const [offlineVoiceBusyText, setOfflineVoiceBusyText] = useState<string | null>(null);
+    const [offlineVoicePlayingText, setOfflineVoicePlayingText] = useState<string | null>(null);
+    const offlineVoiceCacheRef = useRef<Map<string, Blob>>(new Map());
+    const offlineVoicePlaybackRef = useRef<{ key: string; abort: () => void } | null>(null);
+    useEffect(() => () => {
+        offlineVoicePlaybackRef.current?.abort();
+    }, []);
     // 线下生图消息：按时间穿插展示在剧情流里
     const offlineGeneratedImages = useMemo(
         () => messages.filter(m => m.mediaData?.offlineImage && (m.mediaType === "image" || m.mediaType === "media_file") && !m.isRetracted),
@@ -5482,7 +5513,12 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
 
         // 同意后不立刻进入线下：按卡片的等待分钟数预约，到点再由聊天室触发
         const mode = loadChatAppSettings().meetingInviteAcceptMode === "story" ? "story" : "chat";
-        const waitMinutes = Math.min(Math.max(Math.round(invite.mediaData?.meetingInviteWaitMinutes ?? 30), 1), 24 * 60);
+        // 同意时以卡片上显示的见面时间为准，修正模型写矛盾的等待分钟数。
+        const inviteTiming = resolveMeetingInviteTime({
+            见面时间: invite.mediaData?.meetingInviteMeetText ?? "",
+            等待分钟: invite.mediaData?.meetingInviteWaitMinutes != null ? String(invite.mediaData.meetingInviteWaitMinutes) : "",
+        });
+        const waitMinutes = Math.min(Math.max(Math.round(inviteTiming.waitMinutes ?? 30), 0), 24 * 60);
         const fireAt = Date.now() + waitMinutes * 60_000;
         const characterId = invite.mediaData?.meetingInviteCharacterId || session.contactId;
         const characterName = invite.mediaData?.meetingInviteCharacterName || character?.name || "角色";
@@ -5491,6 +5527,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             meetingInviteStatus: "accepted",
             meetingInviteResolvedAt: resolvedAt,
             meetingInviteFireAt: fireAt,
+            meetingInviteWaitMinutes: waitMinutes,
+            meetingInviteMeetText: inviteTiming.meetText ?? invite.mediaData?.meetingInviteMeetText,
         };
         // 投影出来的消息 id 可能不是存储 id；预约记录用 displaySourceId 兜底，方便到点找回卡片
         updateMessageMediaData(inviteStoredId, nextMediaData);
@@ -5512,7 +5550,9 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             description: invite.mediaData?.meetingInviteDescription?.trim(),
             acceptResponse: invite.mediaData?.meetingInviteAcceptResponse?.trim(),
         });
-        showChatToast(`已同意，${waitMinutes} 分钟后（${formatChatUiTime(new Date(fireAt).toISOString())}）自动开始见面`);
+        showChatToast(waitMinutes > 0
+            ? `已同意，${waitMinutes} 分钟后（${formatChatUiTime(new Date(fireAt).toISOString())}）自动开始见面`
+            : "已同意，现在开始见面");
     };
 
     // 手动修改邀请卡的见面时间：更新卡片字段；若已同意，同时顺延预约
@@ -5683,6 +5723,59 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         }
         return map;
     }, [getOfflineDisplayText, visibleOfflineTurns]);
+
+    /** 线下逐句台词朗读：点正在播的那句停止，其余情况先取缓存/合成再播放 */
+    const handleOfflineVoicePlay = useCallback(async (rawText: string) => {
+        const speechText = toOfflineSpeechText(rawText);
+        if (!speechText) return;
+        // 仍在点击手势内解锁播放，避免合成完成后媒体元素被浏览器拦截
+        unlockAudioPlayback();
+
+        const active = offlineVoicePlaybackRef.current;
+        if (active?.key === speechText) {
+            active.abort();
+            return;
+        }
+        active?.abort();
+
+        const characterId = character?.id;
+        if (!characterId) return;
+
+        const play = (blob: Blob) => {
+            const playback = playAudioBlobViaMediaElement(blob);
+            offlineVoicePlaybackRef.current = { key: speechText, abort: playback.abort };
+            setOfflineVoicePlayingText(speechText);
+            void playback.promise.finally(() => {
+                if (offlineVoicePlaybackRef.current?.key === speechText) offlineVoicePlaybackRef.current = null;
+                setOfflineVoicePlayingText(current => current === speechText ? null : current);
+            });
+        };
+
+        const cached = offlineVoiceCacheRef.current.get(speechText);
+        if (cached) {
+            play(cached);
+            return;
+        }
+
+        const voiceConfig = resolveVoiceConfig(characterId, "chat");
+        if (!voiceConfig) {
+            alert("请先在设置 - 绑定中为该角色配置并启用语音 API。");
+            return;
+        }
+
+        setOfflineVoiceBusyText(speechText);
+        try {
+            const blob = await synthesizeSpeech(speechText, voiceConfig);
+            if (!blob) throw new Error("未返回音频数据");
+            offlineVoiceCacheRef.current.set(speechText, blob);
+            play(blob);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error || "未知错误");
+            alert(`语音合成失败：${message}`);
+        } finally {
+            setOfflineVoiceBusyText(current => current === speechText ? null : current);
+        }
+    }, [character?.id]);
 
     const loadMoreOfflineTurns = useCallback(() => {
         if (!hasMoreOfflineTurns) return;
@@ -8431,6 +8524,9 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                             <OfflineAssistantTextBlock
                                                 text={offlineDisplay.assistantContent}
                                                 defaultExpanded={session.collapseBilingualTranslation !== false ? false : true}
+                                                voicePlaying={offlineVoicePlayingText}
+                                                voiceBusy={offlineVoiceBusyText}
+                                                onVoiceSpeak={!session.isGroup && character ? handleOfflineVoicePlay : undefined}
                                             />
                                         </div>
                                         {turn.summary.trim() && (

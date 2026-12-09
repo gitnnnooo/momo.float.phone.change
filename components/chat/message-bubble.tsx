@@ -25,7 +25,7 @@ import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly";
 import remarkBreaks from "remark-breaks";
 import { createPortal } from "react-dom";
-import { Aperture, Blocks, MapPin, Maximize2, ReceiptText } from "lucide-react";
+import { Aperture, Blocks, Loader2, MapPin, Maximize2, ReceiptText, Square, Volume2 } from "lucide-react";
 import { retryChatGeneratedImage } from "@/lib/generated-image-retry";
 import { hasCharacterReferenceImage, hasUserReferenceImage } from "@/lib/image-generation-service";
 import { GeneratedImageErrorDialog } from "./generated-image-error-dialog";
@@ -717,16 +717,93 @@ const MARKDOWN_COMPONENTS = {
     content: ({ node, ...props }: any) => <div className="rm-content" {...props} />
 } as any;
 
+// ── 台词逐句朗读（仅线下模式启用） ──
+// wrapQuotedDialogue 已把引号对话包成 <q>，这里离线渲染时给每个 <q> 追加一颗小喇叭。
+function reactNodeToText(node: any): string {
+    if (node == null || typeof node === "boolean") return "";
+    if (typeof node === "string" || typeof node === "number") return String(node);
+    if (Array.isArray(node)) return node.map(reactNodeToText).join("");
+    if (typeof node === "object" && node.props) return reactNodeToText(node.props.children);
+    return "";
+}
+
+function quoteSpeechText(children: any): string {
+    return reactNodeToText(children)
+        .replace(/^[\s「“"⌈]+/, "")
+        .replace(/[\s」”"⌋]+$/, "")
+        .trim();
+}
+
+function VoiceQuoteNode({
+    voicePlaying,
+    voiceBusy,
+    onVoiceSpeak,
+    children,
+    node,
+    ...props
+}: any) {
+    const speechText = useMemo(() => quoteSpeechText(children), [children]);
+    const playing = Boolean(speechText) && voicePlaying === speechText;
+    const busy = Boolean(speechText) && voiceBusy === speechText;
+    return (
+        <q {...props}>
+            {children}
+            {speechText ? (
+                <button
+                    type="button"
+                    className="chat-offline-voice-btn"
+                    data-playing={playing ? "true" : undefined}
+                    aria-label={playing ? "停止朗读" : "朗读这句对话"}
+                    title={busy ? "正在合成语音…" : playing ? "停止朗读" : "朗读这句对话"}
+                    disabled={busy}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onVoiceSpeak(speechText);
+                    }}
+                >
+                    {busy
+                        ? <Loader2 size={12} className="chat-offline-voice-spin" />
+                        : playing ? <Square size={12} /> : <Volume2 size={13} />}
+                </button>
+            ) : null}
+        </q>
+    );
+}
+
 function MarkdownTextContent({
     content,
     onActionSelect,
     htmlFrameVariant,
+    voicePlaying,
+    voiceBusy,
+    onVoiceSpeak,
 }: {
     content: string;
     onActionSelect?: (text: string) => void;
     htmlFrameVariant?: ChatHtmlFrameVariant;
+    voicePlaying?: string | null;
+    voiceBusy?: string | null;
+    onVoiceSpeak?: (text: string) => void;
 }) {
     const containerRef = useRef<HTMLDivElement>(null);
+
+    const markdownComponents = useMemo(() => (
+        onVoiceSpeak
+            ? {
+                ...MARKDOWN_COMPONENTS,
+                q: (props: any) => (
+                    <VoiceQuoteNode
+                        {...props}
+                        voicePlaying={voicePlaying}
+                        voiceBusy={voiceBusy}
+                        onVoiceSpeak={onVoiceSpeak}
+                    />
+                ),
+            }
+            : MARKDOWN_COMPONENTS
+    ), [onVoiceSpeak, voicePlaying, voiceBusy]);
 
     // Action delegate for data-action clicks in inline HTML
     useEffect(() => {
@@ -774,7 +851,7 @@ function MarkdownTextContent({
             <div className="chat-markdown hide-scrollbar break-words" ref={containerRef}>
                 {styles && <style dangerouslySetInnerHTML={{ __html: styles }} />}
                 {mdCleaned && (
-                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks, remarkCjkFriendly]} rehypePlugins={[rehypeRaw]} components={MARKDOWN_COMPONENTS}>
+                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks, remarkCjkFriendly]} rehypePlugins={[rehypeRaw]} components={markdownComponents}>
                         {mdCleaned}
                     </ReactMarkdown>
                 )}
@@ -797,7 +874,7 @@ function MarkdownTextContent({
                     <div key={`md-${i}`}>
                         {styles && <style dangerouslySetInnerHTML={{ __html: styles }} />}
                         {mdContent && (
-                            <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks, remarkCjkFriendly]} rehypePlugins={[rehypeRaw]} components={MARKDOWN_COMPONENTS}>
+                            <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks, remarkCjkFriendly]} rehypePlugins={[rehypeRaw]} components={markdownComponents}>
                                 {mdContent}
                             </ReactMarkdown>
                         )}
@@ -827,6 +904,9 @@ export const BilingualTextBlock = memo(function BilingualTextBlock({
     className,
     defaultExpanded = false,
     htmlFrameVariant,
+    voicePlaying,
+    voiceBusy,
+    onVoiceSpeak,
 }: {
     text: string;
     onActionSelect?: (text: string) => void;
@@ -834,29 +914,37 @@ export const BilingualTextBlock = memo(function BilingualTextBlock({
     className?: string;
     defaultExpanded?: boolean;
     htmlFrameVariant?: ChatHtmlFrameVariant;
+    voicePlaying?: string | null;
+    voiceBusy?: string | null;
+    onVoiceSpeak?: (text: string) => void;
 }) {
     const bilingual = splitBilingualText(text);
     const [expanded, setExpanded] = useState(defaultExpanded);
     useEffect(() => {
         setExpanded(defaultExpanded);
     }, [text, defaultExpanded]);
-    const renderContent = (content: string, extraClass?: string) => {
+    const renderContent = (content: string, extraClass?: string, enableVoice = false) => {
         if (mode === "plain") return <PlainTextContent content={content} className={extraClass} />;
         return (
             <div className={extraClass}>
-                <MarkdownTextContent content={content} onActionSelect={onActionSelect} htmlFrameVariant={htmlFrameVariant} />
+                <MarkdownTextContent
+                    content={content}
+                    onActionSelect={onActionSelect}
+                    htmlFrameVariant={htmlFrameVariant}
+                    {...(enableVoice && onVoiceSpeak ? { voicePlaying, voiceBusy, onVoiceSpeak } : {})}
+                />
             </div>
         );
     };
 
     if (!bilingual) {
-        return renderContent(text, className);
+        return renderContent(text, className, true);
     }
 
     return (
         <div className={`chat-bilingual-block ${className ?? ""}`.trim()}>
             <div className="chat-bilingual-section">
-                {renderContent(bilingual.original, "chat-bilingual-content")}
+                {renderContent(bilingual.original, "chat-bilingual-content", true)}
             </div>
             <button
                 type="button"

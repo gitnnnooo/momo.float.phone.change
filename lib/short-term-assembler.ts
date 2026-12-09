@@ -589,10 +589,13 @@ function* assembleNativeTimeline(
     }
 
     // ── Offline chat projections ──
+    const offlineConfig = loadMemoryConfig();
     const offlineEntries = loadChatOfflineProjectionEntries(characterId, {
         afterTimestamp: options?.afterTimestamp,
         excludeSessionId: options?.excludeOfflineSessionId,
         chatAccountId: options?.chatAccountId,
+        offlineMemoryMode: offlineConfig.offlineMemoryMode,
+        offlineRawTurns: offlineConfig.offlineMemoryRawTurns,
     });
     for (const offlineEntry of offlineEntries) {
         entries.push({
@@ -1559,17 +1562,20 @@ export function prepareGroupShortTermContext(
  */
 export function formatTimelineForSummarization(
     entries: NativeTimelineEntry[],
-    options?: { timeAware?: boolean },
+    options?: { timeAware?: boolean; withIndex?: boolean },
 ): { eventsText: string; earliest: string; latest: string; count: number } | null {
     if (entries.length === 0) return null;
 
     const timeAware = resolvePromptTimeAware(options?.timeAware);
     const eventsText = entries
-        .map(e => `- ${timeAware ? e.content : formatStoredPromptEventContent(e.content, {
-            label: "事件",
-            timestamp: e.timestamp,
-            timeAware,
-        })}`)
+        .map((e, index) => {
+            const line = `- ${timeAware ? e.content : formatStoredPromptEventContent(e.content, {
+                label: "事件",
+                timestamp: e.timestamp,
+                timeAware,
+            })}`;
+            return options?.withIndex ? `[${index + 1}] ${line}` : line;
+        })
         .join("\n");
     return {
         eventsText,

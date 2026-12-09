@@ -1242,7 +1242,7 @@ export async function generateGroupOfflineChatCompletion(
             { role: "assistant", content: rawOutput },
             {
                 role: "user",
-                content: `刚才的回复里没有输出 <${summaryTag}> 摘要。请只针对上面这段对话的关键事件补一段第三人称摘要，严格按以下格式输出，不要输出任何其他内容：\n<${summaryTag}>一句话摘要</${summaryTag}>`,
+                content: `刚才的回复里没有输出 <${summaryTag}> 摘要。请只针对上面这段对话补一段第三人称共享摘要：2–4 句、40–120 字，写清谁主导做了什么、关键信息（约定、承诺、透露的事实、做出的决定）、谁旁观或沉默、群体气氛或冲突的变化、未完成的事；保留具体细节，不要空泛概括。摘要里提到的日期或星期必须写成带星期的绝对日期（如 2026-12-12（周六）），不要只写「周二」「周末」「明天」；不要复述本条事件自身的时间。严格按以下格式输出，不要输出任何其他内容：\n<${summaryTag}>摘要</${summaryTag}>`,
             },
         ];
         throwIfAborted(options?.signal);

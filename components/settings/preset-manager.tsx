@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useContext, useCallback, useMemo } from "react";
-import { Plus, Upload, Download, Trash2, RotateCcw, ChevronLeft, ChevronDown, GripVertical, MessageSquare, AlertCircle, Maximize2, Copy, Replace, CheckSquare, Check, Combine, FileOutput, Filter, MoreHorizontal, FolderPlus, X } from "lucide-react";
+import { Plus, Upload, Download, Trash2, RotateCcw, ChevronLeft, ChevronDown, GripVertical, MessageSquare, AlertCircle, Maximize2, Copy, Replace, CheckSquare, Check, Combine, FileOutput, MoreHorizontal, FolderPlus, ArrowUp, ArrowDown } from "lucide-react";
 import {
     loadPresets,
     savePresets,
@@ -104,6 +104,14 @@ function buildDisplayedPrompts(preset: PresetConfig): Prompt[] {
 }
 
 type AppFilterMode = "highlight" | "only-show" | "collapse" | "group-collapse";
+
+/** 按 App 筛选的操作模式中文名，折叠时显示在标题右侧。 */
+const APP_FILTER_MODE_LABELS: Record<AppFilterMode, string> = {
+    highlight: "高亮",
+    "only-show": "仅显示",
+    collapse: "仅折叠",
+    "group-collapse": "同类折叠",
+};
 
 const GENERATION_PARAMETER_OPTIONS: Array<{ key: GenerationParameterKey; label: string; title: string }> = [
     { key: "temperature", label: "Temperature", title: "Temperature" },
@@ -378,8 +386,8 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
     const [stitchInsertAfter, setStitchInsertAfter] = useState("__end__");
 
     // ── 按 App 筛选（高亮/仅显示/仅折叠/同类折叠） ──
-    const [appFilterOpen, setAppFilterOpen] = useState(false);
     const [appFilterMode, setAppFilterMode] = useState<AppFilterMode>("highlight");
+    const [appFilterPanelOpen, setAppFilterPanelOpen] = useState(false);
     const [appFilterTags, setAppFilterTags] = useState<Set<string>>(new Set()); // 选中的大类 tag 集合（可多选）
     const [expandedCollapseGroups, setExpandedCollapseGroups] = useState<Set<string>>(new Set()); // 已展开的折叠组 key
 
@@ -519,6 +527,53 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         const scrollParent = containerRef.current?.closest(".page-body");
         if (scrollParent) scrollParent.scrollTop = 0;
     }, [viewMode, editingId]);
+
+    // 预设条目区的「回到顶部/底部」悬浮按钮：滚动时出现，停止滚动后自动隐藏
+    const jumpButtonsTimer = useRef<number | null>(null);
+    const [jumpButtonsVisible, setJumpButtonsVisible] = useState(false);
+    const [jumpButtonsPos, setJumpButtonsPos] = useState({ right: 16, bottom: 96 });
+
+    useEffect(() => {
+        if (viewMode !== "detail") {
+            setJumpButtonsVisible(false);
+            return;
+        }
+        const pageBody = containerRef.current?.closest(".page-body") as HTMLElement | null;
+        if (!pageBody) return;
+        const updatePosition = () => {
+            const rect = pageBody.getBoundingClientRect();
+            setJumpButtonsPos({
+                right: Math.max(12, window.innerWidth - rect.right + 14),
+                bottom: Math.max(12, window.innerHeight - rect.bottom + 14),
+            });
+        };
+        const scheduleHide = () => {
+            if (jumpButtonsTimer.current) window.clearTimeout(jumpButtonsTimer.current);
+            jumpButtonsTimer.current = window.setTimeout(() => setJumpButtonsVisible(false), 1200);
+        };
+        const handleScroll = () => {
+            updatePosition();
+            setJumpButtonsVisible(true);
+            scheduleHide();
+        };
+        updatePosition();
+        pageBody.addEventListener("scroll", handleScroll, { passive: true });
+        window.addEventListener("resize", updatePosition);
+        return () => {
+            pageBody.removeEventListener("scroll", handleScroll);
+            window.removeEventListener("resize", updatePosition);
+            if (jumpButtonsTimer.current) window.clearTimeout(jumpButtonsTimer.current);
+        };
+    }, [viewMode]);
+
+    const scrollPageToEdge = useCallback((edge: "top" | "bottom") => {
+        const pageBody = containerRef.current?.closest(".page-body") as HTMLElement | null;
+        if (!pageBody) return;
+        pageBody.scrollTo({ top: edge === "top" ? 0 : pageBody.scrollHeight, behavior: "smooth" });
+        setJumpButtonsVisible(true);
+        if (jumpButtonsTimer.current) window.clearTimeout(jumpButtonsTimer.current);
+        jumpButtonsTimer.current = window.setTimeout(() => setJumpButtonsVisible(false), 1200);
+    }, []);
 
     // Send mascot context when viewing preset detail (only when this tab is active)
     useEffect(() => {
@@ -1999,19 +2054,95 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                 </div>
                                 )}
 
+                                {/* 按 App 筛选：常驻功能区，默认折叠，不再用弹窗 */}
+                                <div className="mx-2 mb-0 mt-2">
+                                    <div
+                                        role="button"
+                                        tabIndex={0}
+                                        onClick={() => setAppFilterPanelOpen(value => !value)}
+                                        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") setAppFilterPanelOpen(value => !value); }}
+                                        className="flex cursor-pointer items-center justify-between gap-2"
+                                    >
+                                        <div className="flex items-center gap-1">
+                                            <h2 className="m-0 ts-18 font-bold leading-none text-black">按 App 筛选</h2>
+                                            <ChevronDown size={16} className={`transition-transform ${appFilterPanelOpen ? "rotate-180" : "-rotate-90"}`} />
+                                        </div>
+                                        {(appFilterTags.size > 0 || appFilterMode !== "highlight") && (
+                                            <span className="menu-desc ts-11">
+                                                {appFilterTags.size > 0 ? `已选 ${appFilterTags.size} 个` : ""}
+                                                {appFilterTags.size > 0 && appFilterMode !== "highlight" ? " · " : ""}
+                                                {appFilterMode !== "highlight" ? APP_FILTER_MODE_LABELS[appFilterMode] : ""}
+                                            </span>
+                                        )}
+                                    </div>
+                                    {appFilterPanelOpen && (
+                                        <div className="mt-3 flex flex-col gap-3">
+                                            <div className="flex flex-wrap gap-2">
+                                                {tagGroups.map(g => {
+                                                    const tag = g.tags.length > 0 ? g.tags[0] : "__universal__";
+                                                    const selected = appFilterTags.has(tag);
+                                                    return (
+                                                        <button
+                                                            key={g.id}
+                                                            type="button"
+                                                            onClick={() => toggleFilterTag(tag)}
+                                                            className={`inline-flex items-center justify-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold transition-all active:scale-95 ${selected ? "border-[var(--c-icon-active)] bg-[var(--c-icon-active)] text-white" : "border-black/10 bg-white text-gray-800"}`}
+                                                        >
+                                                            {g.label}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                            <div className="flex flex-col gap-2">
+                                                <span className="menu-desc ts-11 ml-1">操作模式</span>
+                                                <div className="flex flex-wrap gap-2">
+                                                    {([
+                                                        { id: "highlight", label: "高亮", desc: "匹配条目高亮，其它变暗" },
+                                                        { id: "only-show", label: "仅显示", desc: "只显示匹配条目，隐藏其它" },
+                                                        { id: "collapse", label: "仅折叠", desc: "相邻同类条目折叠为摘要，再次点击退出" },
+                                                        { id: "group-collapse", label: "同类折叠", desc: "所有同类条目折叠成一组，再次点击退出" },
+                                                    ] as const).map(opt => {
+                                                        const isActive = appFilterMode === opt.id;
+                                                        return (
+                                                            <button
+                                                                key={opt.id}
+                                                                type="button"
+                                                                title={opt.desc}
+                                                                onClick={() => {
+                                                                    if (isActive && (opt.id === "collapse" || opt.id === "group-collapse")) {
+                                                                        // 再次点击折叠模式 → 退出折叠（回到高亮，保留 App 选中用于高亮/仅显示）
+                                                                        setAppFilterMode("highlight");
+                                                                        setExpandedCollapseGroups(new Set());
+                                                                    } else {
+                                                                        setAppFilterMode(opt.id);
+                                                                    }
+                                                                }}
+                                                                className={`rounded-full border px-3 py-1.5 text-xs font-bold transition-all active:scale-95 ${isActive ? "border-[var(--c-icon-active)] bg-[var(--c-icon-active)]/5 text-[var(--c-icon-active)]" : "border-black/10 bg-white text-gray-800"}`}
+                                                            >
+                                                                {opt.label}
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                            </div>
+                                            {(appFilterTags.size > 0 || appFilterMode !== "highlight") && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => { setAppFilterTags(new Set()); setAppFilterMode("highlight"); setExpandedCollapseGroups(new Set()); }}
+                                                    className="self-end text-xs font-bold text-[var(--c-icon-active)] transition-opacity active:opacity-60"
+                                                >
+                                                    清除筛选
+                                                </button>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+
                                 {/* Prompts Section */}
                                 <div className="flex flex-col gap-4 mt-3">
                                     <div className="mx-2 mb-0 mt-2 flex items-center justify-between gap-2">
                                         <h2 className="ts-20 font-bold leading-none text-black">Prompt Entries ({preset.prompts?.length || 0})</h2>
                                         <div className="flex shrink-0 items-center gap-3">
-                                            <button
-                                                type="button"
-                                                onClick={() => setAppFilterOpen(true)}
-                                                className={`inline-flex items-center justify-center gap-1 whitespace-nowrap text-xs font-bold transition-opacity active:opacity-60 ${appFilterTags.size > 0 || appFilterMode !== "highlight" ? "text-[var(--c-icon-active)]" : "text-gray-500"}`}
-                                            >
-                                                <Filter size={14} strokeWidth={1.8} />
-                                                <span>按 App{appFilterTags.size > 0 ? ` · ${appFilterTags.size} 个` : ""}</span>
-                                            </button>
                                             {!selectMode && (
                                                 <button
                                                     type="button"
@@ -3134,103 +3265,30 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                 );
             })()}
 
-            {/* ── 按 App 筛选弹窗 ── */}
-            {appFilterOpen && editingId && (() => {
-                return (
-                    <div className="modal-overlay" data-ui="modal" onClick={() => setAppFilterOpen(false)}>
-                        <div
-                            className="modal-dialog"
-                            data-ui="modal-dialog"
-                            style={{ width: "min(92%, 420px)", maxWidth: 420, maxHeight: "82vh", padding: 0, display: "flex", flexDirection: "column" }}
-                            onClick={(event) => event.stopPropagation()}
-                        >
-                            <div
-                                className="modal-header"
-                                data-ui="modal-header"
-                                style={{ flexDirection: "row", justifyContent: "space-between", padding: "14px 16px", borderBottom: "0.5px solid var(--c-panel-border)" }}
-                            >
-                                <button type="button" className="modal-header-btn modal-header-btn-muted" onClick={() => setAppFilterOpen(false)} aria-label="关闭">
-                                    <X size={18} />
-                                </button>
-                                <h3 className="modal-title">按 App 筛选条目</h3>
-                                <span style={{ width: 28 }} />
-                            </div>
-                            <div className="modal-body" data-ui="modal-body" style={{ padding: 16, textAlign: "left" }}>
-                        <div className="flex flex-col gap-4">
-                            {/* 选择 App 大类（可多选，不细分 minor / 起效范围） */}
-                            <div>
-                                <div className="menu-label ts-12 mb-2">选择 App{appFilterTags.size > 0 ? `（已选 ${appFilterTags.size} 个）` : "（可多选）"}</div>
-                                <div className="flex flex-wrap gap-2">
-                                    {tagGroups.map(g => {
-                                        const tag = g.tags.length > 0 ? g.tags[0] : "__universal__";
-                                        const selected = appFilterTags.has(tag);
-                                        return (
-                                            <button
-                                                key={g.id}
-                                                type="button"
-                                                onClick={() => toggleFilterTag(tag)}
-                                                className={`inline-flex items-center justify-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold transition-all active:scale-95 ${selected ? "border-[var(--c-icon-active)] bg-[var(--c-icon-active)] text-white" : "border-black/10 bg-white text-gray-800 hover:bg-gray-50"}`}
-                                            >
-                                                {g.label}
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            </div>
+            {viewMode === "detail" && (
+                <div
+                    className={`fixed z-40 flex flex-col gap-2 transition-opacity duration-200 ${jumpButtonsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}
+                    style={{ right: jumpButtonsPos.right, bottom: jumpButtonsPos.bottom }}
+                >
+                    <button
+                        type="button"
+                        aria-label="回到顶部"
+                        onClick={() => scrollPageToEdge("top")}
+                        className="flex h-9 w-9 items-center justify-center rounded-full border border-black/10 bg-white/90 text-gray-700 shadow-md backdrop-blur transition-transform active:scale-95"
+                    >
+                        <ArrowUp size={16} strokeWidth={2.2} />
+                    </button>
+                    <button
+                        type="button"
+                        aria-label="回到底部"
+                        onClick={() => scrollPageToEdge("bottom")}
+                        className="flex h-9 w-9 items-center justify-center rounded-full border border-black/10 bg-white/90 text-gray-700 shadow-md backdrop-blur transition-transform active:scale-95"
+                    >
+                        <ArrowDown size={16} strokeWidth={2.2} />
+                    </button>
+                </div>
+            )}
 
-                            {/* 选择模式（再次点击折叠模式可退出） */}
-                            <div>
-                                <div className="menu-label ts-12 mb-2">操作模式</div>
-                                <div className="flex flex-col gap-2">
-                                    {([
-                                        { id: "highlight", label: "高亮显示", desc: "匹配条目高亮，其它变暗" },
-                                        { id: "only-show", label: "仅显示", desc: "只显示匹配条目，隐藏其它" },
-                                        { id: "collapse", label: "仅折叠", desc: "相邻同类条目折叠为摘要，可点击展开/收起；再次点击退出折叠" },
-                                        { id: "group-collapse", label: "同类折叠", desc: "所有同类条目折叠成一组（不管分散在哪）；再次点击退出折叠" },
-                                    ] as const).map(opt => {
-                                        const isActive = appFilterMode === opt.id;
-                                        return (
-                                            <button
-                                                key={opt.id}
-                                                type="button"
-                                                onClick={() => {
-                                                    if (isActive && (opt.id === "collapse" || opt.id === "group-collapse")) {
-                                                        // 再次点击折叠模式 → 退出折叠（回到高亮，保留 App 选中用于高亮/仅显示）
-                                                        setAppFilterMode("highlight");
-                                                        setExpandedCollapseGroups(new Set());
-                                                    } else {
-                                                        setAppFilterMode(opt.id);
-                                                    }
-                                                }}
-                                                className={`flex items-center justify-between rounded-xl border px-4 py-3 text-left transition-all active:scale-[0.98] ${isActive ? "border-[var(--c-icon-active)] bg-[var(--c-icon-active)]/5" : "border-black/10 bg-white hover:bg-gray-50"}`}
-                                            >
-                                                <div className="flex flex-col gap-0.5">
-                                                    <span className="text-xs font-bold text-gray-800">{opt.label}</span>
-                                                    <span className="menu-desc ts-11">{opt.desc}</span>
-                                                </div>
-                                                <div className={`h-4 w-4 rounded-full border-2 ${isActive ? "border-[var(--c-icon-active)] bg-[var(--c-icon-active)]" : "border-gray-300"}`} />
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-
-                            {/* 清除按钮 */}
-                            {(appFilterTags.size > 0 || appFilterMode !== "highlight") && (
-                                <button
-                                    type="button"
-                                    onClick={() => { setAppFilterTags(new Set()); setAppFilterMode("highlight"); setExpandedCollapseGroups(new Set()); }}
-                                    className="ui-btn w-full"
-                                >
-                                    清除筛选
-                                </button>
-                            )}
-                        </div>
-                            </div>
-                        </div>
-                    </div>
-                );
-            })()}
         </div>
     );
 }

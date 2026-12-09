@@ -630,6 +630,36 @@ function resolveMeetingInviteWaitMinutes(fields: Record<string, string>): number
     return fromMeetTime && fromMeetTime > 0 ? Math.round(fromMeetTime) : undefined;
 }
 
+/** 把等待分钟数格式化成邀请卡上展示的见面时间。 */
+function formatMeetingWaitText(minutes: number): string {
+    if (minutes <= 1) return "现在";
+    if (minutes < 60) return `${minutes} 分钟后`;
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    if (rest === 0) return `${hours} 小时后`;
+    return `${hours} 小时 ${rest} 分钟后`;
+}
+
+/**
+ * 统一邀请卡的「见面时间」文字和「等待分钟」数字。
+ * 以能解析出时长或「现在」的文字为准；否则按数字生成文字，避免用户看到的时间和同意后的倒计时对不上。
+ */
+export function resolveMeetingInviteTime(fields: Record<string, string>): { waitMinutes?: number; meetText?: string } {
+    const text = (fields["见面时间"] || "").trim();
+    const fromText = parseWaitMinutesFromText(text);
+    if (fromText && fromText > 0) {
+        return { waitMinutes: Math.round(fromText), meetText: text };
+    }
+    if (/现在|马上|立刻|立即|即刻/.test(text)) {
+        return { waitMinutes: 0, meetText: text };
+    }
+    const waitMinutes = resolveMeetingInviteWaitMinutes(fields);
+    if (waitMinutes && waitMinutes > 0) {
+        return { waitMinutes: Math.round(waitMinutes), meetText: formatMeetingWaitText(waitMinutes) };
+    }
+    return { meetText: text || undefined };
+}
+
 function extractMeetingInvite(text: string): MeetingInviteExtraction {
     let raw = "";
     let cleaned = text;
@@ -778,6 +808,7 @@ export function parseAIResponse(rawText: string, previousState: StateValue[]): P
         parseSegment(seg, parts);
     }
     if (meetingInvite.raw) {
+        const inviteTime = resolveMeetingInviteTime(meetingInvite.fields);
         parts.push({
             content: meetingInvite.fields["标题"] || "线下见面邀请",
             mediaType: "meeting_invite",
@@ -789,8 +820,8 @@ export function parseAIResponse(rawText: string, previousState: StateValue[]): P
                 meetingInviteDescription: meetingInvite.fields["说明"],
                 meetingInviteAcceptResponse: meetingInvite.fields["同意反应"],
                 meetingInviteDeclineResponse: meetingInvite.fields["拒绝反应"],
-                meetingInviteMeetText: meetingInvite.fields["见面时间"],
-                meetingInviteWaitMinutes: resolveMeetingInviteWaitMinutes(meetingInvite.fields),
+                meetingInviteMeetText: inviteTime.meetText,
+                meetingInviteWaitMinutes: inviteTime.waitMinutes,
             },
         });
     }

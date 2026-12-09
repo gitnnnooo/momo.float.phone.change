@@ -23,6 +23,7 @@ const NOTE_WALL_UI_ENABLED = false;
 export function DiaryApp({ onClose, onNotice }: DiaryAppProps) {
   const [view, setView] = useState<DiaryView>("home");
   const [tab, setTab] = useState<DiaryTab>("essay");
+  const [readingDiary, setReadingDiary] = useState(false);
 
   if (NOTE_WALL_UI_ENABLED && view === "notewall") {
     return <NoteWallApp onBack={() => setView("home")} onNotice={onNotice} />;
@@ -53,7 +54,7 @@ export function DiaryApp({ onClose, onNotice }: DiaryAppProps) {
 
       {tab === "essay" ? (
         <div className="diary-tab-view">
-          <DiaryEntriesApp onBack={onClose} onNotice={onNotice} />
+          <DiaryEntriesApp onBack={onClose} onNotice={onNotice} onReadingChange={setReadingDiary} />
         </div>
       ) : tab === "settings" ? (
         <div className="diary-tab-view personal-note-timer-embedded">
@@ -71,35 +72,37 @@ export function DiaryApp({ onClose, onNotice }: DiaryAppProps) {
         </main>
       )}
 
-      <nav className="diary-tab-bar" aria-label="手记导航">
-        <button
-          type="button"
-          data-active={tab === "essay" ? "" : undefined}
-          aria-current={tab === "essay" ? "page" : undefined}
-          onClick={() => setTab("essay")}
-        >
-          <BookOpenText size={20} strokeWidth={1.6} />
-          <span>随笔</span>
-        </button>
-        <button
-          type="button"
-          data-active={tab === "mood" ? "" : undefined}
-          aria-current={tab === "mood" ? "page" : undefined}
-          onClick={() => setTab("mood")}
-        >
-          <NotebookPen size={20} strokeWidth={1.6} />
-          <span>心情</span>
-        </button>
-        <button
-          type="button"
-          data-active={tab === "settings" ? "" : undefined}
-          aria-current={tab === "settings" ? "page" : undefined}
-          onClick={() => setTab("settings")}
-        >
-          <Settings2 size={20} strokeWidth={1.6} />
-          <span>设置</span>
-        </button>
-      </nav>
+      {readingDiary ? null : (
+        <nav className="diary-tab-bar" aria-label="手记导航">
+          <button
+            type="button"
+            data-active={tab === "essay" ? "" : undefined}
+            aria-current={tab === "essay" ? "page" : undefined}
+            onClick={() => setTab("essay")}
+          >
+            <BookOpenText size={20} strokeWidth={1.6} />
+            <span>随笔</span>
+          </button>
+          <button
+            type="button"
+            data-active={tab === "mood" ? "" : undefined}
+            aria-current={tab === "mood" ? "page" : undefined}
+            onClick={() => setTab("mood")}
+          >
+            <NotebookPen size={20} strokeWidth={1.6} />
+            <span>心情</span>
+          </button>
+          <button
+            type="button"
+            data-active={tab === "settings" ? "" : undefined}
+            aria-current={tab === "settings" ? "page" : undefined}
+            onClick={() => setTab("settings")}
+          >
+            <Settings2 size={20} strokeWidth={1.6} />
+            <span>设置</span>
+          </button>
+        </nav>
+      )}
     </section>
   );
 }

@@ -206,7 +206,14 @@ function compactProjectionText(text: string, maxLen: number): string {
 
 export function loadChatOfflineProjectionEntries(
     characterId: string,
-    options?: { afterTimestamp?: string; excludeSessionId?: string; chatAccountId?: string | null },
+    options?: {
+        afterTimestamp?: string;
+        excludeSessionId?: string;
+        chatAccountId?: string | null;
+        /** 线下记忆注入形式：summary=摘要，raw=最近 N 轮原文。 */
+        offlineMemoryMode?: "summary" | "raw";
+        offlineRawTurns?: number;
+    },
 ): ChatOfflineProjectionEntry[] {
     const sessions = loadChatSessions().filter((session) => {
         if (session.id === options?.excludeSessionId) return false;
@@ -219,21 +226,45 @@ export function loadChatOfflineProjectionEntries(
     });
 
     const entries: ChatOfflineProjectionEntry[] = [];
+    const allTurns: Array<{ session: (typeof sessions)[number]; turn: ChatOfflineTurn }> = [];
     for (const session of sessions) {
         entries.push(...loadMigratedSummaryEntries(session.id));
-        for (const turn of loadChatOfflineTurns(session.id)) {
-            if (options?.afterTimestamp && turn.createdAt <= options.afterTimestamp) continue;
-            const summaryText = compactProjectionText(turn.summary, 500);
-            if (!summaryText) continue;
-            const ts = formatChatTimestamp(turn.createdAt);
-            entries.push({
-                id: `chat_offline_projection_${turn.id}`,
-                sessionId: session.id,
-                ...(session.isGroup ? { groupSessionId: session.id } : {}),
-                timestamp: turn.createdAt,
-                content: `[事件 ${ts}] ${summaryText}`,
-            });
+        const turns = loadChatOfflineTurns(session.id)
+            .filter(turn => !options?.afterTimestamp || turn.createdAt > options.afterTimestamp);
+        for (const turn of turns) allTurns.push({ session, turn });
+    }
+    // 全局按时间排序：原文模式只有整体最近的 N 轮使用原文，更早的仍用摘要。
+    allTurns.sort((a, b) => a.turn.createdAt.localeCompare(b.turn.createdAt));
+    const rawLimit = Math.max(1, Math.round(options?.offlineRawTurns ?? 5));
+    const rawStart = options?.offlineMemoryMode === "raw"
+        ? Math.max(0, allTurns.length - rawLimit)
+        : allTurns.length;
+    for (let index = 0; index < allTurns.length; index++) {
+        const { session, turn } = allTurns[index];
+        const isRaw = index >= rawStart;
+        // 原文模式只保留角色正文，用户输入必须单独补上；摘要模式摘要本身已覆盖用户输入，不再重复注入。
+        const userText = compactProjectionText(turn.userContent, isRaw ? 1500 : 300);
+        const summaryText = compactProjectionText(turn.summary, 500);
+        let content: string;
+        if (isRaw) {
+            const assistantText = compactProjectionText(turn.assistantContent, 4000);
+            content = [userText ? `用户：${userText}` : "", assistantText ? `角色：${assistantText}` : ""].filter(Boolean).join(" ｜ ");
+        } else if (summaryText) {
+            content = summaryText;
+        } else {
+            // 摘要缺失时退回正文摘要，此时补上用户输入，避免整轮丢失用户信息。
+            const fallbackText = compactProjectionText(turn.assistantContent, 500);
+            content = [userText ? `用户：${userText}` : "", fallbackText].filter(Boolean).join(" ｜ ");
         }
+        if (!content) continue;
+        const ts = formatChatTimestamp(turn.createdAt);
+        entries.push({
+            id: `chat_offline_projection_${turn.id}`,
+            sessionId: session.id,
+            ...(session.isGroup ? { groupSessionId: session.id } : {}),
+            timestamp: turn.createdAt,
+            content: `[事件 ${ts}] ${content}`,
+        });
     }
 
     return entries.sort((a, b) => a.timestamp.localeCompare(b.timestamp));

@@ -1,29 +1,45 @@
 "use client";
 
 import { Component, useState, useEffect, useCallback, useMemo, useRef, useDeferredValue, type CSSProperties, type ReactNode } from "react";
-import { Trash2, Zap, Clock, Users, Archive, AlertCircle, Search, Brain, FileText, MoreHorizontal, Plus, Edit3, X, Check, ChevronRight, Filter, type LucideIcon } from "lucide-react";
+import { Trash2, Zap, Clock, Users, Archive, AlertCircle, Search, Brain, FileText, MoreHorizontal, Plus, Edit3, X, Check, ChevronRight, ChevronLeft, Filter, Heart, Smile, ListChecks, BookOpen, CalendarDays, MessageCircle, Pin, type LucideIcon } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/modal";
 import { getMemoryEventSourceTag, MEMORY_SOURCE_TAG_ORDER, MemoryTimeline } from "./memory-timeline";
 import { Toggle } from "@/components/ui/form";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
-import type { MemoryEntry, MemoryConfig } from "@/lib/memory-types";
-import { DEFAULT_CORE_MEMORY_PROMPT, DEFAULT_SUMMARIZATION_PROMPT } from "@/lib/memory-types";
+import type { AnchorEntry, AttachmentStyle, MemoryCategory, MemoryEntry, MemoryConfig } from "@/lib/memory-types";
+import {
+    ATTACHMENT_STYLE_LABELS,
+    DEFAULT_CORE_MEMORY_PROMPT,
+    DEFAULT_SUMMARIZATION_PROMPT,
+    MEMORY_CATEGORY_LABELS,
+    resolveMemoryCategory,
+    resolveMemoryStatus,
+} from "@/lib/memory-types";
 import {
     loadMemoryConfig,
     saveMemoryConfig,
+    loadAttachmentStyle,
+    saveAttachmentStyle,
     loadMemoryEntriesByType,
     saveMemoryEntry,
     deleteMemoryEntry,
     deleteCharacterMemoriesByType,
     getMemoryCountByType,
-    getLastSummarizedTimestamp,
     getLastCoreSummarizedTimestamp,
+    setLastCoreSummarizedTimestamp,
+    loadAnchors,
+    saveAnchor,
+    deleteAnchor,
+    deleteAutoAnchors,
+    deleteCharacterAnchors,
 } from "@/lib/memory-storage";
 import { hydrateChatStorage } from "@/lib/chat-storage";
-import { getNativeTimelineEntryKey, hideNativeTimelineEntries, loadNativeTimeline, loadNativeTimelineAsync, type NativeTimelineEntry } from "@/lib/short-term-assembler";
-import { runSummarizationPipeline } from "@/lib/memory-summarizer";
-import { runCoreMemoryPipeline } from "@/lib/core-memory-builder";
+import { getNativeTimelineEntryKey, hideNativeTimelineEntries, loadNativeTimelineAsync, filterTimelineByAllowedSources, type NativeTimelineEntry } from "@/lib/short-term-assembler";
+import { runChunkedSummarization } from "@/lib/memory-summarizer";
+import { getMemoryScoreBreakdown } from "@/lib/memory-service";
+import { runIncrementalCoreRebuild } from "@/lib/core-memory-builder";
+import { formatMemoryTimestamp } from "@/lib/memory-injector";
 import { resolveAuxiliaryApiConfig, resolveUserIdentity } from "@/lib/settings-storage";
 import { generateEmbedding, resolveEmbeddingModel } from "@/lib/memory-embedding";
 import { BINDING_ACCENTS } from "@/lib/ui-accent-colors";
@@ -31,7 +47,7 @@ import { MemoryRepairDialog } from "./memory-repair-dialog";
 import { entriesForMemoryTab } from "@/lib/short-term-memory-repair";
 
 type MemoryView = "list" | "detail" | "settings";
-type MemoryTab = "short" | "shared" | "core" | "long";
+type MemoryTab = "short" | "shared" | "long";
 type MemoryBudgetKey = "shortTermTokenBudget" | "coreMemoryTokenBudget" | "longTermTokenBudget";
 
 const MEMORY_TOKEN_BUDGET_MAX = 100000;
@@ -46,6 +62,7 @@ const MEMORY_TOKEN_BUDGET_STEP: Record<MemoryBudgetKey, number> = {
     longTermTokenBudget: 1000,
 };
 const MANUAL_MEMORY_CONTENT_LIMIT = 3000;
+const ANCHOR_CONTENT_LIMIT = 500;
 // 详情页时间线最多解析渲染的条数：全量历史可能有几万条，
 // 一次性解析+渲染会把 iOS Safari 的单页内存顶爆（灰屏杀页）
 const MEMORY_TIMELINE_ENTRY_CAP = 2000;
@@ -61,18 +78,6 @@ class MemoryDetailBoundary extends Component<{ children?: ReactNode }, { failed:
         return this.props.children;
     }
 }
-
-type SummarizeRange = "auto" | "all" | number;
-
-const SUMMARIZE_RANGE_OPTIONS: Array<{ value: SummarizeRange; label: string; desc?: string }> = [
-    { value: "auto", label: "接着上次总结", desc: "默认方式，从上次进度继续" },
-    { value: 1, label: "最近 1 天" },
-    { value: 3, label: "最近 3 天" },
-    { value: 7, label: "最近 7 天" },
-    { value: 14, label: "最近 14 天" },
-    { value: 30, label: "最近 30 天" },
-    { value: "all", label: "全部历史" },
-];
 
 type MemorySourceKey = keyof NonNullable<MemoryConfig["shortTermAllowedSources"]>;
 
@@ -98,11 +103,233 @@ type MemoryEditorState = {
     type: MemoryEntry["type"];
     entry?: MemoryEntry;
     content: string;
+    category: MemoryCategory;
+    valence?: number;
+    arousal?: number;
+    /** datetime-local 输入值（本地时区），保存时转换成 ISO 写入事件时间。 */
+    eventAt: string;
+};
+
+type AnchorEditorState = {
+    entry?: AnchorEntry;
+    content: string;
+    category?: MemoryCategory;
+    /** datetime-local 输入值（本地时区），保存时转换成 ISO 写入 eventAt。 */
+    eventAt: string;
+};
+
+/** 记忆设置页「记忆进度」的统计数据。 */
+type MemoryProgress = {
+    summaryCount: number;
+    summarizedStart: string | null;
+    summarizedEnd: string | null;
+    pendingCount: number;
+    pendingStart: string | null;
+    pendingEnd: string | null;
+    hasCore: boolean;
+    coveredFrom: number | null;
+    coveredTo: number | null;
+    coveredUntil: string | null;
+    uncoveredFrom: number | null;
+    uncoveredTo: number | null;
+    uncoveredStart: string | null;
+    uncoveredEnd: string | null;
+};
+
+/** 长期记忆类别筛选项。 */
+const MEMORY_CATEGORY_ORDER: MemoryCategory[] = ["relationship", "emotion", "todo", "fact", "event", "thread"];
+
+/** 类别大卡片的图标与副标题。 */
+const MEMORY_CATEGORY_META: Record<MemoryCategory, { subtitle: string; icon: LucideIcon }> = {
+    relationship: { subtitle: "关系阶段、重要里程碑", icon: Heart },
+    emotion: { subtitle: "情绪波动、强烈感受", icon: Smile },
+    todo: { subtitle: "未完成的约定与承诺", icon: ListChecks },
+    fact: { subtitle: "用户的稳定信息与偏好", icon: BookOpen },
+    event: { subtitle: "日常互动、发生过的事", icon: CalendarDays },
+    thread: { subtitle: "未收尾的话题与悬念", icon: MessageCircle },
 };
 
 const memorySettingsIconStyle = (color: string): CSSProperties => ({
     "--icon-color": color,
 } as CSSProperties);
+
+/** 情绪值展示：带正负号，保留一位小数。 */
+function formatValence(value: number | undefined): string {
+    const safe = typeof value === "number" && Number.isFinite(value) ? value : 0;
+    return `${safe >= 0 ? "+" : ""}${safe.toFixed(1)}`;
+}
+
+/** 记忆的事件时间（ISO）；核心档案显示它覆盖到的最新记忆事件时间，缺失时回退记录/创建时间。 */
+function memoryEventTime(entry: MemoryEntry): string {
+    if (entry.type === "core") {
+        return entry.eventEndAt || entry.eventStartAt || entry.recordedAt || entry.createdAt;
+    }
+    return entry.eventStartAt || entry.recordedAt || entry.createdAt;
+}
+
+/** 卡片头部的日期展示：优先事件时间，无法解析时回退相对时间。 */
+function memoryEventTimeLabel(entry: MemoryEntry): string {
+    return formatMemoryTimestamp(memoryEventTime(entry)) ?? relativeTime(entry.createdAt);
+}
+
+/** 锚点的时间展示：自动锚点取来源记忆的事件时间，手写锚点回退创建时间。 */
+function anchorTimeLabel(anchor: AnchorEntry): string {
+    return formatMemoryTimestamp(anchor.eventAt || anchor.createdAt) ?? relativeTime(anchor.createdAt);
+}
+
+/** ISO 时间转 datetime-local 输入值（本地时区）。 */
+function toDateTimeLocal(iso?: string): string {
+    const date = iso ? new Date(iso) : new Date();
+    if (Number.isNaN(date.getTime())) return "";
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** 记忆进度里的起止区间：起止都缺失时显示占位符。 */
+function formatProgressRange(start?: string | null, end?: string | null): string {
+    const from = formatMemoryTimestamp(start ?? null);
+    const to = formatMemoryTimestamp(end ?? null);
+    if (!from && !to) return "—";
+    if (!from || !to || from === to) return from ?? to ?? "—";
+    return `${from} ~ ${to}`;
+}
+
+/** 把记忆总结批次的起止序号格式化成「第 X 次」或「第 X–Y 次」。 */
+function formatSummaryOrdinal(from?: number | null, to?: number | null): string {
+    if (!from || !to) return "无";
+    return from === to ? `第 ${from} 次` : `第 ${from}–${to} 次`;
+}
+
+/** 手写或手动改写的记忆，不计入自动总结次数。 */
+function isManualMemoryRecord(entry: MemoryEntry): boolean {
+    const origin = String(entry.metadata?.origin ?? "");
+    return origin === "user_manual" || origin === "user_edited" || entry.id.includes("_manual_");
+}
+
+/** 情绪值（valence）的文字档位。 */
+function describeValence(value: number | undefined): string {
+    const safe = typeof value === "number" && Number.isFinite(value) ? value : 0;
+    if (safe <= -0.6) return "强烈负面";
+    if (safe <= -0.2) return "负面";
+    if (safe < 0.2) return "平静";
+    if (safe < 0.6) return "正面";
+    return "强烈正面";
+}
+
+/** 情绪强度（arousal）的文字档位。 */
+function describeArousal(value: number | undefined): string {
+    const safe = typeof value === "number" && Number.isFinite(value) ? value : 0;
+    if (safe <= 0.25) return "轻微";
+    if (safe <= 0.5) return "中等";
+    if (safe <= 0.75) return "较强";
+    return "强烈";
+}
+
+/** 近 5 条情绪记忆的波动曲线（情绪值 -1~1 / 强度 0~1）。 */
+/** 用 Catmull-Rom 转贝塞尔生成平滑曲线，并把控制点限制在绘图区内避免溢出。 */
+function buildSmoothPath(points: Array<{ x: number; y: number }>, minY: number, maxY: number): string {
+    if (points.length === 0) return "";
+    if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
+    if (points.length === 2) return `M ${points[0].x} ${points[0].y} L ${points[1].x} ${points[1].y}`;
+    const clampY = (value: number) => Math.min(maxY, Math.max(minY, value));
+    let path = `M ${points[0].x} ${points[0].y}`;
+    for (let i = 0; i < points.length - 1; i += 1) {
+        const p0 = points[i - 1] ?? points[i];
+        const p1 = points[i];
+        const p2 = points[i + 1];
+        const p3 = points[i + 2] ?? p2;
+        const cp1x = p1.x + (p2.x - p0.x) / 6;
+        const cp1y = clampY(p1.y + (p2.y - p0.y) / 6);
+        const cp2x = p2.x - (p3.x - p1.x) / 6;
+        const cp2y = clampY(p2.y - (p3.y - p1.y) / 6);
+        path += ` C ${cp1x} ${cp1y} ${cp2x} ${cp2y} ${p2.x} ${p2.y}`;
+    }
+    return path;
+}
+
+function EmotionTrendChart({ entries: source }: { entries: MemoryEntry[] }) {
+    // 只统计仍然有效的情绪记忆，按事件时间正序取最近 5 条。
+    const entries = [...source]
+        .filter(entry => resolveMemoryStatus(entry) === "active")
+        .sort((a, b) => memoryEventTime(a).localeCompare(memoryEventTime(b)))
+        .slice(-5);
+    if (entries.length === 0) return null;
+
+    const width = 300;
+    const height = 150;
+    const left = 30;
+    const right = 14;
+    const top = 14;
+    const bottom = 28;
+    const plotWidth = width - left - right;
+    const plotHeight = height - top - bottom;
+    const count = entries.length;
+    const xAt = (index: number) => count <= 1 ? left + plotWidth / 2 : left + (plotWidth * index) / (count - 1);
+    const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+    // 单一纵轴：范围 -1 ~ +1。情绪值直接用；强度按 0 ~ +1 落在同一根轴上（0 在中线）。
+    const yAt = (value: number | undefined) => top + plotHeight / 2 - clamp(value ?? 0, -1, 1) * (plotHeight / 2);
+    const yValence = (value: number | undefined) => yAt(value ?? 0);
+    const yArousal = (value: number | undefined) => yAt(clamp(value ?? 0.5, 0, 1));
+
+    const valencePointList = entries.map((entry, index) => ({ x: xAt(index), y: yValence(entry.valence) }));
+    const arousalPointList = entries.map((entry, index) => ({ x: xAt(index), y: yArousal(entry.arousal) }));
+    const valencePath = buildSmoothPath(valencePointList, top, top + plotHeight);
+    const arousalPath = buildSmoothPath(arousalPointList, top, top + plotHeight);
+
+    return (
+        <div className="g-card mem-emotion-chart">
+            <div className="mem-emotion-chart-head">
+                <span className="mem-latest-title">情绪波动</span>
+                <span className="mem-anchor-sub">最近 {count} 条</span>
+                <span className="mem-emotion-legend">
+                    <i className="is-valence" />情绪值 -1~+1
+                    <i className="is-arousal" />强度 0~1
+                </span>
+            </div>
+            <svg viewBox={`0 0 ${width} ${height}`} className="mem-emotion-chart-svg" role="img" aria-label="最近情绪波动曲线">
+                {/* 纵轴刻度：-1 ~ +1 */}
+                {[1, 0, -1].map(value => (
+                    <text
+                        key={`axis-${value}`}
+                        x={left - 5}
+                        y={yAt(value) + 3}
+                        textAnchor="end"
+                        className="mem-emotion-axis"
+                    >
+                        {value > 0 ? `+${value}` : value}
+                    </text>
+                ))}
+                <line x1={left} y1={yValence(0)} x2={width - right} y2={yValence(0)} className="mem-emotion-zero" />
+                {count > 1 && <path d={valencePath} className="mem-emotion-line is-valence" />}
+                {count > 1 && <path d={arousalPath} className="mem-emotion-line is-arousal" />}
+                {entries.map((entry, index) => (
+                    <g key={entry.id}>
+                        <circle cx={xAt(index)} cy={yValence(entry.valence)} r={3} className="mem-emotion-dot is-valence" />
+                        <circle cx={xAt(index)} cy={yArousal(entry.arousal)} r={3} className="mem-emotion-dot is-arousal" />
+                        <text x={xAt(index)} y={height - 8} textAnchor="middle" className="mem-emotion-axis">
+                            {(formatMemoryTimestamp(memoryEventTime(entry)) ?? "").slice(5, 10)}
+                        </text>
+                        <title>{entry.content}</title>
+                    </g>
+                ))}
+            </svg>
+            <div className="mem-emotion-values">
+                {entries.map(entry => (
+                    <span key={entry.id} className="mem-emotion-value">
+                        <em>{(formatMemoryTimestamp(memoryEventTime(entry)) ?? "").slice(5, 10)}</em>
+                        情绪 {formatValence(entry.valence)} ｜ 强度 {(entry.arousal ?? 0.5).toFixed(1)}
+                    </span>
+                ))}
+            </div>
+        </div>
+    );
+}
+
+/** 短期/共享事件首屏只取最新的 N 条，避免一次性渲染过多卡片。 */
+function takeNewestTimeline(entries: NativeTimelineEntry[], count: number): NativeTimelineEntry[] {
+    return entries.length > count ? entries.slice(entries.length - count) : entries;
+}
 
 function MemorySettingsIcon({ icon: Icon, color }: { icon: LucideIcon; color: string }) {
     return (
@@ -112,7 +339,7 @@ function MemorySettingsIcon({ icon: Icon, color }: { icon: LucideIcon; color: st
     );
 }
 
-function MemorySettingsSliderItem({
+function MemorySettingsNumberItem({
     icon,
     color,
     label,
@@ -133,6 +360,20 @@ function MemorySettingsSliderItem({
     step: number;
     onChange: (value: number) => void;
 }) {
+    const [draft, setDraft] = useState(String(value));
+    useEffect(() => { setDraft(String(value)); }, [value]);
+
+    const commit = () => {
+        const parsed = Number(draft);
+        if (!Number.isFinite(parsed)) {
+            setDraft(String(value));
+            return;
+        }
+        const clamped = Math.min(max, Math.max(min, Math.round(parsed)));
+        setDraft(String(clamped));
+        if (clamped !== value) onChange(clamped);
+    };
+
     return (
         <div className="menu-item memory-slider-item">
             <div className="memory-slider-header">
@@ -141,18 +382,22 @@ function MemorySettingsSliderItem({
                     <span className="menu-label">{label}</span>
                     <span className="menu-desc">{desc}</span>
                 </div>
-                <span className="ui-slider-value memory-slider-current">{value}</span>
+                <input
+                    type="number"
+                    inputMode="numeric"
+                    className="ui-input memory-settings-input"
+                    value={draft}
+                    min={min}
+                    max={max}
+                    step={step}
+                    onChange={e => setDraft(e.target.value)}
+                    onBlur={commit}
+                    onKeyDown={e => {
+                        if (e.key === "Enter") e.currentTarget.blur();
+                    }}
+                    aria-label={label}
+                />
             </div>
-            <input
-                type="range"
-                min={min}
-                max={max}
-                step={step}
-                value={value}
-                onChange={e => onChange(Number(e.target.value))}
-                className="ui-slider memory-settings-slider"
-                aria-label={label}
-            />
         </div>
     );
 }
@@ -189,6 +434,29 @@ type Props = {
     bulkDeleteRequest?: number;
 };
 
+/** 保证至少有一份当前核心档案：最新一份被删除时，自动启用剩下最新的一份。 */
+async function ensureActiveCore(characterId: string, entries: MemoryEntry[]): Promise<MemoryEntry[]> {
+    if (!characterId || entries.length === 0 || entries.some(entry => resolveMemoryStatus(entry) === "active")) {
+        return entries;
+    }
+    const newest = [...entries].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+    const revived: MemoryEntry = {
+        ...newest,
+        status: "active",
+        updatedAt: new Date().toISOString(),
+        metadata: { ...(newest.metadata ?? {}), supersededBy: undefined },
+    };
+    try {
+        await saveMemoryEntry(revived);
+        // 水位线跟随重新启用的档案，避免进度和下次总结跳过它未覆盖的记忆。
+        setLastCoreSummarizedTimestamp(characterId, revived.eventEndAt ?? revived.eventStartAt ?? revived.createdAt);
+        return entries.map(entry => entry.id === newest.id ? revived : entry);
+    } catch (error) {
+        console.warn("[MemoryBank] Failed to revive previous core archive:", error);
+        return entries;
+    }
+}
+
 export function MemoryBankPage({
     view,
     selectedCharId,
@@ -201,15 +469,19 @@ export function MemoryBankPage({
 }: Props) {
     const [config, setConfig] = useState<MemoryConfig>(loadMemoryConfig);
     const [characters, setCharacters] = useState<CharacterMemoryInfo[]>([]);
-    const [activeTab, setActiveTab] = useState<MemoryTab>("short");
+    const [activeTab, setActiveTab] = useState<MemoryTab>("long");
     const [coreEntries, setCoreEntries] = useState<MemoryEntry[]>([]);
     const [longTermEntries, setLongTermEntries] = useState<MemoryEntry[]>([]);
     const [shortTermEvents, setShortTermEvents] = useState<NativeTimelineEntry[]>([]);
     const [sharedEvents, setSharedEvents] = useState<NativeTimelineEntry[]>([]);
+    const [shortVisibleCount, setShortVisibleCount] = useState(20);
+    const [sharedVisibleCount, setSharedVisibleCount] = useState(20);
     const [expandedId, setExpandedId] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
     const [summarizing, setSummarizing] = useState(false);
+    const [summaryProgress, setSummaryProgress] = useState<{ done: number; total: number } | null>(null);
     const [rebuildingCore, setRebuildingCore] = useState(false);
+    const [coreRebuildProgress, setCoreRebuildProgress] = useState<{ done: number; total: number } | null>(null);
     const [editingPrompt, setEditingPrompt] = useState<string | null>(null);
     const [editingCorePrompt, setEditingCorePrompt] = useState<string | null>(null);
     const [confirmDeleteEntryId, setConfirmDeleteEntryId] = useState<string | null>(null);
@@ -218,8 +490,17 @@ export function MemoryBankPage({
     const [entryMenuId, setEntryMenuId] = useState<string | null>(null);
     const [memoryEditor, setMemoryEditor] = useState<MemoryEditorState | null>(null);
     const [savingMemory, setSavingMemory] = useState(false);
-    const [summarizeRangeOpen, setSummarizeRangeOpen] = useState(false);
+    const [anchors, setAnchors] = useState<AnchorEntry[]>([]);
+    const [memoryProgress, setMemoryProgress] = useState<MemoryProgress | null>(null);
+    const [attachmentStyle, setAttachmentStyle] = useState<AttachmentStyle>("off");
+    const [anchorEditor, setAnchorEditor] = useState<AnchorEditorState | null>(null);
+    const [anchorMenuId, setAnchorMenuId] = useState<string | null>(null);
+    const [savingAnchor, setSavingAnchor] = useState(false);
+    const [confirmDeleteAnchorId, setConfirmDeleteAnchorId] = useState<string | null>(null);
+    const [confirmClearCategory, setConfirmClearCategory] = useState<null | "core" | "anchor">(null);
+    const [categoryView, setCategoryView] = useState<MemoryCategory | "core" | "anchor" | null>(null);
     const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
+    const [offlinePickerOpen, setOfflinePickerOpen] = useState(false);
     const [activeTimelineTags, setActiveTimelineTags] = useState<Set<string>>(new Set());
     const [bulkSelectMode, setBulkSelectMode] = useState(false);
     const [selectedTimelineIds, setSelectedTimelineIds] = useState<Set<string>>(new Set());
@@ -229,6 +510,7 @@ export function MemoryBankPage({
     useEffect(() => { setRepairOpen(false); }, [view, selectedCharId, activeTab]);
     const query = useDeferredValue(search.trim().toLocaleLowerCase());
     const detailRequest = useRef(0);
+    const progressRequest = useRef(0);
     const matchesSearch = (text: string) => !query || text.toLocaleLowerCase().includes(query);
     const searchEvents = (events: NativeTimelineEntry[]) => events.filter(event => matchesSearch([
         event.content, getMemoryEventSourceTag(event), event.groupName, event.userNickname,
@@ -242,6 +524,14 @@ export function MemoryBankPage({
     const selectedChar = useMemo(() => selectedCharId
         ? characters.find(item => item.character.id === selectedCharId)?.character ?? null
         : null, [characters, selectedCharId]);
+
+    // 长期记忆的来源事件：从已加载的短期/共享事件里按 id 查找。
+    const timelineEventMap = useMemo(() => {
+        const map = new Map<string, NativeTimelineEntry>();
+        for (const event of shortTermEvents) map.set(event.id, event);
+        for (const event of sharedEvents) map.set(event.id, event);
+        return map;
+    }, [shortTermEvents, sharedEvents]);
 
     const filterEvents = activeTab === "shared" ? sharedEvents : shortTermEvents;
     const timelineTagCounts = useMemo(() => {
@@ -315,20 +605,31 @@ export function MemoryBankPage({
         setLoading(true);
         setShortTermEvents([]);
         setSharedEvents([]);
+        setShortVisibleCount(20);
+        setSharedVisibleCount(20);
         try {
             await new Promise(resolve => setTimeout(resolve, 0));
             await hydrateChatStorage();
-            const [core, lt] = await Promise.all([
+            const [core, lt, anchorList] = await Promise.all([
                 loadMemoryEntriesByType(charId, "core"),
                 loadMemoryEntriesByType(charId, "long_term"),
+                loadAnchors(charId),
             ]);
             if (request !== detailRequest.current) return;
-            setCoreEntries(core);
+            setCoreEntries(await ensureActiveCore(charId, core));
             setLongTermEntries(lt);
+            // 旧自动锚点可能没存事件时间，按来源记忆Id回填，避免显示成生成时间。
+            setAnchors(anchorList.map(anchor => {
+                if (anchor.eventAt || anchor.source !== "auto" || !anchor.sourceMemoryId) return anchor;
+                const source = lt.find(entry => entry.id === anchor.sourceMemoryId);
+                if (!source) return anchor;
+                return { ...anchor, eventAt: source.eventStartAt ?? source.recordedAt ?? source.createdAt };
+            }));
         } catch {
             if (request !== detailRequest.current) return;
             setCoreEntries([]);
             setLongTermEntries([]);
+            setAnchors([]);
         }
         const allTimeline = await loadNativeTimelineAsync(charId).catch(error => {
             console.error("[MemoryBank] Timeline load failed:", error);
@@ -347,12 +648,124 @@ export function MemoryBankPage({
     // Reload detail data when view changes to detail
     useEffect(() => {
         if (view === "detail" && selectedCharId) {
-            setActiveTab("short");
+            setActiveTab("long");
             setExpandedId(null);
+            setCategoryView(null);
             loadDetailData(selectedCharId);
         }
         return () => { detailRequest.current++; };
     }, [view, selectedCharId, loadDetailData]);
+
+    // Load per-character attachment style for the settings page.
+    useEffect(() => {
+        setAttachmentStyle(selectedCharId ? loadAttachmentStyle(selectedCharId) : "off");
+    }, [selectedCharId, view]);
+
+    const loadMemoryProgress = useCallback(async (charId: string) => {
+        const request = ++progressRequest.current;
+        try {
+            await hydrateChatStorage();
+            const [core, longTerm] = await Promise.all([
+                loadMemoryEntriesByType(charId, "core"),
+                loadMemoryEntriesByType(charId, "long_term"),
+            ]);
+            const timeline = filterTimelineByAllowedSources(
+                await loadNativeTimelineAsync(charId).catch(() => []),
+                loadMemoryConfig().shortTermAllowedSources,
+            );
+            if (request !== progressRequest.current) return;
+            // 若当前核心档案被删除，先按保留记录恢复最新一份再统计。
+            const normalizedCore = await ensureActiveCore(charId, core);
+            // 与记忆页默认展示保持一致：只统计 active 记忆和已解决的待办。
+            const entries = longTerm.filter(entry => {
+                const status = resolveMemoryStatus(entry);
+                return status === "active" || (status === "resolved" && resolveMemoryCategory(entry) === "todo");
+            });
+            const startOf = (entry: MemoryEntry) => entry.eventStartAt ?? entry.recordedAt ?? entry.createdAt;
+            const endOf = (entry: MemoryEntry) => entry.eventEndAt ?? startOf(entry);
+            // 现有总结实际覆盖到的最新事件时间。
+            const summarizedEnd = entries
+                .map(endOf)
+                .sort()
+                .pop() ?? null;
+            const summarizedStart = entries
+                .map(startOf)
+                .sort()[0] ?? null;
+            const summaryEndMs = summarizedEnd ? Date.parse(summarizedEnd) : NaN;
+            const pending = timeline
+                .filter(event => !Number.isFinite(summaryEndMs) || Date.parse(event.timestamp) > summaryEndMs)
+                .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+            const activeCore = normalizedCore
+                .filter(entry => resolveMemoryStatus(entry) === "active")
+                .sort((a, b) => String(b.updatedAt ?? b.createdAt).localeCompare(String(a.updatedAt ?? a.createdAt)))[0];
+            const coreUntil = getLastCoreSummarizedTimestamp(charId) ?? activeCore?.eventEndAt ?? null;
+            const coreLimitMs = coreUntil ? Date.parse(coreUntil) : NaN;
+            // 核心档案与锚点按「记忆总结批次」统计：同一批自动总结的 createdAt 相同。
+            const autoLongTerm = longTerm.filter(entry => !isManualMemoryRecord(entry));
+            const batchMap = new Map<string, MemoryEntry[]>();
+            for (const entry of autoLongTerm) {
+                const list = batchMap.get(entry.createdAt);
+                if (list) list.push(entry);
+                else batchMap.set(entry.createdAt, [entry]);
+            }
+            const batches = [...batchMap.entries()]
+                .sort((a, b) => a[0].localeCompare(b[0]))
+                .map(([, list]) => ({
+                    start: list.map(startOf).sort()[0] ?? null,
+                    end: list.map(endOf).sort().pop() ?? null,
+                }));
+            const coveredOrdinals: number[] = [];
+            const uncoveredOrdinals: number[] = [];
+            const uncoveredStarts: string[] = [];
+            const uncoveredEnds: string[] = [];
+            batches.forEach((batch, index) => {
+                const endMs = batch.end ? Date.parse(batch.end) : NaN;
+                if (Number.isFinite(coreLimitMs) && Number.isFinite(endMs) && endMs <= coreLimitMs) {
+                    coveredOrdinals.push(index + 1);
+                    return;
+                }
+                uncoveredOrdinals.push(index + 1);
+                if (batch.start) uncoveredStarts.push(batch.start);
+                if (batch.end) uncoveredEnds.push(batch.end);
+            });
+            if (request !== progressRequest.current) return;
+            setMemoryProgress({
+                summaryCount: batchMap.size,
+                summarizedStart,
+                summarizedEnd,
+                pendingCount: pending.length,
+                pendingStart: pending[0]?.timestamp ?? null,
+                pendingEnd: pending[pending.length - 1]?.timestamp ?? null,
+                hasCore: Boolean(activeCore),
+                coveredFrom: coveredOrdinals[0] ?? null,
+                coveredTo: coveredOrdinals[coveredOrdinals.length - 1] ?? null,
+                coveredUntil: coreUntil,
+                uncoveredFrom: uncoveredOrdinals[0] ?? null,
+                uncoveredTo: uncoveredOrdinals[uncoveredOrdinals.length - 1] ?? null,
+                uncoveredStart: uncoveredStarts.sort()[0] ?? null,
+                uncoveredEnd: uncoveredEnds.sort().pop() ?? null,
+            });
+        } catch (error) {
+            console.warn("[MemoryBank] Load memory progress failed:", error);
+            if (request === progressRequest.current) setMemoryProgress(null);
+        }
+    }, []);
+
+    // Load progress statistics when entering the settings page.
+    useEffect(() => {
+        if (view !== "settings" || !selectedCharId) {
+            progressRequest.current++;
+            setMemoryProgress(null);
+            return;
+        }
+        void loadMemoryProgress(selectedCharId);
+    }, [view, selectedCharId, loadMemoryProgress]);
+
+    const handleAttachmentStyleChange = (style: AttachmentStyle) => {
+        if (!selectedCharId) return;
+        saveAttachmentStyle(selectedCharId, style);
+        setAttachmentStyle(style);
+    };
 
     // Reset editing prompt when leaving settings
     useEffect(() => {
@@ -367,8 +780,17 @@ export function MemoryBankPage({
     };
 
     const handleDeleteEntry = async (id: string) => {
+        const wasCore = coreEntries.some(entry => entry.id === id);
         await deleteMemoryEntry(id);
-        setCoreEntries(prev => prev.filter(e => e.id !== id));
+        if (selectedCharId) {
+            await deleteAutoAnchors(selectedCharId, [id]);
+            setAnchors(prev => prev.filter(anchor => !(anchor.source === "auto" && anchor.sourceMemoryId === id)));
+        }
+        let nextCoreEntries = coreEntries.filter(entry => entry.id !== id);
+        if (wasCore && selectedCharId) {
+            nextCoreEntries = await ensureActiveCore(selectedCharId, nextCoreEntries);
+        }
+        setCoreEntries(nextCoreEntries);
         setLongTermEntries(prev => prev.filter(e => e.id !== id));
         setEntryMenuId(null);
         loadCharacterList();
@@ -377,9 +799,22 @@ export function MemoryBankPage({
     const handleClearEntries = async (type: "core" | "long_term") => {
         if (!selectedCharId) return;
         await deleteCharacterMemoriesByType(selectedCharId, type);
-        if (type === "core") setCoreEntries([]);
-        else setLongTermEntries([]);
+        if (type === "core") {
+            setCoreEntries([]);
+            // 清空核心档案后重置水位线，下次总结会从最旧的记忆重新建立。
+            setLastCoreSummarizedTimestamp(selectedCharId, "");
+        } else {
+            setLongTermEntries([]);
+            // 清空长期记忆后，自动锚点也一并消失；手写锚点保留。
+            setAnchors(prev => prev.filter(anchor => anchor.source !== "auto"));
+        }
         loadCharacterList();
+    };
+
+    const handleClearAnchors = async () => {
+        if (!selectedCharId) return;
+        await deleteCharacterAnchors(selectedCharId);
+        setAnchors([]);
     };
 
     const toggleTimelineCluster = useCallback((eventIds: string[]) => {
@@ -413,35 +848,31 @@ export function MemoryBankPage({
         onNotice?.(msg);
     };
 
-    const handleManualSummarize = async (range: SummarizeRange = "auto") => {
-        if (!selectedCharId || summarizing) return;
-        setSummarizeRangeOpen(false);
-        setSummarizing(true);
-        try {
-            const sinceTimestamp = typeof range === "number"
-                ? new Date(Date.now() - range * 86400000).toISOString()
-                : undefined;
-            const afterTimestamp = range === "all"
-                ? undefined
-                : sinceTimestamp ?? getLastSummarizedTimestamp(selectedCharId) ?? undefined;
-            const timelineCount = loadNativeTimeline(
-                selectedCharId,
-                afterTimestamp ? { afterTimestamp } : undefined,
-            ).length;
-            if (timelineCount < 4) {
-                showNotice("所选范围内事件不足 4 条");
-                return;
-            }
+    /** 现有总结实际覆盖到的最新事件时间；没有记忆时返回 undefined（视为全部未总结）。 */
+    const getSummarizedThrough = async (characterId: string): Promise<string | undefined> => {
+        const entries = await loadMemoryEntriesByType(characterId, "long_term");
+        const times = entries
+            .map(entry => entry.eventEndAt ?? entry.eventStartAt ?? entry.recordedAt ?? entry.createdAt)
+            .filter((value): value is string => Boolean(value))
+            .sort();
+        return times[times.length - 1];
+    };
 
-            const result = await runSummarizationPipeline(
-                selectedCharId,
-                selectedChar?.name ?? "",
-                range === "all" ? { force: true } : sinceTimestamp ? { sinceTimestamp } : undefined,
-            );
+    const runManualSummary = async (sinceTimestamp: string | undefined) => {
+        if (!selectedCharId || summarizing) return;
+        setSummarizing(true);
+        setSummaryProgress(null);
+        try {
+            const result = await runChunkedSummarization(selectedCharId, selectedChar?.name ?? "", {
+                sinceTimestamp,
+                onProgress: (done, total) => setSummaryProgress({ done, total }),
+            });
             if (result.success) {
-                showNotice("总结完成");
+                const detail = result.batches ? `（${result.batches} 批，写入 ${result.savedCount ?? 0} 条）` : "";
+                showNotice(result.error ? `${result.error}${detail}` : `总结完成${detail}`);
                 loadDetailData(selectedCharId);
                 loadCharacterList();
+                if (view === "settings") void loadMemoryProgress(selectedCharId);
             } else {
                 showNotice(result.error || "总结失败");
             }
@@ -450,36 +881,44 @@ export function MemoryBankPage({
             showNotice("总结失败: " + String(err));
         } finally {
             setSummarizing(false);
+            setSummaryProgress(null);
         }
+    };
+
+    /** 手动总结：按记忆总结间隔与每日结束时间点，从最旧开始总结尚未总结的记忆。 */
+    const handleManualSummarize = async () => {
+        if (!selectedCharId || summarizing) return;
+        // 以记忆库实际覆盖到的时间为准（清空记忆后 watermark 可能仍停留在旧位置）。
+        const sinceTimestamp = await getSummarizedThrough(selectedCharId);
+        void runManualSummary(sinceTimestamp);
     };
 
     const handleManualRebuildCore = async () => {
         if (!selectedCharId || rebuildingCore) return;
         setRebuildingCore(true);
+        setCoreRebuildProgress(null);
         try {
-            const lastCoreSummarizedAt = getLastCoreSummarizedTimestamp(selectedCharId);
-            const longTermEntries = await loadMemoryEntriesByType(selectedCharId, "long_term");
-            const pendingLongTermCount = longTermEntries.filter(entry =>
-                !lastCoreSummarizedAt || entry.createdAt > lastCoreSummarizedAt
-            ).length;
-            if (pendingLongTermCount === 0) {
-                showNotice(lastCoreSummarizedAt ? "没有新的长期记忆需要总结" : "没有可用于总结核心记忆的长期记忆");
-                return;
-            }
-
-            const result = await runCoreMemoryPipeline(selectedCharId, selectedChar?.name ?? "");
+            const result = await runIncrementalCoreRebuild(selectedCharId, selectedChar?.name ?? "", (done, total) => {
+                setCoreRebuildProgress({ done, total });
+            });
             if (result.success) {
-                showNotice(result.rebuiltCount ? `核心记忆已重建（${result.rebuiltCount}条）` : "核心记忆已重建");
+                const versionText = result.versions ? `，更新 ${result.versions} 个版本` : "";
+                const anchorText = result.anchorCount !== undefined ? `，锚点 ${result.anchorCount} 条` : "";
+                const anchorError = result.anchorError ? `（锚点生成失败：${result.anchorError}）` : "";
+                const warning = result.error ? `（${result.error}）` : "";
+                showNotice(`核心档案已更新${versionText}${anchorText}${anchorError}${warning}`);
                 loadDetailData(selectedCharId);
                 loadCharacterList();
+                if (view === "settings") void loadMemoryProgress(selectedCharId);
             } else {
-                showNotice(result.error || "核心记忆重建失败");
+                showNotice(result.error || "核心档案重建失败");
             }
         } catch (err) {
             console.error("[MemoryBank] Manual core rebuild failed:", err);
-            showNotice("核心记忆重建失败: " + String(err));
+            showNotice("核心档案重建失败: " + String(err));
         } finally {
             setRebuildingCore(false);
+            setCoreRebuildProgress(null);
         }
     };
 
@@ -494,8 +933,16 @@ export function MemoryBankPage({
 
     const saveInterval = (value: number) => {
         if (!Number.isFinite(value)) return;
-        const nextValue = Math.min(200, Math.max(10, Math.round(value)));
-        const next = { ...config, summarizationEventInterval: nextValue };
+        const nextValue = Math.min(30, Math.max(1, Math.round(value)));
+        const next = { ...config, summarizationIntervalDays: nextValue };
+        setConfig(next);
+        saveMemoryConfig(next);
+    };
+
+    const saveCutoffHour = (value: number) => {
+        if (!Number.isFinite(value)) return;
+        const nextValue = Math.min(23, Math.max(0, Math.round(value)));
+        const next = { ...config, summarizationDayCutoffHour: nextValue };
         setConfig(next);
         saveMemoryConfig(next);
     };
@@ -530,7 +977,7 @@ export function MemoryBankPage({
         const next = { ...config, coreMemoryPrompt: editingCorePrompt };
         setConfig(next);
         saveMemoryConfig(next);
-        showNotice("核心记忆提示词已保存");
+        showNotice("核心档案提示词已保存");
     };
 
     const handleResetCorePrompt = () => {
@@ -538,7 +985,7 @@ export function MemoryBankPage({
         const next = { ...config, coreMemoryPrompt: DEFAULT_CORE_MEMORY_PROMPT };
         setConfig(next);
         saveMemoryConfig(next);
-        showNotice("核心记忆提示词已恢复默认");
+        showNotice("核心档案提示词已恢复默认");
     };
 
     const createManualMemoryId = (type: MemoryEntry["type"]) => (
@@ -561,14 +1008,99 @@ export function MemoryBankPage({
         }
     };
 
-    const openCreateMemoryEditor = (type: MemoryEntry["type"]) => {
+    const openCreateMemoryEditor = (type: MemoryEntry["type"], category?: MemoryCategory) => {
         setEntryMenuId(null);
-        setMemoryEditor({ type, content: "" });
+        setMemoryEditor({
+            type,
+            content: "",
+            category: type === "core" ? "relationship" : (category ?? "event"),
+            valence: 0,
+            arousal: 0.5,
+            eventAt: toDateTimeLocal(),
+        });
     };
 
     const openEditMemoryEditor = (entry: MemoryEntry) => {
         setEntryMenuId(null);
-        setMemoryEditor({ type: entry.type, entry, content: entry.content });
+        setMemoryEditor({
+            type: entry.type,
+            entry,
+            content: entry.content,
+            category: resolveMemoryCategory(entry),
+            valence: entry.valence ?? 0,
+            arousal: entry.arousal ?? 0.5,
+            eventAt: toDateTimeLocal(entry.eventStartAt ?? entry.recordedAt ?? entry.createdAt),
+        });
+    };
+
+    /** 待办「已解决 / 未解决」互相切换。 */
+    const handleToggleResolved = async (entry: MemoryEntry) => {
+        const nextStatus = resolveMemoryStatus(entry) === "resolved" ? "active" : "resolved";
+        const next: MemoryEntry = { ...entry, status: nextStatus, updatedAt: new Date().toISOString() };
+        try {
+            await saveMemoryEntry(next);
+            setLongTermEntries(prev => prev.map(item => item.id === entry.id ? next : item));
+            setEntryMenuId(null);
+        } catch (error) {
+            showNotice("操作失败: " + String(error));
+        }
+    };
+
+    const handleSaveAnchor = async () => {
+        if (!selectedCharId || !anchorEditor || savingAnchor) return;
+        const content = anchorEditor.content.trim();
+        if (!content) {
+            showNotice("锚点内容不能为空");
+            return;
+        }
+        if (content.length > ANCHOR_CONTENT_LIMIT) {
+            showNotice(`锚点内容请控制在 ${ANCHOR_CONTENT_LIMIT} 字以内`);
+            return;
+        }
+        setSavingAnchor(true);
+        try {
+            const now = new Date().toISOString();
+            const source = anchorEditor.entry;
+            const parsedEventAt = anchorEditor.eventAt ? new Date(anchorEditor.eventAt) : null;
+            const eventAt = parsedEventAt && !Number.isNaN(parsedEventAt.getTime())
+                ? parsedEventAt.toISOString()
+                : source?.eventAt;
+            const anchor: AnchorEntry = source
+                ? {
+                    ...source,
+                    content,
+                    category: anchorEditor.category,
+                    ...(eventAt ? { eventAt } : {}),
+                    updatedAt: now,
+                }
+                : {
+                    id: `mem_anchor_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                    characterId: selectedCharId,
+                    content,
+                    category: anchorEditor.category,
+                    ...(eventAt ? { eventAt } : {}),
+                    createdAt: now,
+                    updatedAt: now,
+                    order: anchors.length,
+                };
+            await saveAnchor(anchor);
+            setAnchors(prev => source ? prev.map(item => item.id === anchor.id ? anchor : item) : [...prev, anchor]);
+            setAnchorEditor(null);
+            showNotice("锚点已保存");
+        } catch (error) {
+            showNotice("锚点保存失败: " + String(error instanceof Error ? error.message : error));
+        } finally {
+            setSavingAnchor(false);
+        }
+    };
+
+    const handleDeleteAnchor = async (id: string) => {
+        try {
+            await deleteAnchor(id);
+            setAnchors(prev => prev.filter(item => item.id !== id));
+        } catch (error) {
+            showNotice("锚点删除失败: " + String(error));
+        }
     };
 
     const handleSaveManualMemory = async () => {
@@ -588,7 +1120,16 @@ export function MemoryBankPage({
             const now = new Date().toISOString();
             const type = memoryEditor.type;
             const source = memoryEditor.entry;
+            const category = type === "core" ? "relationship" : memoryEditor.category;
+            const emotionFields = category === "emotion"
+                ? {
+                    valence: Math.min(1, Math.max(-1, memoryEditor.valence ?? 0)),
+                    arousal: Math.min(1, Math.max(0, memoryEditor.arousal ?? 0.5)),
+                }
+                : {};
             const contentChanged = !source || source.content.trim() !== content;
+            const parsedEventAt = memoryEditor.eventAt ? new Date(memoryEditor.eventAt) : null;
+            const eventAt = parsedEventAt && !Number.isNaN(parsedEventAt.getTime()) ? parsedEventAt.toISOString() : undefined;
             const embedding = type === "long_term"
                 ? (contentChanged ? await maybeBuildManualMemoryEmbedding(type, content) : source?.embedding)
                 : undefined;
@@ -597,6 +1138,9 @@ export function MemoryBankPage({
                     ...source,
                     content,
                     embedding,
+                    category,
+                    ...emotionFields,
+                    ...(type === "long_term" && eventAt ? { eventStartAt: eventAt } : {}),
                     updatedAt: now,
                     metadata: {
                         ...(source.metadata ?? {}),
@@ -611,6 +1155,11 @@ export function MemoryBankPage({
                     type,
                     content,
                     embedding,
+                    category,
+                    status: "active",
+                    recordedAt: now,
+                    eventStartAt: type === "long_term" && eventAt ? eventAt : now,
+                    ...emotionFields,
                     importance: type === "core" ? 0.95 : 0.8,
                     createdAt: now,
                     updatedAt: now,
@@ -628,7 +1177,7 @@ export function MemoryBankPage({
             setMemoryEditor(null);
             setExpandedId(entry.id);
             loadCharacterList();
-            showNotice(type === "core" ? "核心记忆已保存" : "长期记忆已保存");
+            showNotice(type === "core" ? "核心档案已保存" : "长期记忆已保存");
         } catch (error) {
             console.error("[MemoryBank] Save manual memory failed:", error);
             showNotice("记忆保存失败: " + String(error));
@@ -637,28 +1186,438 @@ export function MemoryBankPage({
         }
     };
 
+    const renderAnchorRows = () => (
+        <div className="mem-anchor-list">
+            {anchors.map(anchor => (
+                <div key={anchor.id} className="g-card memory-report-card mem-anchor-card">
+                    <div className="mem-report-head">
+                        <div className="mem-report-meta">
+                            <span className="mem-report-date">{anchorTimeLabel(anchor)}</span>
+                        </div>
+                        <div className="mem-report-actions">
+                            {anchor.category && (
+                                <span className={`mem-category-badge cat-${anchor.category}`}>
+                                    {MEMORY_CATEGORY_LABELS[anchor.category]}
+                                </span>
+                            )}
+                            <span className={`mem-origin-badge${anchor.source === "auto" ? "" : " is-manual"}`}>
+                                {anchor.source === "auto" ? "AUTO" : "MANUAL"}
+                            </span>
+                            <div className="mem-entry-menu-wrap">
+                                <button
+                                    className="mem-entry-menu-btn"
+                                    title="更多"
+                                    onClick={() => setAnchorMenuId(prev => prev === anchor.id ? null : anchor.id)}
+                                >
+                                    <MoreHorizontal size={18} />
+                                </button>
+                                {anchorMenuId === anchor.id && (
+                                    <div className="mem-entry-menu" onClick={event => event.stopPropagation()}>
+                                        <button
+                                            onClick={() => {
+                                                setAnchorMenuId(null);
+                                                setAnchorEditor({
+                                                    entry: anchor,
+                                                    content: anchor.content,
+                                                    category: anchor.category,
+                                                    eventAt: toDateTimeLocal(anchor.eventAt || anchor.createdAt),
+                                                });
+                                            }}
+                                        >
+                                            <Edit3 size={13} />
+                                            <span>编辑</span>
+                                        </button>
+                                        <button
+                                            className="is-danger"
+                                            onClick={() => {
+                                                setAnchorMenuId(null);
+                                                setConfirmDeleteAnchorId(anchor.id);
+                                            }}
+                                        >
+                                            <Trash2 size={13} />
+                                            <span>删除</span>
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                    <p className="mem-anchor-card-content">{anchor.content}</p>
+                </div>
+            ))}
+        </div>
+    );
+
     const renderMemoryEntries = (type: MemoryEntry["type"], entries: MemoryEntry[], emptyText: string) => {
-        entries = entries.filter(entry => matchesSearch(`${entry.content} ${selectedChar?.name || ""} ${type === "core" ? "核心记忆" : "长期记忆"}`));
-        const label = type === "core" ? "核心记忆" : "长期记忆";
+        // 手写锚点详情：锚点不是 MemoryEntry，单独渲染。
+        if (type === "long_term" && categoryView === "anchor") {
+            return (
+                <>
+                    <div className="mem-detail-head">
+                        <button
+                            className="mem-back-btn"
+                            title="返回记忆总结"
+                            aria-label="返回记忆总结"
+                            onClick={() => {
+                                setCategoryView(null);
+                                setExpandedId(null);
+                                setEntryMenuId(null);
+                                setAnchorMenuId(null);
+                            }}
+                        >
+                            <ChevronLeft size={20} />
+                        </button>
+                        <span className="mem-detail-title">锚点</span>
+                        <span className="mem-group-count">{anchors.length}</span>
+                    </div>
+                    <div className="mem-filter-bar">
+                        <span className="mem-anchor-sub">始终注入 · 不衰减 · 手写与核心档案自动提取</span>
+                    </div>
+                    {anchorMenuId && (
+                        <button className="mem-entry-menu-backdrop" aria-label="关闭菜单" onClick={() => setAnchorMenuId(null)} />
+                    )}
+                    {anchors.length === 0 ? (
+                        <p className="mem-anchor-empty">还没有锚点。点击右上角「新增」写一条必须始终记住的设定；关系里程碑会在重建核心档案时自动加入。</p>
+                    ) : renderAnchorRows()}
+                    <div className="mem-list-bottom-spacer" aria-hidden />
+                </>
+            );
+        }
+        // 核心档案已并入长期记忆页：categoryView === "core" 时展示核心档案列表。
+        const isCoreView = type === "long_term" && categoryView === "core";
+        if (isCoreView) entries = coreEntries;
+        const categoryLabel = (entry: MemoryEntry) => MEMORY_CATEGORY_LABELS[resolveMemoryCategory(entry)];
+        const statusLabel = (entry: MemoryEntry) => {
+            switch (resolveMemoryStatus(entry)) {
+                case "archived": return "";
+                case "resolved": return "已解决";
+                case "superseded": return "已取代";
+                default: return "";
+            }
+        };
+        entries = entries.filter(entry => matchesSearch([
+            entry.content,
+            selectedChar?.name || "",
+            isCoreView ? "核心档案" : "长期记忆",
+            categoryLabel(entry),
+            statusLabel(entry),
+            (entry.descriptors ?? []).join(" "),
+        ].join(" ")));
+        if (!isCoreView) {
+            entries = entries.filter(entry => {
+                const status = resolveMemoryStatus(entry);
+                if (status === "active") return true;
+                // 待办始终显示已解决项，方便在「已解决 / 未解决」之间来回切换。
+                return status === "resolved" && resolveMemoryCategory(entry) === "todo";
+            });
+        }
+        const label = isCoreView ? "核心档案" : "长期记忆";
+        const filteredEmpty = type === "long_term"
+            ? Boolean(categoryView)
+            : coreEntries.length > 0;
+
+        // 长期记忆按事件时间倒序；类别卡片里的条目也沿用这个顺序。
+        if (type === "long_term") {
+            entries = [...entries].sort((a, b) => memoryEventTime(b).localeCompare(memoryEventTime(a)));
+        }
+        const categoryCounts = new Map<MemoryCategory, number>();
+        for (const entry of entries) {
+            const cat = resolveMemoryCategory(entry);
+            categoryCounts.set(cat, (categoryCounts.get(cat) ?? 0) + 1);
+        }
+
+        const renderEntryCard = (entry: MemoryEntry) => {
+            const category = resolveMemoryCategory(entry);
+            const status = statusLabel(entry);
+            return (
+                <div
+                    key={entry.id}
+                    className={`g-card memory-report-card${entryMenuId === entry.id ? " is-menu-open" : ""}`}
+                    onClick={() => {
+                        if (entryMenuId) {
+                            setEntryMenuId(null);
+                            return;
+                        }
+                        setExpandedId(expandedId === entry.id ? null : entry.id);
+                    }}
+                >
+                    <div className="mem-report-head">
+                        <div className="mem-report-meta">
+                            <span className="mem-report-date">{memoryEventTimeLabel(entry)}</span>
+                            {entry.descriptors?.length ? (
+                                <span className="mem-report-tags" title={entry.descriptors.join("、")}>
+                                    {entry.descriptors.join("、")}
+                                </span>
+                            ) : null}
+                        </div>
+                        <div className="mem-report-actions">
+                            <span className={`mem-category-badge cat-${category}`}>
+                                {MEMORY_CATEGORY_LABELS[category]}
+                            </span>
+                            {category === "todo" && (status === "" || status === "已解决") ? (
+                                <button
+                                    className={`mem-todo-status${status === "已解决" ? " is-resolved" : ""}`}
+                                    onClick={(event) => {
+                                        event.stopPropagation();
+                                        handleToggleResolved(entry);
+                                    }}
+                                    title={status === "已解决" ? "点击改为未解决" : "点击改为已解决"}
+                                >
+                                    {status === "已解决" ? <Check size={12} /> : <AlertCircle size={12} />}
+                                    <span>{status === "已解决" ? "已解决" : "未解决"}</span>
+                                </button>
+                            ) : (
+                                status && <span className="mem-status-badge">{status}</span>
+                            )}
+                            <span className={`mem-origin-badge ${isManualMemoryEntry(entry) ? "is-manual" : ""}`}>
+                                {isManualMemoryEntry(entry) ? "MANUAL" : "AUTO"}
+                            </span>
+                            <div className="mem-entry-menu-wrap">
+                                <button
+                                    className="mem-entry-menu-btn"
+                                    onClick={(event) => {
+                                        event.stopPropagation();
+                                        setEntryMenuId(prev => prev === entry.id ? null : entry.id);
+                                    }}
+                                    title="更多"
+                                >
+                                    <MoreHorizontal size={18} />
+                                </button>
+                                {entryMenuId === entry.id && (
+                                    <div className="mem-entry-menu" onClick={event => event.stopPropagation()}>
+                                        <button onClick={() => openEditMemoryEditor(entry)}>
+                                            <Edit3 size={13} />
+                                            <span>编辑</span>
+                                        </button>
+                                        <button
+                                            className="is-danger"
+                                            onClick={() => {
+                                                setEntryMenuId(null);
+                                                setConfirmDeleteEntryId(entry.id);
+                                            }}
+                                        >
+                                            <Trash2 size={13} />
+                                            <span>删除</span>
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                    <div className="ts-12 leading-[1.7] mem-entry-content">
+                        {expandedId === entry.id
+                            ? entry.content
+                            : entry.content.length > 100
+                                ? entry.content.slice(0, 100) + "..."
+                                : entry.content
+                        }
+                    </div>
+                    {expandedId === entry.id && category === "emotion" && (
+                        <div className="mem-emotion-meta">
+                            情绪 {describeValence(entry.valence)}（{formatValence(entry.valence)}） ｜ 强度 {describeArousal(entry.arousal)}（{(entry.arousal ?? 0).toFixed(1)}）
+                        </div>
+                    )}
+                    {expandedId === entry.id && (() => {
+                        const breakdown = getMemoryScoreBreakdown(entry);
+                        const sourceIds = entry.sourceMessageIds ?? [];
+                        const sourceEvents = sourceIds
+                            .map(id => timelineEventMap.get(id))
+                            .filter((event): event is NativeTimelineEntry => Boolean(event))
+                            .slice(0, 5);
+                        return (
+                            <>
+                                <div className="mem-retrieval-meta">
+                                    检索权重：重要度 {breakdown.importance.toFixed(2)}
+                                    {category === "emotion" ? ` ｜ 情绪强度 ${breakdown.emotion.toFixed(2)}` : ""}
+                                    {" ｜ "}新鲜度 {breakdown.freshness.toFixed(2)}
+                                    {breakdown.unresolved ? " ｜ 不衰减" : ` ｜ 衰减分 ${breakdown.decay.toFixed(2)}`}
+                                </div>
+                                {sourceIds.length > 0 && (
+                                    <div className="mem-source-block">
+                                        <div className="mem-source-head">来源事件 {sourceIds.length} 条</div>
+                                        {sourceEvents.length > 0 ? sourceEvents.map(event => (
+                                            <div key={event.id} className="mem-source-item">
+                                                <span className="mem-source-time">{formatMemoryTimestamp(event.timestamp) ?? ""}</span>
+                                                <span className="mem-source-text">{event.content}</span>
+                                            </div>
+                                        )) : (
+                                            <div className="mem-source-item is-muted">来源事件已不在当前时间线中</div>
+                                        )}
+                                    </div>
+                                )}
+                            </>
+                        );
+                    })()}
+                </div>
+            );
+        };
+
+        // 长期记忆首页：六大类别卡片，点击进入查看该类内容。
+        if (type === "long_term" && !categoryView) {
+            // 最近一次自动总结产出的全部条目（同一批 createdAt 相同），按事件时间倒序，新的在最上面。
+            const autoLongTermEntries = longTermEntries.filter(entry => !isManualMemoryEntry(entry));
+            const latestSummaryAt = autoLongTermEntries.reduce(
+                (latest, entry) => entry.createdAt > latest ? entry.createdAt : latest,
+                "",
+            );
+            const latestSummaryEntries = latestSummaryAt
+                ? autoLongTermEntries
+                    .filter(entry => entry.createdAt === latestSummaryAt)
+                    .sort((a, b) => memoryEventTime(b).localeCompare(memoryEventTime(a)))
+                : [];
+            // 展示这批记忆里最新的事件时间，而不是总结写入时间。
+            const latestSummaryEventAt = latestSummaryEntries.reduce(
+                (latest, entry) => memoryEventTime(entry) > latest ? memoryEventTime(entry) : latest,
+                "",
+            );
+            return (
+                <>
+                    <div className="mem-grid-toolbar">
+                        <span className="mem-anchor-sub">
+                            {`长期记忆 ${entries.length} 条`}
+                        </span>
+                    </div>
+                    <div className="mem-category-grid">
+                        <button
+                            className="mem-category-card"
+                            onClick={() => {
+                                setCategoryView("core");
+                                setExpandedId(null);
+                                setEntryMenuId(null);
+                            }}
+                        >
+                            <span className="mem-category-icon">
+                                <Brain size={22} strokeWidth={1.7} />
+                            </span>
+                            <span className="mem-category-name">
+                                核心档案
+                            </span>
+                            <span className="mem-category-desc">当前关系与稳定事实 · 滚动合并</span>
+                            <span className="mem-category-count">
+                                {coreEntries.length}<em> 份</em>
+                            </span>
+                        </button>
+                        <button
+                            className="mem-category-card"
+                            onClick={() => {
+                                setCategoryView("anchor");
+                                setExpandedId(null);
+                                setEntryMenuId(null);
+                            }}
+                        >
+                            <span className="mem-category-icon">
+                                <Pin size={22} strokeWidth={1.7} />
+                            </span>
+                            <span className="mem-category-name">
+                                锚点
+                            </span>
+                            <span className="mem-category-desc">始终注入 · 不衰减 · 手写 + 核心档案提取</span>
+                            <span className="mem-category-count">
+                                {anchors.length}<em> 条</em>
+                            </span>
+                        </button>
+                        {MEMORY_CATEGORY_ORDER.map(cat => {
+                            const meta = MEMORY_CATEGORY_META[cat];
+                            const Icon = meta.icon;
+                            return (
+                                <button
+                                    key={cat}
+                                    className={`mem-category-card cat-${cat}`}
+                                    onClick={() => {
+                                        setCategoryView(cat);
+                                        setExpandedId(null);
+                                        setEntryMenuId(null);
+                                    }}
+                                >
+                                    <span className="mem-category-icon">
+                                        <Icon size={22} strokeWidth={1.7} />
+                                    </span>
+                                    <span className="mem-category-name">
+                                        {MEMORY_CATEGORY_LABELS[cat]}
+                                    </span>
+                                    <span className="mem-category-desc">{meta.subtitle}</span>
+                                    <span className="mem-category-count">
+                                        {categoryCounts.get(cat) ?? 0}<em> 条</em>
+                                    </span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                    {latestSummaryEntries.length > 0 && (
+                        <div className="g-card mem-latest-summary">
+                            <div className="mem-latest-head">
+                                <span className="mem-latest-title">最近记忆总结时间</span>
+                                <span className="mem-anchor-sub">
+                                    {formatMemoryTimestamp(latestSummaryEventAt) ?? relativeTime(latestSummaryEventAt || latestSummaryAt)}
+                                </span>
+                                <span className="mem-group-count">{latestSummaryEntries.length}</span>
+                            </div>
+                            <div className="mem-latest-list">
+                                {latestSummaryEntries.map(entry => {
+                                    const category = resolveMemoryCategory(entry);
+                                    return (
+                                        <div key={entry.id} className="mem-latest-row">
+                                            <div className="mem-latest-meta">
+                                                <span className="mem-report-date">
+                                                    {formatMemoryTimestamp(memoryEventTime(entry)) ?? relativeTime(entry.createdAt)}
+                                                </span>
+                                                <span className={`mem-category-badge cat-${category}`}>
+                                                    {MEMORY_CATEGORY_LABELS[category]}
+                                                </span>
+                                            </div>
+                                            <div className="mem-latest-content">{entry.content}</div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+                    <div className="mem-list-bottom-spacer" aria-hidden />
+                </>
+            );
+        }
+
+        const visibleEntries = type === "long_term" && categoryView && categoryView !== "core" && categoryView !== "anchor"
+            ? entries.filter(entry => resolveMemoryCategory(entry) === categoryView)
+            : entries;
+        const detailTitle = categoryView === "core"
+            ? "核心档案"
+            : categoryView === "anchor"
+                ? "手写锚点"
+                : categoryView
+                    ? MEMORY_CATEGORY_LABELS[categoryView]
+                    : label;
+        const detailCatClass = categoryView === "core" ? "cat-core" : categoryView ? `cat-${categoryView}` : "";
+
         return (
             <>
-                {entries.length > 0 && (
-                    <div className="mem-entry-toolbar">
+                {type === "long_term" && categoryView && (
+                    <div className="mem-detail-head">
                         <button
-                            className="mem-entry-add-btn"
-                            onClick={() => openCreateMemoryEditor(type)}
+                            className="mem-back-btn"
+                            title="返回全部类别"
+                            aria-label="返回全部类别"
+                            onClick={() => {
+                                setCategoryView(null);
+                                setExpandedId(null);
+                                setEntryMenuId(null);
+                            }}
                         >
-                            <Plus size={15} strokeWidth={1.8} />
-                            <span>新增{label}</span>
+                            <ChevronLeft size={20} />
                         </button>
-                        <button
-                            className="mem-entry-clear-btn"
-                            onClick={() => setConfirmClearAll(true)}
-                        >
-                            <Trash2 size={15} strokeWidth={1.8} />
-                            <span>清除{label}</span>
-                        </button>
+                        <span className={`mem-detail-title ${detailCatClass}`}>
+                            {detailTitle}
+                        </span>
+                        <span className="mem-group-count">{visibleEntries.length}</span>
                     </div>
+                )}
+                <div className="mem-filter-bar">
+                    <span className="mem-anchor-sub">
+                        {isCoreView ? "保留最近 5 份，仅最新一份注入上下文" : "按事件时间从新到旧"}
+                    </span>
+                </div>
+                {categoryView === "emotion" && visibleEntries.length > 0 && (
+                    <EmotionTrendChart entries={visibleEntries} />
                 )}
                 {entryMenuId && (
                     <button
@@ -667,76 +1626,22 @@ export function MemoryBankPage({
                         onClick={() => setEntryMenuId(null)}
                     />
                 )}
-                {entries.length === 0 ? (
-                    <div className="mem-empty-card">
-                        <p>{emptyText}</p>
-                        <button className="mem-empty-add-btn" onClick={() => openCreateMemoryEditor(type)}>
-                            <Plus size={14} />
-                            <span>新增{label}</span>
-                        </button>
-                    </div>
-                ) : (
-                    entries.map(entry => (
-                        <div
-                            key={entry.id}
-                            className={`g-card memory-report-card${entryMenuId === entry.id ? " is-menu-open" : ""}`}
-                            onClick={() => {
-                                if (entryMenuId) {
-                                    setEntryMenuId(null);
-                                    return;
-                                }
-                                setExpandedId(expandedId === entry.id ? null : entry.id);
-                            }}
-                        >
-                            <div className="mem-report-head">
-                                <span className="ts-11 text-secondary" style={{ letterSpacing: "1px" }}>[ DATE: {relativeTime(entry.createdAt)} ]</span>
-                                <div className="mem-report-actions">
-                                    <span className={`mem-origin-badge ${isManualMemoryEntry(entry) ? "is-manual" : ""}`}>
-                                        {isManualMemoryEntry(entry) ? "MANUAL" : "AUTO"}
-                                    </span>
-                                    <div className="mem-entry-menu-wrap">
-                                        <button
-                                            className="mem-entry-menu-btn"
-                                            onClick={(event) => {
-                                                event.stopPropagation();
-                                                setEntryMenuId(prev => prev === entry.id ? null : entry.id);
-                                            }}
-                                            title="更多"
-                                        >
-                                            <MoreHorizontal size={18} />
-                                        </button>
-                                        {entryMenuId === entry.id && (
-                                            <div className="mem-entry-menu" onClick={event => event.stopPropagation()}>
-                                                <button onClick={() => openEditMemoryEditor(entry)}>
-                                                    <Edit3 size={13} />
-                                                    <span>编辑</span>
-                                                </button>
-                                                <button
-                                                    className="is-danger"
-                                                    onClick={() => {
-                                                        setEntryMenuId(null);
-                                                        setConfirmDeleteEntryId(entry.id);
-                                                    }}
-                                                >
-                                                    <Trash2 size={13} />
-                                                    <span>删除</span>
-                                                </button>
-                                            </div>
-                                        )}
-                                    </div>
-                                </div>
-                            </div>
-                            <div className="ts-12 leading-[1.7]">
-                                {expandedId === entry.id
-                                    ? entry.content
-                                    : entry.content.length > 100
-                                        ? entry.content.slice(0, 100) + "..."
-                                        : entry.content
-                                }
-                            </div>
+                {visibleEntries.length === 0 ? (
+                    filteredEmpty ? (
+                        <p className="mem-anchor-empty">没有符合筛选条件的记忆。</p>
+                    ) : (
+                        <div className="mem-empty-card">
+                            <p>{emptyText}</p>
+                            <button className="mem-empty-add-btn" onClick={() => openCreateMemoryEditor(isCoreView ? "core" : type, categoryView && categoryView !== "core" && categoryView !== "anchor" ? categoryView : undefined)}>
+                                <Plus size={14} />
+                                <span>新增{detailTitle}</span>
+                            </button>
                         </div>
-                    ))
+                    )
+                ) : (
+                    visibleEntries.map(renderEntryCard)
                 )}
+                <div className="mem-list-bottom-spacer" aria-hidden />
             </>
         );
     };
@@ -744,9 +1649,75 @@ export function MemoryBankPage({
 
     // ── Detail View ──
     if (view === "detail" && selectedChar) {
+        const shortMemoryMatches = searchEvents(shortTermEvents);
+        const sharedMemoryMatches = searchEvents(sharedEvents);
+        const isSearchingMemory = search.trim().length > 0;
+        const visibleShortMemories = isSearchingMemory
+            ? shortMemoryMatches
+            : takeNewestTimeline(shortMemoryMatches, shortVisibleCount);
+        const visibleSharedMemories = isSearchingMemory
+            ? sharedMemoryMatches
+            : takeNewestTimeline(sharedMemoryMatches, sharedVisibleCount);
         return (
             <div className="flex flex-col absolute inset-0 overflow-hidden" style={{ padding: "0 16px" }}>
                 <div className="memory-search-actions"><input className="ui-input" type="search" aria-label="搜索记忆" placeholder="搜索标签、内容、昵称…" value={search} onChange={event => setSearch(event.target.value)} />
+                    {activeTab === "long" && (
+                        <div className="mem-top-actions">
+                            <button
+                                type="button"
+                                className="mem-top-action"
+                                title={categoryView === "anchor"
+                                    ? "新增锚点"
+                                    : `新增${categoryView === "core" ? "核心档案" : categoryView ? MEMORY_CATEGORY_LABELS[categoryView] : "长期记忆"}`}
+                                onClick={() => {
+                                    if (categoryView === "anchor") {
+                                        setAnchorEditor({ content: "", eventAt: toDateTimeLocal() });
+                                        return;
+                                    }
+                                    openCreateMemoryEditor(
+                                        categoryView === "core" ? "core" : "long_term",
+                                        categoryView && categoryView !== "core" ? categoryView : undefined,
+                                    );
+                                }}
+                            >
+                                <Plus size={14} strokeWidth={2} />
+                                <span>新增</span>
+                            </button>
+                            {(categoryView === "core" || categoryView === "anchor") && (
+                                <button
+                                    type="button"
+                                    className="mem-top-action is-danger"
+                                    title={categoryView === "core" ? "清除全部核心档案" : "清除全部锚点"}
+                                    onClick={() => setConfirmClearCategory(categoryView)}
+                                >
+                                    <Trash2 size={14} strokeWidth={1.8} />
+                                    <span>清除</span>
+                                </button>
+                            )}
+                            {!categoryView && (
+                                <button
+                                    type="button"
+                                    className="mem-top-action is-danger"
+                                    title="清除全部记忆总结"
+                                    onClick={() => setConfirmClearAll(true)}
+                                >
+                                    <Trash2 size={14} strokeWidth={1.8} />
+                                    <span>清除</span>
+                                </button>
+                            )}
+                            {categoryView && categoryView !== "core" && categoryView !== "anchor" && (
+                                <button
+                                    type="button"
+                                    className="mem-top-action is-danger"
+                                    title="清除该角色所有长期记忆"
+                                    onClick={() => setConfirmClearAll(true)}
+                                >
+                                    <Trash2 size={14} strokeWidth={1.8} />
+                                    <span>清除</span>
+                                </button>
+                            )}
+                        </div>
+                    )}
                     {(activeTab === "short" || activeTab === "shared") && <button type="button" onClick={() => setRepairOpen(true)}>扫描遗漏／误删记忆</button>}</div>
                 {repairOpen && (activeTab === "short" || activeTab === "shared") && <MemoryRepairDialog key={`${selectedChar.id}:${activeTab}`} characterId={selectedChar.id} characterName={selectedChar.name} scope={activeTab} current={filterEvents}
                     onClose={() => setRepairOpen(false)} onImported={() => { void loadDetailData(selectedChar.id); showNotice("所选记忆已按原时间恢复或导入"); }} />}
@@ -761,13 +1732,22 @@ export function MemoryBankPage({
                         /* ── Short-term: card view ── */
                         <>
                             <MemoryTimeline
-                                events={searchEvents(shortTermEvents)}
+                                events={visibleShortMemories}
                                 userName={resolveUserIdentity(selectedCharId!)?.name || "用户"}
                                 activeTags={activeTimelineTags}
                                 selectionMode={bulkSelectMode}
                                 selectedEventIds={selectedTimelineIds}
                                 onToggleCluster={toggleTimelineCluster}
                             />
+                            {!isSearchingMemory && shortMemoryMatches.length > shortVisibleCount && (
+                                <button
+                                    type="button"
+                                    className="mem-load-more"
+                                    onClick={() => setShortVisibleCount(count => count + 20)}
+                                >
+                                    加载更多（还有 {shortMemoryMatches.length - shortVisibleCount} 条）
+                                </button>
+                            )}
                         </>
                     ) : activeTab === "shared" ? (
                         /* ── Shared events: card view ── */
@@ -776,19 +1756,28 @@ export function MemoryBankPage({
                                 暂无共享事件。用户发朋友圈或参与群聊后会自动显示。
                             </p>
                         ) : (
-                            <MemoryTimeline
-                                events={searchEvents(sharedEvents)}
-                                userName={resolveUserIdentity(selectedCharId!)?.name || "用户"}
-                                activeTags={activeTimelineTags}
-                                selectionMode={bulkSelectMode}
-                                selectedEventIds={selectedTimelineIds}
-                                onToggleCluster={toggleTimelineCluster}
-                            />
+                            <>
+                                <MemoryTimeline
+                                    events={visibleSharedMemories}
+                                    userName={resolveUserIdentity(selectedCharId!)?.name || "用户"}
+                                    activeTags={activeTimelineTags}
+                                    selectionMode={bulkSelectMode}
+                                    selectedEventIds={selectedTimelineIds}
+                                    onToggleCluster={toggleTimelineCluster}
+                                />
+                                {!isSearchingMemory && sharedMemoryMatches.length > sharedVisibleCount && (
+                                    <button
+                                        type="button"
+                                        className="mem-load-more"
+                                        onClick={() => setSharedVisibleCount(count => count + 20)}
+                                    >
+                                        加载更多（还有 {sharedMemoryMatches.length - sharedVisibleCount} 条）
+                                    </button>
+                                )}
+                            </>
                         )
-                    ) : activeTab === "core" ? (
-                        renderMemoryEntries("core", coreEntries, "暂无核心记忆。长期记忆累计到设定条数后会自动提炼，也可以手动新增。")
                     ) : (
-                        /* ── Long-term: Summarized Memories ── */
+                        /* ── Long-term: 核心档案 + 六类分类入口 ── */
                         renderMemoryEntries("long_term", longTermEntries, "暂无长期记忆。点击设置页的手动总结，或直接新增一条记忆。")
                     )}
                     </MemoryDetailBoundary>
@@ -812,16 +1801,16 @@ export function MemoryBankPage({
                 {/* Bottom tab bar — floating above bottom */}
                 <div className="chat-tab-bar" style={{ position: "absolute", bottom: 40, left: 40, right: 40, width: "auto", maxWidth: "none", transform: "none", zIndex: 10, borderRadius: 28, borderTop: "none", padding: "10px 0" }}>
                     {([
-                        { key: "short" as const, icon: Clock, label: "短期" },
+                        { key: "short" as const, icon: Clock, label: "短期记忆" },
                         { key: "shared" as const, icon: Users, label: "共享事件" },
-                        { key: "long" as const, icon: Archive, label: "长期" },
-                        { key: "core" as const, icon: Archive, label: "核心" },
+                        { key: "long" as const, icon: Archive, label: "记忆总结" },
                     ]).map(tab => (
                         <button
                             key={tab.key}
                             className={`chat-tab${activeTab === tab.key ? " chat-tab-active" : ""}`}
                             onClick={() => {
                                 setActiveTab(tab.key);
+                                setCategoryView(null);
                                 setEntryMenuId(null);
                             }}
                         >
@@ -892,7 +1881,7 @@ export function MemoryBankPage({
                 {memoryEditor && (() => {
                     const isCore = memoryEditor.type === "core";
                     const isEdit = Boolean(memoryEditor.entry);
-                    const title = `${isEdit ? "编辑" : "新增"}${isCore ? "核心记忆" : "长期记忆"}`;
+                    const title = `${isEdit ? "编辑" : "新增"}${isCore ? "核心档案" : "长期记忆"}`;
                     const placeholder = isCore
                         ? "记录稳定、长期影响角色判断的事实，例如关系身份、重大约定、长期设定。"
                         : "记录一次重要事件、承诺、偏好、关系变化，后续对话会参考。";
@@ -919,6 +1908,18 @@ export function MemoryBankPage({
                                     </button>
                                 </div>
                                 <div className="modal-body mem-edit-body" data-ui="modal-body">
+                                    {!isCore && (
+                                        <label className="mem-anchor-time">
+                                            <span>事件时间</span>
+                                            <input
+                                                type="datetime-local"
+                                                className="ui-input"
+                                                value={memoryEditor.eventAt}
+                                                disabled={savingMemory}
+                                                onChange={event => setMemoryEditor(prev => prev ? { ...prev, eventAt: event.target.value } : prev)}
+                                            />
+                                        </label>
+                                    )}
                                     <textarea
                                         className="ui-textarea mem-edit-textarea"
                                         value={memoryEditor.content}
@@ -926,6 +1927,47 @@ export function MemoryBankPage({
                                         disabled={savingMemory}
                                         onChange={event => setMemoryEditor(prev => prev ? { ...prev, content: event.target.value } : prev)}
                                     />
+                                    {!isCore && (
+                                        <div className="mem-category-picker" role="group" aria-label="记忆类别">
+                                            {MEMORY_CATEGORY_ORDER.map(cat => (
+                                                <button
+                                                    key={cat}
+                                                    type="button"
+                                                    className="mem-filter-chip"
+                                                    data-active={memoryEditor.category === cat ? "" : undefined}
+                                                    onClick={() => setMemoryEditor(prev => prev ? { ...prev, category: cat } : prev)}
+                                                >
+                                                    {MEMORY_CATEGORY_LABELS[cat]}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+                                    {memoryEditor.category === "emotion" && (
+                                        <div className="mem-emotion-editor">
+                                            <label>
+                                                <span>情绪值 {formatValence(memoryEditor.valence)}</span>
+                                                <input
+                                                    type="range"
+                                                    min={-1}
+                                                    max={1}
+                                                    step={0.1}
+                                                    value={memoryEditor.valence ?? 0}
+                                                    onChange={event => setMemoryEditor(prev => prev ? { ...prev, valence: Number(event.target.value) } : prev)}
+                                                />
+                                            </label>
+                                            <label>
+                                                <span>情绪强度 {(memoryEditor.arousal ?? 0.5).toFixed(1)}</span>
+                                                <input
+                                                    type="range"
+                                                    min={0}
+                                                    max={1}
+                                                    step={0.1}
+                                                    value={memoryEditor.arousal ?? 0.5}
+                                                    onChange={event => setMemoryEditor(prev => prev ? { ...prev, arousal: Number(event.target.value) } : prev)}
+                                                />
+                                            </label>
+                                        </div>
+                                    )}
                                     <div className={`mem-edit-footer ${overLimit ? "is-over-limit" : ""}`}>
                                         <span>{isCore ? "CORE" : "LONG TERM"}</span>
                                         <span>{contentLength}/{MANUAL_MEMORY_CONTENT_LIMIT}</span>
@@ -936,6 +1978,66 @@ export function MemoryBankPage({
                                         disabled={savingMemory || !contentLength || overLimit}
                                     >
                                         {savingMemory ? "保存中..." : "保存记忆"}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    );
+                })()}
+
+                {/* Anchor editor（手写锚点） */}
+                {anchorEditor && (() => {
+                    const isEdit = Boolean(anchorEditor.entry);
+                    const contentLength = anchorEditor.content.trim().length;
+                    const overLimit = contentLength > ANCHOR_CONTENT_LIMIT;
+                    return (
+                        <div className="modal-overlay modal-overlay-bottom" data-ui="modal" onClick={() => savingAnchor ? undefined : setAnchorEditor(null)}>
+                            <div className="modal-sheet mem-edit-sheet" data-ui="modal-sheet" onClick={event => event.stopPropagation()}>
+                                <div className="modal-header" data-ui="modal-header">
+                                    <button
+                                        className="modal-header-btn modal-header-btn-muted"
+                                        onClick={() => setAnchorEditor(null)}
+                                        disabled={savingAnchor}
+                                    >
+                                        <X size={18} />
+                                    </button>
+                                    <h3 className="modal-title">{isEdit ? "编辑锚点" : "新增锚点"}</h3>
+                                    <button
+                                        className="modal-header-btn modal-header-btn-action"
+                                        onClick={handleSaveAnchor}
+                                        disabled={savingAnchor || !contentLength || overLimit}
+                                    >
+                                        <Check size={18} />
+                                    </button>
+                                </div>
+                                <div className="modal-body mem-edit-body" data-ui="modal-body">
+                                    <label className="mem-anchor-time">
+                                        <span>事件时间</span>
+                                        <input
+                                            type="datetime-local"
+                                            className="ui-input"
+                                            value={anchorEditor.eventAt}
+                                            disabled={savingAnchor}
+                                            onChange={event => setAnchorEditor(prev => prev ? { ...prev, eventAt: event.target.value } : prev)}
+                                        />
+                                    </label>
+                                    <textarea
+                                        className="ui-textarea mem-edit-textarea"
+                                        value={anchorEditor.content}
+                                        placeholder="始终注入、不衰减、AI 不可改写。写一条必须始终记住的设定，例如：用户的生日是 5 月 20 日，最喜欢的季节是冬天。"
+                                        disabled={savingAnchor}
+                                        onChange={event => setAnchorEditor(prev => prev ? { ...prev, content: event.target.value } : prev)}
+                                    />
+                                    <div className={`mem-edit-footer ${overLimit ? "is-over-limit" : ""}`}>
+                                        <span>PINNED</span>
+                                        <span>{contentLength}/{ANCHOR_CONTENT_LIMIT}</span>
+                                    </div>
+                                    <button
+                                        className="ui-btn ui-btn-primary mem-edit-save-btn"
+                                        onClick={handleSaveAnchor}
+                                        disabled={savingAnchor || !contentLength || overLimit}
+                                    >
+                                        {savingAnchor ? "保存中..." : "保存锚点"}
                                     </button>
                                 </div>
                             </div>
@@ -959,6 +2061,21 @@ export function MemoryBankPage({
                     />
                 )}
 
+                {confirmDeleteAnchorId && (
+                    <ConfirmDialog
+                        title="删除锚点？"
+                        message="锚点删除后无法恢复，也不会再注入提示词。是否继续？"
+                        icon={AlertCircle}
+                        variant="danger"
+                        confirmLabel="确认删除"
+                        onConfirm={() => {
+                            void handleDeleteAnchor(confirmDeleteAnchorId);
+                            setConfirmDeleteAnchorId(null);
+                        }}
+                        onCancel={() => setConfirmDeleteAnchorId(null)}
+                    />
+                )}
+
                 {confirmBulkDelete && (
                     <ConfirmDialog
                         title="删除短期记忆？"
@@ -974,16 +2091,36 @@ export function MemoryBankPage({
                     />
                 )}
 
+                {/* Confirm clear core archives or anchors */}
+                {confirmClearCategory && (
+                    <ConfirmDialog
+                        title={confirmClearCategory === "core" ? "清除全部核心档案？" : "清除全部锚点？"}
+                        message={confirmClearCategory === "core"
+                            ? "将删除该角色保存的全部核心档案版本；下次核心总结会从最旧的记忆重新建立。此操作无法恢复。"
+                            : "将删除该角色的全部锚点，包括手写锚点和自动提取的锚点，并停止注入。此操作无法恢复。"}
+                        icon={AlertCircle}
+                        variant="danger"
+                        confirmLabel="确认清除"
+                        onConfirm={async () => {
+                            if (confirmClearCategory === "core") await handleClearEntries("core");
+                            else await handleClearAnchors();
+                            setConfirmClearCategory(null);
+                        }}
+                        onCancel={() => setConfirmClearCategory(null)}
+                    />
+                )}
+
                 {/* Confirm clear all long-term entries */}
                 {confirmClearAll && (
                     <ConfirmDialog
                         title="确认清除？"
-                        message={activeTab === "core" ? "将清除该角色所有核心记忆，此操作无法恢复。" : "将清除该角色所有长期记忆，此操作无法恢复。"}
+                        message="将清除该角色全部记忆总结（长期记忆与核心档案），锚点不受影响。此操作无法恢复。"
                         icon={AlertCircle}
                         variant="danger"
                         confirmLabel="确认清除"
-                        onConfirm={() => {
-                            handleClearEntries(activeTab === "core" ? "core" : "long_term");
+                        onConfirm={async () => {
+                            await handleClearEntries("long_term");
+                            await handleClearEntries("core");
                             setConfirmClearAll(false);
                         }}
                         onCancel={() => setConfirmClearAll(false)}
@@ -1004,6 +2141,90 @@ export function MemoryBankPage({
 
         return (
             <div className="page-menu memory-settings-menu">
+                {/* 记忆进度：两级总结的覆盖情况 */}
+                {selectedCharId && (
+                    <>
+                        <p className="menu-group-desc mx-2">记忆进度</p>
+                        <div className="menu-group">
+                            <div className="menu-item mem-progress-item">
+                                <MemorySettingsIcon icon={FileText} color={BINDING_ACCENTS.memory} />
+                                <div className="menu-label-group">
+                                    <span className="menu-label">记忆总结</span>
+                                    <span className="menu-desc">{memoryProgress ? `共 ${memoryProgress.summaryCount} 次` : "统计中..."}</span>
+                                </div>
+                            </div>
+                            <div className="menu-item mem-progress-item">
+                                <MemorySettingsIcon icon={Zap} color={BINDING_ACCENTS.api} />
+                                <div className="menu-label-group">
+                                    <span className="menu-label">事件总结</span>
+                                    {memoryProgress ? (
+                                        <>
+                                            <span className="menu-desc">已总结：{formatProgressRange(memoryProgress.summarizedStart, memoryProgress.summarizedEnd)}</span>
+                                            <span className="menu-desc">
+                                                未总结：{memoryProgress.pendingCount > 0
+                                                    ? `${formatProgressRange(memoryProgress.pendingStart, memoryProgress.pendingEnd)}（${memoryProgress.pendingCount} 条）`
+                                                    : "无（已全部总结）"}
+                                            </span>
+                                        </>
+                                    ) : (
+                                        <span className="menu-desc">统计中...</span>
+                                    )}
+                                </div>
+                            </div>
+                            <div className="menu-item mem-progress-item">
+                                <MemorySettingsIcon icon={Brain} color={BINDING_ACCENTS.embedding} />
+                                <div className="menu-label-group">
+                                    <span className="menu-label">核心档案与锚点</span>
+                                    {memoryProgress ? (
+                                        memoryProgress.hasCore ? (
+                                            <>
+                                                <span className="menu-desc">
+                                                    已总结：{formatSummaryOrdinal(memoryProgress.coveredFrom, memoryProgress.coveredTo)}（截至 {formatMemoryTimestamp(memoryProgress.coveredUntil) ?? "—"}）
+                                                </span>
+                                                <span className="menu-desc">
+                                                    未总结：{memoryProgress.uncoveredFrom
+                                                        ? `${formatSummaryOrdinal(memoryProgress.uncoveredFrom, memoryProgress.uncoveredTo)}（${formatProgressRange(memoryProgress.uncoveredStart, memoryProgress.uncoveredEnd)}）`
+                                                        : "无（已全部总结）"}
+                                                </span>
+                                            </>
+                                        ) : (
+                                            <span className="menu-desc">尚未生成核心档案</span>
+                                        )
+                                    ) : (
+                                        <span className="menu-desc">统计中...</span>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    </>
+                )}
+                {/* 角色状态 */}
+                {selectedCharId && (
+                    <>
+                        <p className="menu-group-desc mx-2">角色状态</p>
+                        <div className="menu-group">
+                            <div className="menu-item">
+                                <MemorySettingsIcon icon={Heart} color={BINDING_ACCENTS.memory} />
+                                <div className="menu-label-group">
+                                    <span className="menu-label">依恋倾向</span>
+                                    <span className="menu-desc">影响「想念」出现的快慢；关闭后不再注入「此刻」，此刻情绪仍保留</span>
+                                </div>
+                                <div className="menu-right mem-attachment-options">
+                                    {(["clingy", "normal", "aloof", "off"] as AttachmentStyle[]).map(style => (
+                                        <button
+                                            key={style}
+                                            type="button"
+                                            className={`mem-attachment-option${attachmentStyle === style ? " is-active" : ""}`}
+                                            onClick={() => handleAttachmentStyleChange(style)}
+                                        >
+                                            {ATTACHMENT_STYLE_LABELS[style]}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                    </>
+                )}
                 {/* Manual summarize */}
                 {selectedCharId && (
                     <>
@@ -1012,25 +2233,27 @@ export function MemoryBankPage({
                             <div className="menu-item">
                                 <MemorySettingsIcon icon={Zap} color={BINDING_ACCENTS.memory} />
                                 <div className="menu-label-group">
-                                    <span className="menu-label">长期记忆手动总结</span>
-                                    <span className="menu-desc">将新产生的事件整理为长期记忆</span>
+                                    <span className="menu-label">记忆手动总结</span>
+                                    <span className="menu-desc">将新产生的事件整理为记忆</span>
                                 </div>
                                 <div className="menu-right">
                                     <button
                                         className="ui-btn ui-btn-outline py-1 px-3 ts-12"
-                                        onClick={() => setSummarizeRangeOpen(true)}
+                                        onClick={handleManualSummarize}
                                         disabled={summarizing}
                                     >
                                         <Zap size={12} className="mr-1" />
-                                        {summarizing ? "处理中..." : "总结"}
+                                        {summarizing
+                                            ? (summaryProgress ? `总结 ${summaryProgress.done}/${summaryProgress.total}` : "处理中...")
+                                            : "总结"}
                                     </button>
                                 </div>
                             </div>
                             <div className="menu-item">
                                 <MemorySettingsIcon icon={Brain} color={BINDING_ACCENTS.embedding} />
                                 <div className="menu-label-group">
-                                    <span className="menu-label">核心记忆手动总结</span>
-                                    <span className="menu-desc">将长期记忆整理为核心记忆</span>
+                                    <span className="menu-label">核心档案与锚点手动总结</span>
+                                    <span className="menu-desc">将记忆整理为核心档案与锚点</span>
                                 </div>
                                 <div className="menu-right">
                                     <button
@@ -1039,40 +2262,13 @@ export function MemoryBankPage({
                                         disabled={rebuildingCore}
                                     >
                                         <Archive size={12} className="mr-1" />
-                                        {rebuildingCore ? "处理中..." : "重建"}
+                                        {rebuildingCore
+                                            ? (coreRebuildProgress ? `更新 ${coreRebuildProgress.done}/${coreRebuildProgress.total}` : "处理中...")
+                                            : "总结"}
                                     </button>
                                 </div>
                             </div>
                         </div>
-
-                        {summarizeRangeOpen ? (
-                            <div className="modal-overlay modal-overlay-bottom" data-ui="modal" onClick={() => setSummarizeRangeOpen(false)}>
-                                <div className="modal-sheet" data-ui="modal-sheet" onClick={event => event.stopPropagation()}>
-                                    <div className="modal-header" data-ui="modal-header">
-                                        <button className="modal-header-btn modal-header-btn-muted" onClick={() => setSummarizeRangeOpen(false)}><X size={18} /></button>
-                                        <h3 className="modal-title">选择总结范围</h3>
-                                        <span style={{ width: 44 }} />
-                                    </div>
-                                    <div className="modal-body modal-body-tight" data-ui="modal-body">
-                                        <div className="menu-group">
-                                            {SUMMARIZE_RANGE_OPTIONS.map(option => (
-                                                <button
-                                                    key={String(option.value)}
-                                                    type="button"
-                                                    className="menu-item w-full text-left"
-                                                    onClick={() => void handleManualSummarize(option.value)}
-                                                >
-                                                    <div className="menu-label-group">
-                                                        <span className="menu-label">{option.label}</span>
-                                                        {option.desc ? <span className="menu-desc">{option.desc}</span> : null}
-                                                    </div>
-                                                </button>
-                                            ))}
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        ) : null}
                     </>
                 )}
 
@@ -1090,7 +2286,77 @@ export function MemoryBankPage({
                             <ChevronRight size={16} />
                         </div>
                     </button>
+                    <button type="button" className="menu-item" onClick={() => setOfflinePickerOpen(true)}>
+                        <MemorySettingsIcon icon={MessageCircle} color={BINDING_ACCENTS.memory} />
+                        <div className="menu-label-group">
+                            <span className="menu-label">线下记忆</span>
+                            <span className="menu-desc">线下内容以总结或原文进入上下文</span>
+                        </div>
+                        <div className="menu-right">
+                            <span className="menu-desc mr-1">
+                                {(config.offlineMemoryMode ?? "summary") === "raw"
+                                    ? `原文（最近 ${config.offlineMemoryRawTurns ?? 5} 轮）`
+                                    : "总结"}
+                            </span>
+                            <ChevronRight size={16} />
+                        </div>
+                    </button>
                 </div>
+
+                {offlinePickerOpen ? (
+                    <div className="modal-overlay modal-overlay-bottom" data-ui="modal" onClick={() => setOfflinePickerOpen(false)}>
+                        <div className="modal-sheet memory-source-sheet" data-ui="modal-sheet" onClick={event => event.stopPropagation()}>
+                            <div className="modal-header" data-ui="modal-header">
+                                <span style={{ width: 28 }} />
+                                <h3 className="modal-title">线下记忆</h3>
+                                <button className="modal-header-btn modal-header-btn-muted" onClick={() => setOfflinePickerOpen(false)}><X size={18} /></button>
+                            </div>
+                            <div className="modal-body modal-body-tight" data-ui="modal-body">
+                                <div className="memory-source-chips" style={{ "--chip-accent": BINDING_ACCENTS.memory } as CSSProperties}>
+                                    {(["summary", "raw"] as const).map(mode => {
+                                        const active = (config.offlineMemoryMode ?? "summary") === mode;
+                                        return (
+                                            <button
+                                                key={mode}
+                                                type="button"
+                                                className="memory-source-chip"
+                                                data-off={active ? undefined : ""}
+                                                aria-pressed={active}
+                                                onClick={() => {
+                                                    const next = { ...config, offlineMemoryMode: mode };
+                                                    setConfig(next);
+                                                    saveMemoryConfig(next);
+                                                }}
+                                            >
+                                                {mode === "summary" ? "总结" : "原文"}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                                <p className="menu-desc mx-2" style={{ marginTop: 10 }}>
+                                    总结更省注入量；原文保留完整细节，但占用更多上下文。
+                                </p>
+                                {(config.offlineMemoryMode ?? "summary") === "raw" ? (
+                                    <MemorySettingsNumberItem
+                                        icon={MessageCircle}
+                                        color={BINDING_ACCENTS.memory}
+                                        label="原文轮数"
+                                        desc="最近 N 轮使用原文，更早的仍用总结"
+                                        value={config.offlineMemoryRawTurns ?? 5}
+                                        min={1}
+                                        max={50}
+                                        step={1}
+                                        onChange={value => {
+                                            const next = { ...config, offlineMemoryRawTurns: value };
+                                            setConfig(next);
+                                            saveMemoryConfig(next);
+                                        }}
+                                    />
+                                ) : null}
+                            </div>
+                        </div>
+                    </div>
+                ) : null}
 
                 {sourcePickerOpen ? (
                     <div className="modal-overlay modal-overlay-bottom" data-ui="modal" onClick={() => setSourcePickerOpen(false)}>
@@ -1137,8 +2403,8 @@ export function MemoryBankPage({
                     <div className="menu-item">
                         <MemorySettingsIcon icon={Clock} color={BINDING_ACCENTS.memory} />
                         <div className="menu-label-group">
-                            <span className="menu-label">长期记忆自动总结</span>
-                            <span className="menu-desc">每隔一定条数自动将新事件整理为长期记忆</span>
+                            <span className="menu-label">记忆自动总结</span>
+                            <span className="menu-desc">每隔一定条数自动将新事件整理为记忆</span>
                         </div>
                         <div className="menu-right">
                             <Toggle checked={config.autoSummarizeEnabled ?? true} onChange={(v) => {
@@ -1148,11 +2414,33 @@ export function MemoryBankPage({
                             }} />
                         </div>
                     </div>
+                    <MemorySettingsNumberItem
+                        icon={Clock}
+                        color={BINDING_ACCENTS.api}
+                        label="记忆总结间隔"
+                        desc="每 N 天自动总结一次"
+                        value={config.summarizationIntervalDays ?? 1}
+                        min={1}
+                        max={30}
+                        step={1}
+                        onChange={saveInterval}
+                    />
+                    <MemorySettingsNumberItem
+                        icon={Clock}
+                        color={BINDING_ACCENTS.api}
+                        label="每日结束时间点"
+                        desc="该时间点前的事件算入前一天，跨过该时间才算新的一天"
+                        value={config.summarizationDayCutoffHour ?? 5}
+                        min={0}
+                        max={23}
+                        step={1}
+                        onChange={saveCutoffHour}
+                    />
                     <div className="menu-item">
                         <MemorySettingsIcon icon={Brain} color={BINDING_ACCENTS.embedding} />
                         <div className="menu-label-group">
-                            <span className="menu-label">核心记忆自动总结</span>
-                            <span className="menu-desc">每隔一定条数长期记忆，自动整理为核心记忆</span>
+                            <span className="menu-label">核心档案与锚点自动总结</span>
+                            <span className="menu-desc">每隔一定条数记忆，自动整理为核心档案与锚点</span>
                         </div>
                         <div className="menu-right">
                             <Toggle checked={config.autoBuildCoreEnabled ?? true} onChange={(v) => {
@@ -1162,11 +2450,22 @@ export function MemoryBankPage({
                             }} />
                         </div>
                     </div>
+                    <MemorySettingsNumberItem
+                        icon={Brain}
+                        color={BINDING_ACCENTS.embedding}
+                        label="核心档案与锚点总结间隔"
+                        desc="每累积 N 次记忆总结，更新一次核心档案与锚点；未满的次数留到下次累计"
+                        value={config.coreSummarizationInterval ?? 5}
+                        min={1}
+                        max={20}
+                        step={1}
+                        onChange={saveCoreInterval}
+                    />
                     <div className="menu-item">
                         <MemorySettingsIcon icon={Search} color={BINDING_ACCENTS.embedding} />
                         <div className="menu-label-group">
                             <span className="menu-label">向量召回</span>
-                            <span className="menu-desc">长期记忆超出预算时，通过 embedding 按相关性检索</span>
+                            <span className="menu-desc">记忆超出预算时，通过 embedding 按相关性检索</span>
                         </div>
                         <div className="menu-right">
                             <Toggle checked={config.vectorRecallEnabled ?? true} onChange={(v) => {
@@ -1178,10 +2477,10 @@ export function MemoryBankPage({
                     </div>
                 </div>
 
-                {/* Token budget sliders */}
+                {/* Token budget inputs */}
                 <p className="menu-group-desc mx-2">控制截断量</p>
                 <div className="menu-group">
-                    <MemorySettingsSliderItem
+                    <MemorySettingsNumberItem
                         icon={Users}
                         color={BINDING_ACCENTS.voice}
                         label="短期记忆+最近上下文"
@@ -1192,10 +2491,10 @@ export function MemoryBankPage({
                         step={MEMORY_TOKEN_BUDGET_STEP.shortTermTokenBudget}
                         onChange={value => saveBudget("shortTermTokenBudget", value)}
                     />
-                    <MemorySettingsSliderItem
+                    <MemorySettingsNumberItem
                         icon={Archive}
                         color={BINDING_ACCENTS.memory}
-                        label="长期记忆"
+                        label="记忆"
                         desc="总结记忆注入量"
                         value={config.longTermTokenBudget}
                         min={MEMORY_TOKEN_BUDGET_MIN.longTermTokenBudget}
@@ -1203,11 +2502,11 @@ export function MemoryBankPage({
                         step={MEMORY_TOKEN_BUDGET_STEP.longTermTokenBudget}
                         onChange={value => saveBudget("longTermTokenBudget", value)}
                     />
-                    <MemorySettingsSliderItem
+                    <MemorySettingsNumberItem
                         icon={Brain}
                         color={BINDING_ACCENTS.embedding}
-                        label="核心记忆"
-                        desc="高优先级里程碑注入量"
+                        label="核心档案与锚点"
+                        desc="锚点、此刻情绪与核心档案共用的注入量"
                         value={config.coreMemoryTokenBudget}
                         min={MEMORY_TOKEN_BUDGET_MIN.coreMemoryTokenBudget}
                         max={MEMORY_TOKEN_BUDGET_MAX}
@@ -1216,42 +2515,15 @@ export function MemoryBankPage({
                     />
                 </div>
 
-                {/* Summarization interval */}
-                <p className="menu-group-desc mx-2">自动总结间隔</p>
-                <div className="menu-group">
-                    <MemorySettingsSliderItem
-                        icon={Clock}
-                        color={BINDING_ACCENTS.api}
-                        label="总结间隔"
-                        desc="每 N 条事件自动触发总结"
-                        value={config.summarizationEventInterval ?? 50}
-                        min={10}
-                        max={200}
-                        step={10}
-                        onChange={saveInterval}
-                    />
-                    <MemorySettingsSliderItem
-                        icon={Brain}
-                        color={BINDING_ACCENTS.embedding}
-                        label="核心记忆总结间隔"
-                        desc="每 N 条长期记忆自动触发核心记忆总结"
-                        value={config.coreSummarizationInterval ?? 5}
-                        min={1}
-                        max={20}
-                        step={1}
-                        onChange={saveCoreInterval}
-                    />
-                </div>
-
                 {/* Summarization Prompt Editor */}
-                <p className="menu-group-desc mx-2">长期记忆提示词</p>
+                <p className="menu-group-desc mx-2">记忆提示词</p>
                 <div className="menu-group">
                     <div className="menu-item">
                         <MemorySettingsIcon icon={FileText} color={BINDING_ACCENTS.preset} />
                         <div className="menu-label-group">
-                            <span className="menu-label">长期记忆总结提示词</span>
+                            <span className="menu-label">记忆总结提示词</span>
                             <span className="menu-desc">
-                                变量：{"{{char}}"} 角色、{"{{earliest}}"} 起始时间、{"{{latest}}"} 结束时间、{"{{events}}"} 记录集合
+                                变量：{"{{char}}"} 角色、{"{{userName}}"} 用户称呼、{"{{earliest}}"} 起始时间、{"{{latest}}"} 结束时间、{"{{events}}"} 记录集合、{"{{existing}}"} 已有记忆候选
                             </span>
                         </div>
                         {!isDefault && (
@@ -1279,14 +2551,14 @@ export function MemoryBankPage({
                     </div>
                 </div>
 
-                <p className="menu-group-desc mx-2">核心记忆提示词</p>
+                <p className="menu-group-desc mx-2">核心档案提示词</p>
                 <div className="menu-group">
                     <div className="menu-item">
                         <MemorySettingsIcon icon={FileText} color={BINDING_ACCENTS.embedding} />
                         <div className="menu-label-group">
-                            <span className="menu-label">核心记忆总结提示词</span>
+                            <span className="menu-label">核心档案总结提示词</span>
                             <span className="menu-desc">
-                                变量：{"{{char}}"} 角色、{"{{earliest}}"} 起始时间、{"{{latest}}"} 结束时间、{"{{events}}"} 长期记忆集合
+                                变量：{"{{char}}"} 角色、{"{{userName}}"} 用户称呼、{"{{charProfile}}"} 角色人设、{"{{earliest}}"} 起始时间、{"{{latest}}"} 结束时间、{"{{currentCore}}"} 当前核心档案、{"{{events}}"} 新增记忆；锚点由程序从关系记忆自动提取，不使用此提示词
                             </span>
                         </div>
                         {!isCoreDefault && (
@@ -1308,7 +2580,7 @@ export function MemoryBankPage({
                                 onClick={handleSaveCorePrompt}
                                 className="ui-btn ui-btn-primary p-2.5 w-full"
                             >
-                                <Archive size={14} className="mr-1.5" /> 保存核心记忆提词配置
+                                <Archive size={14} className="mr-1.5" /> 保存核心档案提示词配置
                             </button>
                         )}
                     </div>

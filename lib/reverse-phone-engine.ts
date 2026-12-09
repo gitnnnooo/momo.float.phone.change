@@ -6,6 +6,7 @@ import { cleanStreamText } from "./stream-preview";
 import { throwIfAborted } from "./abort-utils";
 import { assertReverseScope } from "./reverse-phone-storage";
 import { loadMemoryEntriesByType } from "./memory-storage";
+import { resolveMemoryStatus } from "./memory-types";
 import type { LLMMessage } from "./llm-prompt-assembler";
 import { REVERSE_APPS } from "./reverse-phone-types";
 import type { BrowserEntry, ChatDecision, ReverseResult, ReverseScope, ReverseSession } from "./reverse-phone-types";
@@ -42,7 +43,10 @@ async function requestReverse(character: Character, scope: ReverseScope, instruc
   const config = loadApiConfigs().find(item => item.id === binding.apiConfigId);
   if (!config) throw new Error("请先为角色或查手机绑定文字API。");
   const preset = loadPresets().find(item => item.id === binding.presetId) ?? null;
-  const core = await loadMemoryEntriesByType(character.id, "core").catch(() => []);
+  const core = (await loadMemoryEntriesByType(character.id, "core").catch(() => []))
+    .filter(entry => resolveMemoryStatus(entry) === "active")
+    .sort((a, b) => String(b.updatedAt ?? b.createdAt).localeCompare(String(a.updatedAt ?? a.createdAt)))
+    .slice(0, 1);
   const books = loadWorldBooks().filter(book => binding.worldBookIds?.includes(book.id));
   throwIfAborted(signal); assertReverseScope(scope);
   let buffer = "";

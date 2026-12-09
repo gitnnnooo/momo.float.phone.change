@@ -5,7 +5,7 @@ import { kvGet, kvSet } from "@/lib/kv-db";
 const BASE = "/builtin-apps/anonymous-forum";
 const PRESETS_REV_KEY = "ai_phone_builtin_anonymous_forum_presets_rev_v1";
 /** 板块预设内容变化时改这里，启动时会重新写入「默认预设（内置）」 */
-const PRESETS_REV = "10-boards-quote-format-v1";
+const PRESETS_REV = "11-board-length-limit-v1";
 const FALLBACK_ID = "builtin.anonymous.forum";
 
 let inflight: Promise<void> | null = null;

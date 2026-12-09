@@ -32,6 +32,8 @@ import { useDiaryPaperFont } from "./use-diary-paper-font";
 type DiaryEntriesAppProps = {
   onBack: () => void;
   onNotice?: (message: string) => void;
+  /** 进入某篇日记的整页阅读时通知外层隐藏底栏。 */
+  onReadingChange?: (reading: boolean) => void;
 };
 
 type DiaryBook = {
@@ -113,14 +115,15 @@ function DiaryWritingStatus({ label = "写入中" }: { label?: string }) {
   );
 }
 
-export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
+export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntriesAppProps) {
   const [entries, setEntries] = useState<DiaryEntry[]>([]);
   const [characters, setCharacters] = useState<Character[]>([]);
   const [settings, setSettings] = useState<DiaryEntryTimerSettings>(() => loadDiaryEntryTimerSettings());
   const [timerSettingsOpen, setTimerSettingsOpen] = useState(false);
   const [writePanelOpen, setWritePanelOpen] = useState(false);
   const [fontPanelOpen, setFontPanelOpen] = useState(false);
-  const [activeEntry, setActiveEntry] = useState<DiaryEntry | null>(null);
+  const [bookView, setBookView] = useState<"read" | "index">("read");
+  const [readerIndex, setReaderIndex] = useState(0);
   const [deleteCandidateEntry, setDeleteCandidateEntry] = useState<DiaryEntry | null>(null);
   const [activeCharacterId, setActiveCharacterId] = useState<string | null>(null);
   const [localGeneratingIds, setGeneratingCharacterIds] = useState<string[]>([]);
@@ -143,6 +146,7 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
   const entryDragClickSuppressTimerRef = useRef<number | null>(null);
   const entryDragScrollLockRef = useRef<DiaryEntryDragScrollLock | null>(null);
   const entryDragTouchMoveBlockerRef = useRef<((event: globalThis.TouchEvent) => void) | null>(null);
+  const readerTouchStartXRef = useRef<number | null>(null);
 
   const notify = useCallback((message: string) => {
     onNotice?.(message);
@@ -215,7 +219,6 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
 
   const deleteEntry = useCallback((entry: DiaryEntry) => {
     deleteDiaryEntry(entry.id);
-    setActiveEntry(current => current?.id === entry.id ? null : current);
     setDeleteCandidateEntry(current => current?.id === entry.id ? null : current);
     refreshEntries();
     notify(`已删除 ${entry.characterName} 的日记。`);
@@ -569,8 +572,15 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
     () => (activeCharacterId ? books.find(book => book.characterId === activeCharacterId) ?? null : null),
     [activeCharacterId, books],
   );
+  const readerPosition = activeBook ? Math.min(Math.max(readerIndex, 0), Math.max(0, activeBook.entries.length - 1)) : 0;
+  const readerEntry = activeBook?.entries[readerPosition] ?? null;
+  const readingActive = Boolean(activeBook && bookView === "read" && readerEntry);
+  useEffect(() => {
+    onReadingChange?.(readingActive);
+  }, [onReadingChange, readingActive]);
+  useEffect(() => () => onReadingChange?.(false), [onReadingChange]);
   useMascotScene("diary", activeBook ? `角色日记 · ${characters.find(character => character.id === activeBook.characterId)?.name || "角色"}` : "角色日记", {
-    characterId: activeBook?.characterId || "", entryId: activeEntry?.id || "",
+    characterId: activeBook?.characterId || "", entryId: readerEntry?.id || "",
   });
   const activeBookBusy = Boolean(activeBook && generatingCharacterIds.includes(activeBook.characterId));
 
@@ -603,6 +613,17 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
           onChange={handleDiaryFontUpload}
         />
         <span className="diary-entry-header-actions">
+          {activeBook ? (
+            <button
+              type="button"
+              className="note-wall-menu-btn diary-view-toggle"
+              onClick={() => setBookView(view => (view === "read" ? "index" : "read"))}
+              aria-label={bookView === "read" ? "查看目录" : "返回阅读"}
+              title={bookView === "read" ? "查看目录" : "返回阅读"}
+            >
+              <span>{bookView === "read" ? "目录" : "阅读"}</span>
+            </button>
+          ) : null}
           <button
             type="button"
             className="note-wall-menu-btn diary-font-upload-btn"
@@ -627,28 +648,75 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
             <button type="button" onClick={() => setWritePanelOpen(true)}>让TA写一篇</button>
           </div>
         ) : activeBook ? (
-          <div className="diary-entry-list">
-            {activeBook.entries.map(entry => (
-              <DiaryEntryCard
-                key={entry.id}
-                entry={entry}
-                isDragSource={entryDrag?.entry.id === entry.id}
-                onPointerDown={(event) => handleEntryPointerDown(event, entry)}
-                onPointerMove={handleEntryPointerMove}
-                onPointerUp={handleEntryPointerUp}
-                onPointerCancel={handleEntryPointerCancel}
-                onPointerLeave={handleEntryPointerLeave}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  if (entryDragClickSuppressedRef.current) {
-                    event.preventDefault();
-                    return;
-                  }
-                  setActiveEntry(entry);
-                }}
-              />
-            ))}
-          </div>
+          bookView === "read" && readerEntry ? (
+            <div
+              className="diary-reader"
+              onTouchStart={(event) => {
+                readerTouchStartXRef.current = event.touches[0]?.clientX ?? null;
+              }}
+              onTouchEnd={(event) => {
+                const startX = readerTouchStartXRef.current;
+                readerTouchStartXRef.current = null;
+                const endX = event.changedTouches[0]?.clientX;
+                if (startX == null || endX == null) return;
+                const dx = endX - startX;
+                if (Math.abs(dx) < 56) return;
+                const max = activeBook.entries.length - 1;
+                setReaderIndex(index => dx > 0 ? Math.max(0, index - 1) : Math.min(max, index + 1));
+              }}
+            >
+              <article className="diary-reader-paper" key={readerEntry.id}>
+                <div className="diary-reader-scroll">
+                  <header>
+                    <span className="diary-reader-date">{formatEntryTime(readerEntry.createdAt)}</span>
+                    <h2>{readerEntry.title}</h2>
+                  </header>
+                  <div className="diary-entry-blocks">
+                    {readerEntry.blocks.map((block, index) => (
+                      <DiaryBlockView key={`${block.type}-${index}`} block={block} />
+                    ))}
+                  </div>
+                  <footer className="diary-reader-foot">
+                    <span>{readerEntry.characterName}</span>
+                    <button
+                      type="button"
+                      className="diary-reader-delete"
+                      aria-label="删除这篇日记"
+                      title="删除这篇日记"
+                      onClick={() => setDeleteCandidateEntry(readerEntry)}
+                    >
+                      <Trash2 size={15} strokeWidth={1.8} />
+                    </button>
+                  </footer>
+                </div>
+              </article>
+              <p className="diary-reader-progress">第 {readerPosition + 1} / {activeBook.entries.length} 篇 · 左右滑动翻页</p>
+            </div>
+          ) : (
+            <div className="diary-entry-list">
+              {activeBook.entries.map((entry, index) => (
+                <DiaryEntryCard
+                  key={entry.id}
+                  entry={entry}
+                  isDragSource={entryDrag?.entry.id === entry.id}
+                  onPointerDown={(event) => handleEntryPointerDown(event, entry)}
+                  onPointerMove={handleEntryPointerMove}
+                  onPointerUp={handleEntryPointerUp}
+                  onPointerCancel={handleEntryPointerCancel}
+                  onPointerLeave={handleEntryPointerLeave}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (entryDragClickSuppressedRef.current) {
+                      event.preventDefault();
+                      return;
+                    }
+                    setReaderIndex(index);
+                    setBookView("read");
+                  }}
+                />
+              ))}
+            </div>
+          )
         ) : (
           <div className="diary-shelf">
             {[0, 1].map(column => (
@@ -658,7 +726,11 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
                     key={book.characterId}
                     book={book}
                     busy={generatingCharacterIds.includes(book.characterId)}
-                    onOpen={() => setActiveCharacterId(book.characterId)}
+                    onOpen={() => {
+                      setActiveCharacterId(book.characterId);
+                      setBookView("read");
+                      setReaderIndex(0);
+                    }}
                   />
                 ))}
               </div>
@@ -667,24 +739,17 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
         )}
       </main>
 
-      {entries.length > 0 ? (
-        activeBook ? (
-          <button
-            type="button"
-            className="diary-entry-write-btn"
-            disabled={activeBookBusy}
-            aria-busy={activeBookBusy}
-            onClick={() => generateForCharacters([activeBook.characterId])}
-          >
-            <WandSparkles size={18} strokeWidth={1.7} />
-            {activeBookBusy ? <DiaryWritingStatus /> : <span>让TA写</span>}
-          </button>
-        ) : (
-          <button type="button" className="diary-entry-write-btn" onClick={() => setWritePanelOpen(true)}>
-            <WandSparkles size={18} strokeWidth={1.7} />
-            <span>让TA写</span>
-          </button>
-        )
+      {entries.length > 0 && activeBook ? (
+        <button
+          type="button"
+          className="diary-entry-write-btn"
+          disabled={activeBookBusy}
+          aria-busy={activeBookBusy}
+          onClick={() => generateForCharacters([activeBook.characterId])}
+        >
+          <WandSparkles size={18} strokeWidth={1.7} />
+          {activeBookBusy ? <DiaryWritingStatus /> : <span>让TA写</span>}
+        </button>
       ) : null}
 
       {timerSettingsOpen ? (
@@ -715,10 +780,6 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
           onReset={handleDiaryFontReset}
           onClose={() => setFontPanelOpen(false)}
         />
-      ) : null}
-
-      {activeEntry ? (
-        <DiaryEntryDetail entry={activeEntry} onClose={() => setActiveEntry(null)} />
       ) : null}
 
       {deleteCandidateEntry ? (
@@ -1093,44 +1154,6 @@ function CharacterAvatarGrid({ characters, selectedIds, busyIds, disabled, onTog
           </button>
         );
       })}
-    </div>
-  );
-}
-
-function DiaryEntryDetail({ entry, onClose }: { entry: DiaryEntry; onClose: () => void }) {
-  const markers = getEntryMarkers(entry);
-  return (
-    <div className="nw-modal-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
-      <article className="diary-entry-detail-paper" onClick={(event) => event.stopPropagation()}>
-        <span className="diary-entry-paper-clip" aria-hidden="true">
-          <span />
-        </span>
-        <div className="diary-entry-detail-scroll">
-          <header>
-            <div>
-              <span>日记详情</span>
-              <h2>{entry.title}</h2>
-            </div>
-            <div className="diary-entry-detail-top">
-              <button type="button" onClick={onClose}>关闭</button>
-              {markers.length > 0 ? (
-                <span className="diary-entry-detail-markers">
-                  {markers.map(marker => <span key={marker} className="diary-entry-marker">{marker}</span>)}
-                </span>
-              ) : null}
-            </div>
-          </header>
-          <div className="diary-entry-blocks">
-            {entry.blocks.map((block, index) => (
-              <DiaryBlockView key={`${block.type}-${index}`} block={block} />
-            ))}
-          </div>
-          <footer className="diary-entry-detail-signature">
-            <span>{entry.characterName}</span>
-            <time>{formatEntryTime(entry.createdAt)}</time>
-          </footer>
-        </div>
-      </article>
     </div>
   );
 }

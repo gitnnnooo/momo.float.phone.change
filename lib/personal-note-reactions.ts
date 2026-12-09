@@ -4,6 +4,7 @@ import { loadCharacters } from "./character-storage";
 import { createOrGetSession, hydrateChatStorage, pushChatMessage, type ChatMessage } from "./chat-storage";
 import { loadMomentShareContacts } from "./moment-chat-share";
 import { loadMemoryEntriesByType } from "./memory-storage";
+import { resolveMemoryStatus } from "./memory-types";
 import { loadPersonalNotes, type PersonalNote } from "./personal-notes-storage";
 import { loadApiConfigs, loadBindingConfig, loadPresets, resolveBinding, resolveUserIdentity } from "./settings-storage";
 import { importShortMemories, loadManualShortMemories, persistShortMemoryChanges } from "./short-term-memory-records";
@@ -89,7 +90,10 @@ export async function generatePersonalNoteReaction(
   const preset = loadPresets().find(item => item.id === slot.presetId) ?? null;
   const documents = notes.map(formatPersonalNote).join("\n\n");
   if (documents.length > 32_000) throw new Error("所选手记超过 32000 字，请分批生成。");
-  const memories = await loadMemoryEntriesByType(character.id, "core").catch(() => []);
+  const memories = (await loadMemoryEntriesByType(character.id, "core").catch(() => []))
+    .filter(entry => resolveMemoryStatus(entry) === "active")
+    .sort((a, b) => String(b.updatedAt ?? b.createdAt).localeCompare(String(a.updatedAt ?? a.createdAt)))
+    .slice(0, 1);
   throwIfAborted(signal);
   const core = memories.map(item => item.content).join("\n").slice(0, 3000);
   const userName = resolveUserIdentity()?.name || "用户";

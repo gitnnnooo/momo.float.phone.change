@@ -2162,6 +2162,35 @@
   line-height: 1;
 }
 
+/* 线下回复朗读按钮 */
+.chat-offline-voice-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  margin-left: 3px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--c-icon);
+  opacity: 0.8;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.chat-offline-voice-btn:disabled {
+  cursor: default;
+}
+
+.chat-offline-voice-btn[data-playing="true"] {
+  opacity: 1;
+}
+
+.chat-offline-voice-spin {
+  animation: chat-generated-image-spin 0.8s linear infinite;
+}
+
 /* 普通模式下为头像列占位；轻角模式没有头像列，图标直接贴齐气泡左边 */
 .chat-reasoning-spacer {
   width: 40px;

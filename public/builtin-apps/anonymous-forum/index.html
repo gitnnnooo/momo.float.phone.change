@@ -2492,6 +2492,30 @@
     return { title: title, photoQuery: photoQuery, floors: floors };
   }
 
+  // 字数兜底：除「光影捕手」「直播现场」外，主帖正文超过 500 字时按句截断
+  var POST_TEXT_LIMIT = 500;
+  function boardNeedsPostLengthLimit(board) {
+    return board !== "shadow" && board !== "live";
+  }
+  function clampPostText(text) {
+    var s = String(text || "").trim();
+    if (s.length <= POST_TEXT_LIMIT) return s;
+    var cut = s.slice(0, POST_TEXT_LIMIT);
+    var idx = Math.max(
+      cut.lastIndexOf("。"), cut.lastIndexOf("！"), cut.lastIndexOf("？"),
+      cut.lastIndexOf("…"), cut.lastIndexOf("\n")
+    );
+    if (idx > POST_TEXT_LIMIT * 0.6) cut = cut.slice(0, idx + 1);
+    return cut.replace(/[。！？…\s]+$/, "") + "…";
+  }
+  function applyMainPostLengthLimit(parsed, board) {
+    if (!parsed || !boardNeedsPostLengthLimit(board) || !parsed.floors) return parsed;
+    parsed.floors.forEach(function (f) {
+      if (f.who === "op") f.text = clampPostText(f.text);
+    });
+    return parsed;
+  }
+
   function getPhotoModeLabel(cfg) {
     return photoCfgLabel(cfg || getPhotoCfg());
   }
@@ -4260,6 +4284,9 @@
         "   【细节还原规则】必须完整提炼并涵盖 1 楼正文里出现的全部关键视觉要素：镜头视角与取景部位（如局部特写/俯拍/背影/对镜剪影/自拍/静物，若正文拍的是肩背、颈侧、腰臀、腿部、手腕指节或物件，必须明确写出对应局部构图与姿势，严禁笼统写成人物全身或露脸照）、具体衣着动作、皮肤或物品上的特殊痕迹细节（如颜料点、红印、水渍等）、随身物件（如垂落的耳机线等）、具体环境与光源（如遮光帘内唯一手机屏幕微光）。严禁只写十几字的粗略概括！" + shadowPhotoExtra + "\n" +
         "   【人物规则】画面中如出现人物或身体局部，必须写出该角色的【真实姓名】与【性别】；禁止使用“男生”“女生”“他”“年轻人”等泛指代词；禁止凭空捏造帖子中没有的无关人物。帖子内容若没有具体人物出场，就写纯景或静物，不要加人。";
     }
+    var lengthRule = (p.board === "shadow" || p.board === "live")
+      ? ""
+      : "\n【字数硬限制】主帖（1楼正文）不超过 500 字（含标点），标题不超过 30 字；每层回帖保持简短，不要写成段落小作文。超过上限必须删减后再输出，禁止用换行拆段、重复排比凑字数。";
     var formatContract =
       "【必须严格遵守的排版与输出协议】：\n" +
       "1. 第一行必须输出：@标题 帖子标题（若标题为外语，格式为：@标题 外语标题|中文翻译）\n" +
@@ -4268,7 +4295,7 @@
       "   紧跟着换行写主帖内容（若主帖正文为外语，同样必须按“外语|中文翻译”附上中文翻译，不可漏翻）。\n" +
       "3. 随后的回帖网友楼层依次使用：\n" +
       "   @楼 谁=路人 赞=45 引用=X（引用某楼时把「引用=楼层号」写在 @楼 同一行，如 @6楼 谁=路人 赞=45 引用=3；不引用时省略；绝对不要另起一行写 引用=X）\n" +
-      "4. 请一口气连续生成 1 楼（楼主首帖）至 10~12 楼左右的真实生动跟帖互动！" + photoRule;
+      "4. 请一口气连续生成 1 楼（楼主首帖）至 10~12 楼左右的真实生动跟帖互动！" + photoRule + lengthRule;
 
     return "当前处于论坛的「" + bName + "」板块。\n" + boardSpecificRule + "\n" + pCast + "\n" + theme + "\n" + formatContract + freeBoardNudge(p);
   }
@@ -4345,6 +4372,9 @@
   function continueInstruction() {
     if (current.type === "forum") {
       var next = (current.floors.length ? current.floors[current.floors.length - 1].n : 0) + 1;
+      var contLengthRule = (current.board === "shadow" || current.board === "live")
+        ? ""
+        : "\n【字数】每层回帖保持简短，不要写成段落小作文。";
       if (current.isUserPost) {
         var relNames = (current.charNames || []).filter(function (n) { return n && n !== "纯路人"; });
         var relGuide = relNames.length
@@ -4352,7 +4382,7 @@
           : "";
         return "继续更新这个帖子：从第" + next + "楼开始，再生成8~12层楼，推进帖子的讨论进展（网友追问、神评、站队、新视角或关联角色发言）。" + relGuide + "\n" +
           "【严禁越权规则】：这个帖子是User本人发的，User才是楼主！你绝对不准生成【谁=楼主】的楼层，也绝对不准以楼主口吻自述或代替User发言！所有生成的楼层必须全部使用【谁=路人】！\n" +
-          "每层楼以 @楼 谁=路人 赞=45 开头，换行写正文；引用某楼时把「引用=楼层号」写在 @楼 同一行（如 @6楼 谁=路人 赞=45 引用=3），绝对不要另起一行写 引用=X。";
+          "每层楼以 @楼 谁=路人 赞=45 开头，换行写正文；引用某楼时把「引用=楼层号」写在 @楼 同一行（如 @6楼 谁=路人 赞=45 引用=3），绝对不要另起一行写 引用=X。" + contLengthRule;
       }
       var contBoard = BOARD_CONFIG[current.board] || null;
       var contBoardRule = (contBoard && contBoard.prompt && !contBoard.freeForum)
@@ -4366,7 +4396,7 @@
       }
       return "继续更新这个帖子：从第" + next + "楼开始，再生成8~12层楼，推进帖子的进展（楼主回复、新展开、反转或网友互动）。" + contBoardRule + "\n" +
         "【严禁越权规则】：你只能生成【谁=路人】或【谁=楼主】的楼层！绝对不准代替User本人回复！\n" +
-        "每层楼以 @楼 谁=路人 赞=45（楼主用 谁=楼主）开头，换行写正文。";
+        "每层楼以 @楼 谁=路人 赞=45（楼主用 谁=楼主）开头，换行写正文。" + contLengthRule;
     }
     return "继续往下翻这段聊天记录：再生成15~25条消息，自然衔接前文。";
   }
@@ -4434,11 +4464,14 @@
       if (current.type === "forum") {
         var start = startN;
         var parsed = parseForum(text, start);
+        applyMainPostLengthLimit(parsed, current.board);
         if (parsed.title && !current.title) current.title = parsed.title;
         if (parsed.photoQuery) parsedPhotoQuery = parsed.photoQuery;
         if (!parsed.floors.length) {
           toast("格式微调，已保留原文");
-          parsed.floors = [{ n: start, who: "crowd", like: "", quote: 0, text: text.trim() }];
+          var fallbackText = text.trim();
+          if (start === 1 && boardNeedsPostLengthLimit(current.board)) fallbackText = clampPostText(fallbackText);
+          parsed.floors = [{ n: start, who: "crowd", like: "", quote: 0, text: fallbackText }];
         }
         if (current.isUserPost) {
           parsed.floors.forEach(function (f) { f.who = "crowd"; });
@@ -5014,9 +5047,12 @@
         var text = (result && result.text) || "";
         if (!text.trim()) throw new Error("AI 返回为空");
         var parsed = parseForum(text, 1);
+        applyMainPostLengthLimit(parsed, postRecord.board);
         if (parsed.title) postRecord.title = parsed.title;
         if (!parsed.floors.length) {
-          parsed.floors = [{ n: 1, who: "op", like: "", quote: 0, text: text.trim() }];
+          var fallbackPostText = text.trim();
+          if (boardNeedsPostLengthLimit(postRecord.board)) fallbackPostText = clampPostText(fallbackPostText);
+          parsed.floors = [{ n: 1, who: "op", like: "", quote: 0, text: fallbackPostText }];
         }
         postRecord.floors = parsed.floors;
         postRecord.turns = [
