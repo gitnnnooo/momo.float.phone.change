@@ -7,9 +7,8 @@ import { getMemoryEventSourceTag, MEMORY_SOURCE_TAG_ORDER, MemoryTimeline } from
 import { Toggle } from "@/components/ui/form";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
-import type { AnchorEntry, AttachmentStyle, MemoryCategory, MemoryEntry, MemoryConfig } from "@/lib/memory-types";
+import type { AnchorEntry, MemoryCategory, MemoryEntry, MemoryConfig } from "@/lib/memory-types";
 import {
-    ATTACHMENT_STYLE_LABELS,
     DEFAULT_CORE_MEMORY_PROMPT,
     DEFAULT_SUMMARIZATION_PROMPT,
     MEMORY_CATEGORY_LABELS,
@@ -19,8 +18,6 @@ import {
 import {
     loadMemoryConfig,
     saveMemoryConfig,
-    loadAttachmentStyle,
-    saveAttachmentStyle,
     loadMemoryEntriesByType,
     saveMemoryEntry,
     deleteMemoryEntry,
@@ -432,6 +429,10 @@ type Props = {
     onFilterOpenChange?: (open: boolean) => void;
     onFilterStateChange?: (state: { visible: boolean; activeCount: number; bulkDeleteVisible: boolean; bulkSelecting: boolean }) => void;
     bulkDeleteRequest?: number;
+    /** 注册页面内部的返回拦截：先关闭类别详情等子视图，再交给外层返回。 */
+    onBackInterceptor?: (handler: (() => boolean) | null) => void;
+    /** 通知外层当前是否处于类别详情等内部子视图。 */
+    onSubViewChange?: (open: boolean) => void;
 };
 
 /** 保证至少有一份当前核心档案：最新一份被删除时，自动启用剩下最新的一份。 */
@@ -466,6 +467,8 @@ export function MemoryBankPage({
     onFilterOpenChange,
     onFilterStateChange,
     bulkDeleteRequest = 0,
+    onBackInterceptor,
+    onSubViewChange,
 }: Props) {
     const [config, setConfig] = useState<MemoryConfig>(loadMemoryConfig);
     const [characters, setCharacters] = useState<CharacterMemoryInfo[]>([]);
@@ -492,7 +495,6 @@ export function MemoryBankPage({
     const [savingMemory, setSavingMemory] = useState(false);
     const [anchors, setAnchors] = useState<AnchorEntry[]>([]);
     const [memoryProgress, setMemoryProgress] = useState<MemoryProgress | null>(null);
-    const [attachmentStyle, setAttachmentStyle] = useState<AttachmentStyle>("off");
     const [anchorEditor, setAnchorEditor] = useState<AnchorEditorState | null>(null);
     const [anchorMenuId, setAnchorMenuId] = useState<string | null>(null);
     const [savingAnchor, setSavingAnchor] = useState(false);
@@ -508,6 +510,24 @@ export function MemoryBankPage({
     const [search, setSearch] = useState("");
     const [repairOpen, setRepairOpen] = useState(false);
     useEffect(() => { setRepairOpen(false); }, [view, selectedCharId, activeTab]);
+    // 类别详情/锚点详情是页面内部子视图：返回时先退回类别卡片页，而不是直接回角色列表。
+    useEffect(() => {
+        if (!onBackInterceptor) return;
+        onBackInterceptor(() => {
+            if (view !== "detail" || !categoryView) return false;
+            setCategoryView(null);
+            setExpandedId(null);
+            setEntryMenuId(null);
+            setAnchorMenuId(null);
+            return true;
+        });
+        return () => onBackInterceptor(null);
+    }, [view, categoryView, onBackInterceptor]);
+    // 类别详情/锚点详情打开时，外层标题栏让位给子视图自己的头部。
+    useEffect(() => {
+        onSubViewChange?.(view === "detail" && Boolean(categoryView));
+        return () => onSubViewChange?.(false);
+    }, [view, categoryView, onSubViewChange]);
     const query = useDeferredValue(search.trim().toLocaleLowerCase());
     const detailRequest = useRef(0);
     const progressRequest = useRef(0);
@@ -656,11 +676,6 @@ export function MemoryBankPage({
         return () => { detailRequest.current++; };
     }, [view, selectedCharId, loadDetailData]);
 
-    // Load per-character attachment style for the settings page.
-    useEffect(() => {
-        setAttachmentStyle(selectedCharId ? loadAttachmentStyle(selectedCharId) : "off");
-    }, [selectedCharId, view]);
-
     const loadMemoryProgress = useCallback(async (charId: string) => {
         const request = ++progressRequest.current;
         try {
@@ -760,12 +775,6 @@ export function MemoryBankPage({
         }
         void loadMemoryProgress(selectedCharId);
     }, [view, selectedCharId, loadMemoryProgress]);
-
-    const handleAttachmentStyleChange = (style: AttachmentStyle) => {
-        if (!selectedCharId) return;
-        saveAttachmentStyle(selectedCharId, style);
-        setAttachmentStyle(style);
-    };
 
     // Reset editing prompt when leaving settings
     useEffect(() => {
@@ -1253,23 +1262,6 @@ export function MemoryBankPage({
         if (type === "long_term" && categoryView === "anchor") {
             return (
                 <>
-                    <div className="mem-detail-head">
-                        <button
-                            className="mem-back-btn"
-                            title="返回记忆总结"
-                            aria-label="返回记忆总结"
-                            onClick={() => {
-                                setCategoryView(null);
-                                setExpandedId(null);
-                                setEntryMenuId(null);
-                                setAnchorMenuId(null);
-                            }}
-                        >
-                            <ChevronLeft size={20} />
-                        </button>
-                        <span className="mem-detail-title">锚点</span>
-                        <span className="mem-group-count">{anchors.length}</span>
-                    </div>
                     <div className="mem-filter-bar">
                         <span className="mem-anchor-sub">始终注入 · 不衰减 · 手写与核心档案自动提取</span>
                     </div>
@@ -1587,30 +1579,8 @@ export function MemoryBankPage({
                 : categoryView
                     ? MEMORY_CATEGORY_LABELS[categoryView]
                     : label;
-        const detailCatClass = categoryView === "core" ? "cat-core" : categoryView ? `cat-${categoryView}` : "";
-
         return (
             <>
-                {type === "long_term" && categoryView && (
-                    <div className="mem-detail-head">
-                        <button
-                            className="mem-back-btn"
-                            title="返回全部类别"
-                            aria-label="返回全部类别"
-                            onClick={() => {
-                                setCategoryView(null);
-                                setExpandedId(null);
-                                setEntryMenuId(null);
-                            }}
-                        >
-                            <ChevronLeft size={20} />
-                        </button>
-                        <span className={`mem-detail-title ${detailCatClass}`}>
-                            {detailTitle}
-                        </span>
-                        <span className="mem-group-count">{visibleEntries.length}</span>
-                    </div>
-                )}
                 <div className="mem-filter-bar">
                     <span className="mem-anchor-sub">
                         {isCoreView ? "保留最近 5 份，仅最新一份注入上下文" : "按事件时间从新到旧"}
@@ -1660,6 +1630,44 @@ export function MemoryBankPage({
             : takeNewestTimeline(sharedMemoryMatches, sharedVisibleCount);
         return (
             <div className="flex flex-col absolute inset-0 overflow-hidden" style={{ padding: "0 16px" }}>
+                {/* 类别详情：标题栏放在最上方，搜索与列表在下方 */}
+                {activeTab === "long" && categoryView && (() => {
+                    const isCore = categoryView === "core";
+                    const isAnchor = categoryView === "anchor";
+                    const title = isCore ? "核心档案" : isAnchor ? "锚点" : MEMORY_CATEGORY_LABELS[categoryView];
+                    const catClass = isCore ? "cat-core" : isAnchor ? "cat-anchor" : `cat-${categoryView}`;
+                    const count = isAnchor
+                        ? anchors.length
+                        : (isCore ? coreEntries : longTermEntries.filter(entry => resolveMemoryCategory(entry) === categoryView
+                            && (resolveMemoryStatus(entry) === "active"
+                                || (resolveMemoryStatus(entry) === "resolved" && categoryView === "todo"))))
+                            .filter(entry => matchesSearch([
+                                entry.content,
+                                isCore ? "核心档案" : "长期记忆",
+                                MEMORY_CATEGORY_LABELS[resolveMemoryCategory(entry)],
+                                (entry.descriptors ?? []).join(" "),
+                            ].join(" ")))
+                            .length;
+                    return (
+                        <div className="mem-detail-head mem-detail-head-top">
+                            <button
+                                className="mem-back-btn"
+                                title="返回全部类别"
+                                aria-label="返回全部类别"
+                                onClick={() => {
+                                    setCategoryView(null);
+                                    setExpandedId(null);
+                                    setEntryMenuId(null);
+                                    setAnchorMenuId(null);
+                                }}
+                            >
+                                <ChevronLeft size={20} />
+                            </button>
+                            <span className={`mem-detail-title ${catClass}`}>{title}</span>
+                            <span className="mem-group-count">{count}</span>
+                        </div>
+                    );
+                })()}
                 <div className="memory-search-actions"><input className="ui-input" type="search" aria-label="搜索记忆" placeholder="搜索标签、内容、昵称…" value={search} onChange={event => setSearch(event.target.value)} />
                     {activeTab === "long" && (
                         <div className="mem-top-actions">
@@ -2198,33 +2206,6 @@ export function MemoryBankPage({
                         </div>
                     </>
                 )}
-                {/* 角色状态 */}
-                {selectedCharId && (
-                    <>
-                        <p className="menu-group-desc mx-2">角色状态</p>
-                        <div className="menu-group">
-                            <div className="menu-item">
-                                <MemorySettingsIcon icon={Heart} color={BINDING_ACCENTS.memory} />
-                                <div className="menu-label-group">
-                                    <span className="menu-label">依恋倾向</span>
-                                    <span className="menu-desc">影响「想念」出现的快慢；关闭后不再注入「此刻」，此刻情绪仍保留</span>
-                                </div>
-                                <div className="menu-right mem-attachment-options">
-                                    {(["clingy", "normal", "aloof", "off"] as AttachmentStyle[]).map(style => (
-                                        <button
-                                            key={style}
-                                            type="button"
-                                            className={`mem-attachment-option${attachmentStyle === style ? " is-active" : ""}`}
-                                            onClick={() => handleAttachmentStyleChange(style)}
-                                        >
-                                            {ATTACHMENT_STYLE_LABELS[style]}
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-                        </div>
-                    </>
-                )}
                 {/* Manual summarize */}
                 {selectedCharId && (
                     <>
@@ -2506,7 +2487,7 @@ export function MemoryBankPage({
                         icon={Brain}
                         color={BINDING_ACCENTS.embedding}
                         label="核心档案与锚点"
-                        desc="锚点、此刻情绪与核心档案共用的注入量"
+                        desc="锚点与核心档案共用的注入量"
                         value={config.coreMemoryTokenBudget}
                         min={MEMORY_TOKEN_BUDGET_MIN.coreMemoryTokenBudget}
                         max={MEMORY_TOKEN_BUDGET_MAX}

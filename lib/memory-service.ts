@@ -1,11 +1,10 @@
 // lib/memory-service.ts
 // High-level memory orchestration: retrieval, layered recall, decay scoring, opening surfacing.
 
-import type { AnchorEntry, AttachmentStyle, MemoryCategory, MemoryConfig, MemoryEntry } from "./memory-types";
+import type { AnchorEntry, MemoryCategory, MemoryConfig, MemoryEntry } from "./memory-types";
 import { resolveMemoryCategory, resolveMemoryStatus } from "./memory-types";
 import {
     loadAnchors,
-    loadAttachmentStyle,
     loadMemoryEntriesByType,
     updateMemoryEmbedding,
     isMemoryInCooldown,
@@ -13,7 +12,6 @@ import {
     getMemorySurfaceCount,
     MEMORY_DIGESTED_SURFACE_COUNT,
 } from "./memory-storage";
-import { loadChatMessages, loadChatSessions } from "./chat-storage";
 import { computeEmotionIntensity, computeMemoryDecay, computeMemoryFreshness } from "./memory-decay";
 import { resolveAuxiliaryApiConfig } from "./settings-storage";
 import { generateEmbedding, resolveEmbeddingModel, cosineSimilarity, keywordOverlapRatio } from "./memory-embedding";
@@ -40,33 +38,6 @@ const OPENING_SCORE_THRESHOLD = 0.6;
 const OPENING_RELATIONSHIP_IMPORTANCE = 0.7;
 /** 每轮最多补几条向量，避免拖慢后台。 */
 const EMBEDDING_BACKFILL_LIMIT = 8;
-/** 当前情绪状态：取最近 N 条情绪记忆，按 2 天半衰期加权。 */
-const EMOTION_STATE_SAMPLE_SIZE = 8;
-const EMOTION_STATE_HALF_LIFE_DAYS = 2;
-/** 开头浮现时，与当前情绪越接近的记忆加分越多。 */
-const OPENING_EMOTION_RESONANCE_WEIGHT = 0.15;
-/** 当前情绪状态缓存时长：情绪变化慢，短 TTL 即可，避免每条消息重复全量读取长期记忆。 */
-const EMOTION_STATE_CACHE_TTL_MS = 30 * 1000;
-
-/** 轻量驱力：只做「想念」「挂念」，醒来时段不计入沉默时长。 */
-const IMPULSE_CONTEXT_TTL_MS = 60 * 1000;
-const IMPULSE_MAX_ITEMS = 2;
-/** 安静时段：这段时间视为睡觉，不计入「想念」的清醒间隔。 */
-const QUIET_START_MINUTES = 23 * 60 + 30;
-const QUIET_END_MINUTES = 7 * 60 + 30;
-/** 想念阈值（清醒小时）：普通角色，按依恋倾向乘系数。 */
-const MISS_THRESHOLD_HOURS = [12, 24, 72, 168];
-const ATTACHMENT_MULTIPLIER: Record<Exclude<AttachmentStyle, "off">, number> = {
-    clingy: 0.6,
-    normal: 1,
-    aloof: 1.8,
-};
-/** 挂念：未完成待办/线索至少放置这么久才主动提起。 */
-const WORRY_MIN_AGE_MS = 2 * 24 * 60 * 60 * 1000;
-const WORRY_MIN_IMPORTANCE = 0.6;
-
-/** 每个角色的当前情绪状态缓存。 */
-const emotionStateCache = new Map<string, { state: CurrentEmotionState | null; at: number }>();
 
 /** 正在后台补向量的角色，避免重复任务。 */
 const embeddingBackfillSet = new Set<string>();
@@ -128,14 +99,11 @@ export async function retrieveMemoriesForPrompt(
 export async function retrieveCoreMemoriesForPrompt(
     characterId: string,
     config: MemoryConfig,
-    options?: { includeImpulses?: boolean },
 ): Promise<MemoryEntry[]> {
     // 手写锚点独立存储，但作为固定核心记忆始终注入（排在最前，不衰减）。
-    const [allCoreEntries, anchors, emotionState, impulseEntries] = await Promise.all([
+    const [allCoreEntries, anchors] = await Promise.all([
         loadMemoryEntriesByType(characterId, "core"),
         loadAnchors(characterId),
-        getCurrentEmotionState(characterId),
-        options?.includeImpulses ? buildImpulseEntries(characterId) : Promise.resolve([]),
     ]);
     // 核心档案只注入最新一份，历史档案仅用于回溯查看。
     const coreEntries = allCoreEntries
@@ -143,22 +111,12 @@ export async function retrieveCoreMemoriesForPrompt(
         .sort((a, b) => String(b.updatedAt ?? b.createdAt).localeCompare(String(a.updatedAt ?? a.createdAt)))
         .slice(0, 1);
     const pinnedEntries = anchors.map(anchorToPinnedEntry);
-    const stateEntries = emotionState ? [buildEmotionStateEntry(characterId, emotionState)] : [];
     const pinnedTokens = pinnedEntries.reduce((sum, entry) => sum + estimateTokens(entry.content) + 4, 0);
-    const stateTokens = stateEntries.reduce((sum, entry) => sum + estimateTokens(entry.content) + 4, 0);
-    // 预算不足时先丢驱力，保证锚点、此刻情绪与核心档案仍然可用。
-    const impulseTokens = impulseEntries.reduce((sum, entry) => sum + estimateTokens(entry.content) + 4, 0);
-    const keptImpulses = pinnedTokens + stateTokens + impulseTokens <= config.coreMemoryTokenBudget
-        ? impulseEntries
-        : [];
-    const usedByImpulses = keptImpulses.reduce((sum, entry) => sum + estimateTokens(entry.content) + 4, 0);
-    if (coreEntries.length === 0) return [...pinnedEntries, ...stateEntries, ...keptImpulses];
+    if (coreEntries.length === 0) return pinnedEntries;
 
     return [
         ...pinnedEntries,
-        ...stateEntries,
-        ...keptImpulses,
-        ...fillByBudget(coreEntries, Math.max(0, config.coreMemoryTokenBudget - pinnedTokens - stateTokens - usedByImpulses)),
+        ...fillByBudget(coreEntries, Math.max(0, config.coreMemoryTokenBudget - pinnedTokens)),
     ];
 }
 
@@ -169,22 +127,16 @@ export async function retrieveCoreMemoriesForPrompt(
 export async function retrieveOpeningMemoriesForPrompt(
     characterId: string,
     config: MemoryConfig,
-    options?: { markSurfaced?: boolean; emotionState?: CurrentEmotionState | null },
+    options?: { markSurfaced?: boolean },
 ): Promise<MemoryEntry[]> {
-    // 当前情绪状态用于共振排序：越贴近此刻心情的记忆越容易先浮现。
-    const [allEntries, emotionState] = await Promise.all([
-        loadMemoryEntriesByType(characterId, "long_term"),
-        options?.emotionState !== undefined
-            ? Promise.resolve(options.emotionState)
-            : getCurrentEmotionState(characterId),
-    ]);
+    const allEntries = await loadMemoryEntriesByType(characterId, "long_term");
     const entries = allEntries
         .filter(entry => resolveMemoryStatus(entry) === "active")
-        .filter(entry => isOpeningCandidate(entry, emotionState))
+        .filter(entry => isOpeningCandidate(entry))
         .filter(entry => !isMemoryInCooldown(characterId, entry.id, OPENING_COOLDOWN_MS))
         // 已经反复浮现过的记忆视为「已消化」，不再被动出现，但仍可被正常召回。
         .filter(entry => getMemorySurfaceCount(characterId, entry.id) < MEMORY_DIGESTED_SURFACE_COUNT)
-        .sort((a, b) => openingScore(b, emotionState) - openingScore(a, emotionState) || compareEventTimeDesc(a, b));
+        .sort((a, b) => openingScore(b) - openingScore(a) || compareEventTimeDesc(a, b));
 
     const budget = Math.min(OPENING_TOKEN_BUDGET, config.longTermTokenBudget);
     const selected = fillByBudget(entries, budget).slice(0, OPENING_MAX_ITEMS);
@@ -192,281 +144,6 @@ export async function retrieveOpeningMemoriesForPrompt(
         markMemoriesSurfaced(characterId, selected.map(entry => entry.id));
     }
     return selected;
-}
-
-// ── 当前情绪状态 ──
-
-export type CurrentEmotionState = {
-    valence: number;
-    arousal: number;
-    sampleCount: number;
-    latestAt?: string;
-    /** 权重最高的情绪记忆内容，用于说明「因为什么」。 */
-    topContents?: string[];
-};
-
-/**
- * 用最近的情绪记忆估算「此刻」的情绪状态：
- * 越近的权重越高（2 天半衰期），情绪越强的记录权重略高。
- * 结果按角色缓存 30 秒，避免同一条消息内多次全量读取长期记忆。
- */
-export async function getCurrentEmotionState(characterId: string): Promise<CurrentEmotionState | null> {
-    const cached = emotionStateCache.get(characterId);
-    if (cached && Date.now() - cached.at < EMOTION_STATE_CACHE_TTL_MS) {
-        return cached.state;
-    }
-    const state = await computeCurrentEmotionState(characterId);
-    emotionStateCache.set(characterId, { state, at: Date.now() });
-    return state;
-}
-
-/** 供总结完成后手动失效缓存（可选，短 TTL 已足够，通常无需调用）。 */
-export function invalidateEmotionStateCache(characterId: string): void {
-    emotionStateCache.delete(characterId);
-}
-
-async function computeCurrentEmotionState(characterId: string): Promise<CurrentEmotionState | null> {
-    const entries = (await loadMemoryEntriesByType(characterId, "long_term"))
-        .filter(entry => resolveMemoryStatus(entry) === "active")
-        .filter(entry => resolveMemoryCategory(entry) === "emotion");
-    if (entries.length === 0) return null;
-
-    const now = Date.now();
-    const samples = entries
-        .map(entry => ({
-            entry,
-            time: new Date(entry.eventStartAt || entry.recordedAt || entry.createdAt).getTime(),
-        }))
-        .filter(sample => Number.isFinite(sample.time))
-        .sort((a, b) => b.time - a.time)
-        .slice(0, EMOTION_STATE_SAMPLE_SIZE);
-    if (samples.length === 0) return null;
-
-    let totalWeight = 0;
-    let valence = 0;
-    let arousal = 0;
-    const weighted: Array<{ entry: MemoryEntry; weight: number }> = [];
-    for (const { entry, time } of samples) {
-        const ageDays = Math.max(0, (now - time) / 86400000);
-        const recency = Math.pow(0.5, ageDays / EMOTION_STATE_HALF_LIFE_DAYS);
-        const weight = recency * (0.5 + 0.5 * clamp01(entry.arousal ?? 0.5));
-        totalWeight += weight;
-        valence += weight * (entry.valence ?? 0);
-        arousal += weight * (entry.arousal ?? 0.5);
-        weighted.push({ entry, weight });
-    }
-    if (totalWeight <= 0) return null;
-
-    const latest = samples[0].entry;
-    return {
-        valence: Math.min(1, Math.max(-1, valence / totalWeight)),
-        arousal: clamp01(arousal / totalWeight),
-        sampleCount: samples.length,
-        latestAt: latest.eventStartAt || latest.recordedAt || latest.createdAt,
-        topContents: weighted
-            .sort((a, b) => b.weight - a.weight)
-            .slice(0, 2)
-            .map(item => item.entry.content?.trim())
-            .filter((content): content is string => Boolean(content)),
-    };
-}
-
-/** 当前情绪 → 一条只读核心记忆视图，注入格式为 `- [此刻情绪] ...`。 */
-function buildEmotionStateEntry(characterId: string, state: CurrentEmotionState): MemoryEntry {
-    const stamp = state.latestAt ?? new Date().toISOString();
-    const cause = state.topContents?.[0]?.replace(/\s+/g, " ").trim();
-    const content = `整体${describeEmotionValence(state.valence)}，强度${describeEmotionArousal(state.arousal)}；${describeEmotionTendency(state.valence, state.arousal)}。${cause ? `来由：${truncateText(cause, 60)}` : ""}`;
-    return {
-        id: `mem_emotion_state_${characterId}`,
-        characterId,
-        sourceApp: "chat",
-        type: "core",
-        content,
-        importance: 0.8,
-        createdAt: stamp,
-        updatedAt: stamp,
-        category: "emotion",
-        valence: state.valence,
-        arousal: state.arousal,
-        status: "active",
-        recordedAt: stamp,
-        metadata: { emotionState: true },
-    };
-}
-
-function truncateText(value: string, maxLength: number): string {
-    return value.length > maxLength ? `${value.slice(0, maxLength)}…` : value;
-}
-
-/** 情绪 → 行为倾向：只给方向，不写具体台词。 */
-function describeEmotionTendency(valence: number, arousal: number): string {
-    if (valence >= 0.2) {
-        return arousal >= 0.5 ? "想靠近，也想分享" : "比较放松，愿意回应";
-    }
-    if (valence <= -0.2) {
-        return arousal >= 0.5 ? "想确认，也容易防御" : "想独处，回复会变短";
-    }
-    return "按平常的节奏";
-}
-
-function describeEmotionValence(value: number): string {
-    if (value <= -0.6) return "很低落";
-    if (value <= -0.2) return "偏负面";
-    if (value < 0.2) return "平静";
-    if (value < 0.6) return "偏正面";
-    return "很愉快";
-}
-
-function describeEmotionArousal(value: number): string {
-    if (value <= 0.25) return "轻微";
-    if (value <= 0.5) return "中等";
-    if (value <= 0.75) return "较强";
-    return "强烈";
-}
-
-// ── 轻量驱力：想念 / 挂念 ──
-
-type ImpulseContext = {
-    relationshipImportance: number;
-    pending: { category: "todo" | "thread"; importance: number } | null;
-};
-
-/** 驱力上下文缓存：待办/线索变化不频繁，60 秒内复用一次全量读取。 */
-const impulseContextCache = new Map<string, { at: number; context: ImpulseContext }>();
-
-async function loadImpulseContext(characterId: string): Promise<ImpulseContext> {
-    const cached = impulseContextCache.get(characterId);
-    if (cached && Date.now() - cached.at < IMPULSE_CONTEXT_TTL_MS) {
-        return cached.context;
-    }
-    const active = (await loadMemoryEntriesByType(characterId, "long_term"))
-        .filter(entry => resolveMemoryStatus(entry) === "active");
-    const relationships = active.filter(entry => resolveMemoryCategory(entry) === "relationship");
-    const pendingEntries = active
-        .filter(entry => {
-            const category = resolveMemoryCategory(entry);
-            if (category !== "todo" && category !== "thread") return false;
-            if (clamp01(entry.importance) < WORRY_MIN_IMPORTANCE) return false;
-            const created = new Date(entry.eventStartAt || entry.createdAt).getTime();
-            return Number.isFinite(created) && Date.now() - created >= WORRY_MIN_AGE_MS;
-        })
-        .sort((a, b) => clamp01(b.importance) - clamp01(a.importance));
-    const topPending = pendingEntries[0];
-    const context: ImpulseContext = {
-        relationshipImportance: relationships.reduce((max, entry) => Math.max(max, clamp01(entry.importance)), 0),
-        pending: topPending
-            ? { category: resolveMemoryCategory(topPending) as "todo" | "thread", importance: clamp01(topPending.importance) }
-            : null,
-    };
-    impulseContextCache.set(characterId, { at: Date.now(), context });
-    return context;
-}
-
-/** 按实际经过时间描述，避免清醒时长扣掉睡眠后把「好几天」说成「一天」。 */
-function describeMissLine(elapsedHours: number): string {
-    if (elapsedHours < 24) return "今天还没怎么说话，有点想你。";
-    if (elapsedHours < 60) return "一天多没联系了，有点挂念。";
-    if (elapsedHours < 168) return "好几天没消息，想你了。";
-    return "很久没联系了，很想你。";
-}
-
-/** 只统计清醒时间：扣掉每天 23:30–07:30 的睡觉时段。 */
-function awakeMinutesBetween(startMs: number, endMs: number): number {    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 0;
-    const totalMinutes = (endMs - startMs) / 60000;
-    let quietMinutes = 0;
-    let dayStart = startOfLocalDay(startMs);
-    const endDayStart = startOfLocalDay(endMs);
-    while (dayStart <= endDayStart) {
-        const quietStart = dayStart + QUIET_START_MINUTES * 60000;
-        const quietEnd = dayStart + 24 * 60 * 60000 + QUIET_END_MINUTES * 60000;
-        quietMinutes += overlapMinutes(startMs, endMs, quietStart, quietEnd);
-        const next = new Date(dayStart);
-        next.setDate(next.getDate() + 1);
-        dayStart = next.getTime();
-    }
-    return Math.max(0, totalMinutes - quietMinutes);
-}
-
-function startOfLocalDay(ms: number): number {
-    const date = new Date(ms);
-    date.setHours(0, 0, 0, 0);
-    return date.getTime();
-}
-
-function overlapMinutes(aStart: number, aEnd: number, bStart: number, bEnd: number): number {
-    return Math.max(0, Math.min(aEnd, bEnd) - Math.max(aStart, bStart)) / 60000;
-}
-
-/** 找这个角色最近一次「用户发言」，而不是最后一条消息：角色自己发的消息不算联系。 */
-function getLastPrivateUserMessageAt(characterId: string): number | null {
-    const sessions = loadChatSessions()
-        .filter(session => !session.isGroup && session.contactId === characterId)
-        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
-        .slice(0, 5);
-    let latest: number | null = null;
-    for (const session of sessions) {
-        const messages = loadChatMessages(session.id, 100);
-        for (let index = messages.length - 1; index >= 0; index--) {
-            if (messages[index].role !== "user") continue;
-            const at = new Date(messages[index].createdAt).getTime();
-            if (Number.isFinite(at) && (latest === null || at > latest)) latest = at;
-            break;
-        }
-    }
-    return latest;
-}
-
-async function buildImpulseEntries(characterId: string): Promise<MemoryEntry[]> {
-    const style = loadAttachmentStyle(characterId);
-    // 关闭后不再注入 [此刻]（想念 / 挂念），[此刻情绪] 不受影响。
-    if (style === "off") return [];
-    const context = await loadImpulseContext(characterId);
-    const impulses: Array<{ key: string; content: string }> = [];
-
-    // 挂念优先：未完成的约定/话题比单纯没聊天更值得主动提起。
-    if (context.pending) {
-        impulses.push({
-            key: "worry",
-            content: context.pending.category === "thread"
-                ? "之前没聊完的话题还搁在心里。"
-                : "上次答应对方的事还没兑现，一直记挂着。",
-        });
-    }
-
-    // 想念：清醒时长决定是否触发，实际经过时间决定文案用「一天」还是「好几天」。
-    const lastAt = getLastPrivateUserMessageAt(characterId);
-    if (lastAt && context.relationshipImportance >= 0.6) {
-        const now = Date.now();
-        const awakeHours = awakeMinutesBetween(lastAt, now) / 60;
-        const elapsedHours = (now - lastAt) / 3600000;
-        const factor = ATTACHMENT_MULTIPLIER[style];
-        let level = -1;
-        for (let index = 0; index < MISS_THRESHOLD_HOURS.length; index++) {
-            if (awakeHours >= MISS_THRESHOLD_HOURS[index] * factor) level = index;
-        }
-        if (level >= 0) {
-            impulses.push({ key: "miss", content: describeMissLine(elapsedHours) });
-        }
-    }
-
-    return impulses.slice(0, IMPULSE_MAX_ITEMS).map(impulse => makeImpulseEntry(characterId, impulse.key, impulse.content));
-}
-
-function makeImpulseEntry(characterId: string, key: string, content: string): MemoryEntry {
-    const stamp = new Date().toISOString();
-    return {
-        id: `mem_impulse_${key}_${characterId}`,
-        characterId,
-        sourceApp: "chat",
-        type: "core",
-        content,
-        importance: 0.6,
-        createdAt: stamp,
-        updatedAt: stamp,
-        status: "active",
-        recordedAt: stamp,
-        metadata: { impulse: true },
-    };
 }
 
 // ── Scoring ──
@@ -506,21 +183,13 @@ function scoreMemory(entry: MemoryEntry, query: string, queryEmbedding: number[]
         + SCORE_WEIGHTS.freshness * freshness;
 }
 
-function openingScore(entry: MemoryEntry, state?: CurrentEmotionState | null): number {
-    const base = clamp01(entry.importance) * 0.6 + clamp01(entry.arousal ?? 0.5) * 0.4;
-    if (!state) return base;
-    // 与当前情绪越接近（valence / arousal 距离越小），浮现优先级越高。
-    const distance = (
-        Math.abs((entry.valence ?? 0) - state.valence) / 2
-        + Math.abs((entry.arousal ?? 0.5) - state.arousal)
-    ) / 2;
-    return clamp01(base + OPENING_EMOTION_RESONANCE_WEIGHT * (1 - distance));
+function openingScore(entry: MemoryEntry): number {
+    return clamp01(entry.importance) * 0.6 + clamp01(entry.arousal ?? 0.5) * 0.4;
 }
 
-function isOpeningCandidate(entry: MemoryEntry, state?: CurrentEmotionState | null): boolean {
+function isOpeningCandidate(entry: MemoryEntry): boolean {
     const category = resolveMemoryCategory(entry);
-    // 与当前情绪共振的记忆允许略低于门槛也浮现，让共振真正起到「唤醒」作用。
-    if (category === "emotion") return openingScore(entry, state) >= OPENING_SCORE_THRESHOLD;
+    if (category === "emotion") return openingScore(entry) >= OPENING_SCORE_THRESHOLD;
     if (category === "relationship") return clamp01(entry.importance) >= OPENING_RELATIONSHIP_IMPORTANCE;
     return false;
 }

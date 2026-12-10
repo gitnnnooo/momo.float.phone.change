@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Brain, Filter, MoreHorizontal, Sparkles, Trash2 } from "lucide-react";
 import { MemoryBankPage } from "./memory/memory-bank-page";
 import { VnAssetPage } from "./vn/vn-asset-page";
@@ -40,6 +40,13 @@ export function PhoneResourcesApp({ onClose, onNotice, initialPage }: { onClose:
     const [memoryFilterOpen, setMemoryFilterOpen] = useState(false);
     const [memoryFilterState, setMemoryFilterState] = useState({ visible: false, activeCount: 0, bulkDeleteVisible: false, bulkSelecting: false });
     const [memoryBulkDeleteRequest, setMemoryBulkDeleteRequest] = useState(0);
+    /** 记忆页内部的子视图返回拦截（如类别详情返回类别卡片页）。 */
+    const memoryBackInterceptor = useRef<(() => boolean) | null>(null);
+    const registerMemoryBackInterceptor = useCallback((handler: (() => boolean) | null) => {
+        memoryBackInterceptor.current = handler;
+    }, []);
+    /** 记忆页是否处于类别详情等内部子视图：是则隐藏外层标题栏。 */
+    const [memorySubViewOpen, setMemorySubViewOpen] = useState(false);
 
     const handleMemoryFilterOpenChange = useCallback((open: boolean) => {
         setMemoryFilterOpen(open);
@@ -55,6 +62,8 @@ export function PhoneResourcesApp({ onClose, onNotice, initialPage }: { onClose:
 
     const handleBack = () => {
         setMemoryFilterOpen(false);
+        // 记忆页内部的类别详情先自行返回上一级，避免侧滑/返回键直接跳回角色选择页。
+        if (currentPage === "memory" && memoryBackInterceptor.current?.()) return;
         if (currentPage === "memory") {
             if (memoryView === "settings") {
                 setMemoryView(prevMemoryView);
@@ -99,6 +108,7 @@ export function PhoneResourcesApp({ onClose, onNotice, initialPage }: { onClose:
             title={title}
             onBack={handleBack}
             className={currentPage === "memory" && memoryView === "detail" ? "mem-detail" : undefined}
+            hideHeader={currentPage === "memory" && memoryView === "detail" && memorySubViewOpen}
             rightAction={showSettingsIcon ? (
                 <div className="memory-header-actions">
                     {showMemoryFilterIcon ? (
@@ -179,6 +189,8 @@ export function PhoneResourcesApp({ onClose, onNotice, initialPage }: { onClose:
                         onFilterOpenChange={handleMemoryFilterOpenChange}
                         onFilterStateChange={handleMemoryFilterStateChange}
                         bulkDeleteRequest={memoryBulkDeleteRequest}
+                        onBackInterceptor={registerMemoryBackInterceptor}
+                        onSubViewChange={setMemorySubViewOpen}
                     />
                 )}
             </div>

@@ -67,11 +67,6 @@ function formatMemoryLine(entry: MemoryEntry): string {
         const timestamp = formatMemoryTimestamp(resolveEventTime(entry));
         return timestamp ? `- [${timestamp} · 锚点] ${content}` : `- [锚点] ${content}`;
     }
-    // 当前情绪状态是按近期情绪记忆聚合出的只读视图。
-    if (entry.metadata?.emotionState === true) return `- [此刻情绪] ${content}`;
-    // 轻量驱力：只描述此刻的状态，不参与类别/衰减。
-    if (entry.metadata?.impulse === true) return `- [此刻] ${content}`;
-
     const category = resolveMemoryCategory(entry);
     const timestamp = formatMemoryTimestamp(resolveEventTime(entry));
     const prefix = timestamp

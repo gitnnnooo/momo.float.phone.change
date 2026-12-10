@@ -14,16 +14,6 @@ export type MemoryCategory =
 /** 记忆状态：取代 / 已解决 / 归档均保留数据，只是不再默认注入。 */
 export type MemoryStatus = "active" | "superseded" | "resolved" | "archived";
 
-/** 角色依恋倾向：只影响「想念」「挂念」这类驱力，不改变其他记忆逻辑。 */
-export type AttachmentStyle = "clingy" | "normal" | "aloof" | "off";
-
-export const ATTACHMENT_STYLE_LABELS: Record<AttachmentStyle, string> = {
-    clingy: "黏人",
-    normal: "普通",
-    aloof: "冷淡",
-    off: "关闭",
-};
-
 export type MemoryEntry = {
     id: string;
     characterId: string;

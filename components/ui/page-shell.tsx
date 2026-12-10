@@ -12,27 +12,31 @@ type PageShellProps = {
   footer?: ReactNode;
   className?: string;
   bodyRef?: Ref<HTMLDivElement>;
+  /** 隐藏顶部标题栏，由页面内部自己的子视图头部接管导航。 */
+  hideHeader?: boolean;
 };
 
-export function PageShell({ title = "", onBack, leftAction, rightAction, children, footer, className, bodyRef }: PageShellProps) {
+export function PageShell({ title = "", onBack, leftAction, rightAction, children, footer, className, bodyRef, hideHeader = false }: PageShellProps) {
   return (
-    <div className={`page-shell ${className ?? ""}`}>
-      <header className="page-header" data-ui="header">
-        <div className="page-header-safe-area" />
-        <div className="page-header-content">
-          {onBack ? (
-            <button className="page-back-btn" type="button" onClick={onBack} aria-label="返回">
-              <ChevronLeft size={24} strokeWidth={1.5} />
-            </button>
-          ) : leftAction ? (
-            <span>{leftAction}</span>
-          ) : (
-            <span style={{ width: 40 }} />
-          )}
-          <span className="page-title">{title}</span>
-          <span className="page-header-right">{rightAction ?? <span style={{ width: 40 }} />}</span>
-        </div>
-      </header>
+    <div className={`page-shell ${hideHeader ? "page-shell--no-header" : ""} ${className ?? ""}`}>
+      {!hideHeader && (
+        <header className="page-header" data-ui="header">
+          <div className="page-header-safe-area" />
+          <div className="page-header-content">
+            {onBack ? (
+              <button className="page-back-btn" type="button" onClick={onBack} aria-label="返回">
+                <ChevronLeft size={24} strokeWidth={1.5} />
+              </button>
+            ) : leftAction ? (
+              <span>{leftAction}</span>
+            ) : (
+              <span style={{ width: 40 }} />
+            )}
+            <span className="page-title">{title}</span>
+            <span className="page-header-right">{rightAction ?? <span style={{ width: 40 }} />}</span>
+          </div>
+        </header>
+      )}
       <div ref={bodyRef} className="page-body" data-ui="body">
         {children}
       </div>

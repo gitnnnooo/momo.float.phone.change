@@ -7838,6 +7838,9 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
 
     useEffect(() => {
         if (!needsMeetingTick) return;
+        // 刚出现预约/倒计时时立即校准一次，否则会拿聊天室打开时的旧时间戳计算，
+        // 把「现在开始」显示成「倒计时 N 分钟」。
+        setMeetingNowTick(Date.now());
         const timer = window.setInterval(() => setMeetingNowTick(Date.now()), 30_000);
         return () => window.clearInterval(timer);
     }, [needsMeetingTick]);

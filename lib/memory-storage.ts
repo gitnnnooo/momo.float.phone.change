@@ -1,7 +1,7 @@
 // lib/memory-storage.ts
 // IndexedDB persistence for long-term memory entries + short-term events + localStorage config.
 
-import type { AttachmentStyle, MemoryEntry, MemoryConfig, AnchorEntry } from "./memory-types";
+import type { MemoryEntry, MemoryConfig, AnchorEntry } from "./memory-types";
 import {
     DEFAULT_CORE_MEMORY_PROMPT,
     DEFAULT_MEMORY_CONFIG,
@@ -566,22 +566,6 @@ export function loadMemoryConfig(): MemoryConfig {
 export function saveMemoryConfig(config: MemoryConfig): void {
     if (typeof window === "undefined") return;
     kvSet(CONFIG_KEY, JSON.stringify(config));
-}
-
-// ── 每角色依恋倾向（localStorage） ──
-
-const ATTACHMENT_STYLES: AttachmentStyle[] = ["clingy", "normal", "aloof", "off"];
-
-/** 读取角色的依恋倾向；未设置或数据非法时默认关闭，不再注入「此刻」。 */
-export function loadAttachmentStyle(characterId: string): AttachmentStyle {
-    if (typeof window === "undefined") return "off";
-    const value = kvGet(ATTACHMENT_STYLE_PREFIX + characterId);
-    return ATTACHMENT_STYLES.includes(value as AttachmentStyle) ? value as AttachmentStyle : "off";
-}
-
-export function saveAttachmentStyle(characterId: string, style: AttachmentStyle): void {
-    if (typeof window === "undefined") return;
-    kvSet(ATTACHMENT_STYLE_PREFIX + characterId, style);
 }
 
 // ── Per-character event counter (localStorage) ──

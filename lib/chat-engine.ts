@@ -1979,7 +1979,7 @@ export async function buildChatPromptMessages(
     const isOpeningTurn = !options?.timedWakeIntent && !history.some(message => message.role === "assistant");
     const [memResults, coreResults, openingResults, musicLocal, musicCloud] = await Promise.all([
         retrieveMemoriesForPrompt(character.id, wbActivationContext, memConfig).catch(() => null),
-        retrieveCoreMemoriesForPrompt(character.id, memConfig, { includeImpulses: true }).catch(() => null),
+        retrieveCoreMemoriesForPrompt(character.id, memConfig).catch(() => null),
         isOpeningTurn
             ? retrieveOpeningMemoriesForPrompt(character.id, memConfig, {
                 markSurfaced: options?.previewMode !== true,

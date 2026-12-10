@@ -1207,6 +1207,11 @@
   padding-top: calc(var(--page-header-safe-top, 48px) + var(--page-header-content-height, 42px));
 }
 
+/* 隐藏顶部标题栏时，内容从最上方开始（子视图自己提供头部） */
+.page-shell--no-header > .page-body {
+  padding-top: var(--page-header-safe-top, 48px);
+}
+
 
 .page-header {
   display: flex;
@@ -6397,33 +6402,6 @@
 
 .mem-top-action.is-danger {
   color: #D14343;
-}
-
-/* 依恋倾向：黏人 / 普通 / 冷淡 */
-.mem-attachment-options {
-  display: inline-flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 4px;
-  max-width: 180px;
-}
-
-.mem-attachment-option {
-  padding: 3px 7px;
-  border: 1px solid var(--c-panel-border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--c-text-secondary, #625c74);
-  font-size: calc(10.5px * var(--app-text-scale, 1));
-  font-weight: 700;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.mem-attachment-option.is-active {
-  border-color: transparent;
-  background: var(--c-text);
-  color: var(--c-bg-card, #fff);
 }
 
 .mem-top-action:active {
