@@ -44,6 +44,8 @@ import {
 import type { CustomAppPromptProfile } from "./custom-app-types";
 import { isNeteaseConfigured } from "./music-service";
 import { buildCalendarScheduleMarker, getCurrentCalendarScheduleForPrompt } from "./calendar-storage";
+import { resolveActiveWorldGroup } from "./character-world-storage";
+import { buildWorldStateBrief, resolveWorldBriefScene } from "./world-state-brief";
 import { getWeekStartIso } from "./calendar-utils";
 import {
     resolveBinding,
@@ -290,6 +292,8 @@ export type GroupChatPromptBuildOptions = {
     disableTools?: boolean;
     promptProfile?: CustomAppPromptProfile | null;
     apiConfigId?: string;
+    /** 显式指定世界动态简报；传空串可阻止自动注入（自定义 APP 未授权时使用）。 */
+    worldState?: string | null;
 };
 
 async function buildGroupChatPromptMessages(
@@ -444,6 +448,25 @@ async function buildGroupChatPromptMessages(
     const currentSchedule = activeMemberSchedules.length > 0
         ? activeMemberSchedules.map(item => `${item.name}：${item.schedule}`).join("；")
         : "无";
+    // 世界动态：群成员同世界共享，只在组级注入一次。
+    // 自定义 APP 生成会用 options.worldState 显式覆盖（无权限时传空串，避免泄露）。
+    const worldGroup = resolveActiveWorldGroup(members.map(member => member.character.id));
+    const lastUserText = [...history].reverse().find(message => message.role === "user")?.content ?? "";
+    const worldState = options && options.worldState !== undefined
+        ? (options.worldState ?? "")
+        : worldGroup
+            ? buildWorldStateBrief({
+                groupId: worldGroup.id,
+                scene: resolveWorldBriefScene({
+                    offline: isOfflineMode,
+                    isGroup: true,
+                    memberCount: members.length,
+                    userText: typeof lastUserText === "string" ? lastUserText.slice(-400) : "",
+                    currentSchedule,
+                }),
+                currentSchedule,
+            })
+            : "";
     const musicOnlineHint = isNeteaseConfigured() ? "- 你可以推荐任何歌曲，系统会在线搜索并播放。不局限于用户本地音乐库。\n" : "\n";
     const pluginPrompt = await runChatPluginTransform("prompt.system", {
         sessionId: session.id,
@@ -494,6 +517,7 @@ async function buildGroupChatPromptMessages(
         musicLocal,
         musicCloud,
         currentSchedule,
+        worldState,
         musicOnlineHint,
         timeContext: groupTimeContext,
         memberTimeContexts,
@@ -1142,6 +1166,7 @@ export async function generateGroupRawCompletion(
             disableTools: true,
             promptProfile: options?.promptProfile,
             apiConfigId: options?.apiConfigId,
+            worldState: options?.worldState,
         },
     );
     const rawOutput = await sendLLMRequest(config, preset, llmMessages, regexes, {

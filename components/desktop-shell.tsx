@@ -25,6 +25,8 @@ import { PhoneSettingsApp } from "@/components/phone-settings-app";
 import { PhoneChatApp } from "@/components/chat/phone-chat-app";
 import { AnonymousForumApp } from "@/components/forum/anonymous-forum-app";
 import { CityGuideApp } from "@/components/city-guide/city-guide-app";
+import { WorldStateApp } from "@/components/world-state/world-state-app";
+import { ensureBuiltinApps } from "@/lib/builtin-apps";
 import { FavoritesApp } from "@/components/favorites/favorites-app";
 import MusicApp from "@/components/music/music-app";
 import MusicPlayer from "@/components/music/music-player";
@@ -750,6 +752,8 @@ function migrateAnonymousForumIcon(
 
 const CITY_GUIDE_ICON_ID = "city_guide" as DesktopIconId;
 const CITY_GUIDE_PLACED_KEY = "ai_phone_builtin_city_guide_placed_v1";
+const WORLD_STATE_ICON_ID = "world_state" as DesktopIconId;
+const WORLD_STATE_PLACED_KEY = "ai_phone_builtin_world_state_placed_v1";
 
 /** 老用户升级后，把「城市指南」图标一次性摆到桌面空位 */
 function migrateCityGuideIcon(
@@ -781,7 +785,32 @@ function migrateBuiltinDesktopIcons(
   widgets: WidgetInstance[],
   dock: DesktopIconId[],
 ): DesktopLayout {
-  return migrateCityGuideIcon(migrateAnonymousForumIcon(layout, widgets, dock), widgets, dock);
+  return migrateWorldStateIcon(migrateCityGuideIcon(migrateAnonymousForumIcon(layout, widgets, dock), widgets, dock), widgets, dock);
+}
+
+/** 老用户升级后，把「世界动态」图标一次性摆到桌面空位 */
+function migrateWorldStateIcon(
+  layout: DesktopLayout,
+  widgets: WidgetInstance[],
+  dock: DesktopIconId[],
+): DesktopLayout {
+  const hasIcon = getDesktopIconLayoutItems(layout).some(icon => icon.id === WORLD_STATE_ICON_ID)
+    || dock.includes(WORLD_STATE_ICON_ID);
+  if (hasIcon || kvGet(WORLD_STATE_PLACED_KEY)) return layout;
+  const next = cloneDesktopLayout(layout, widgets);
+  const maxPage = Math.max(2, ...getDesktopPageKeysForState(next, widgets).map(getDesktopPageNumber));
+  for (let page = 1; page <= maxPage + 1; page += 1) {
+    const pageKey = getDesktopPageKey(page);
+    ensureDesktopPage(next, pageKey);
+    const widgetOcc = buildWidgetOccupancy(widgets.filter(w => w.page === page));
+    const usedCells = new Set((next[pageKey] ?? []).map(icon => `${icon.row},${icon.col}`));
+    const free = findNearestFreeCell(1, 1, widgetOcc, usedCells);
+    if (!free) continue;
+    next[pageKey] = [...(next[pageKey] ?? []), { id: WORLD_STATE_ICON_ID, row: free.row, col: free.col }];
+    kvSet(WORLD_STATE_PLACED_KEY, "1");
+    return trimEmptyTrailingPages(next, widgets);
+  }
+  return layout;
 }
 
 /** Displace only icons that overlap with widgets. Others stay put.
@@ -1719,6 +1748,11 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
     };
     window.addEventListener(CUSTOM_APPS_UPDATED_EVENT, refreshCustomApps);
     return () => window.removeEventListener(CUSTOM_APPS_UPDATED_EVENT, refreshCustomApps);
+  }, []);
+
+  // 内置 APP：首次启动静默安装，之后按版本号自动更新
+  useEffect(() => {
+    void ensureBuiltinApps();
   }, []);
 
   // 其他模块（如工坊 agent 装应用）请求把已安装应用的图标摆上桌面
@@ -4330,6 +4364,10 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
 
     if (activeApp === "city_guide") {
       return <CityGuideApp onClose={() => setActiveApp(null)} />;
+    }
+
+    if (activeApp === "world_state") {
+      return <WorldStateApp onClose={() => setActiveApp(null)} />;
     }
 
     if (activeApp === "chat") {

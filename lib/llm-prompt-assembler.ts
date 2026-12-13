@@ -68,6 +68,8 @@ export interface AssemblerInput {
     periodCareContext?: string;
     scheduleSummary?: string;
     currentSchedule?: string;
+    /** 世界动态简报（时间/天气/活动/生活细节），由 world-state-brief 生成 */
+    worldState?: string;
     longTermMemories?: string;
     coreMemories?: string;
     worldBookActivationContext?: string;  // override history-based keyword activation context
@@ -422,6 +424,7 @@ function getMarkerContent(
     regexCtx?: RegexContext,
     characterRelations?: string | null,
     dwellingContext?: string | null,
+    worldState?: string | null,
 ): string | null {
     switch (identifier) {
         case "charDescription":
@@ -442,6 +445,8 @@ function getMarkerContent(
         }
         case "calendarSchedule":
             return scheduleSummary?.trim() || null;
+        case "worldState":
+            return worldState?.trim() || null;
         case "memoryCore":
             return coreMemories?.trim() || null;
         case "memoryLongTerm":
@@ -744,6 +749,25 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
         const userPersonaText = buildUserPersonaText(userIdentity, resolvedUserName);
         const processingOrder = buildProcessingOrder(preset!);
 
+        // 兼容自定义预设：预设里没有「世界动态」条目时，自动补一个系统注入位。
+        // 不修改预设本身，只在本次组装中插入，避免老预设升级后看不到世界信息。
+        if (input.worldState?.trim() && !processingOrder.some(item => item.identifier === "worldState")) {
+            const worldStateMarker: Prompt = {
+                identifier: "worldState",
+                name: "◇ 世界动态",
+                role: "system",
+                content: "",
+                injection_position: 0,
+                injection_depth: 0,
+                enabled: true,
+                marker: true,
+            };
+            const memoryIndex = processingOrder.findIndex(item => item.identifier === "memoryCore");
+            const scheduleIndex = processingOrder.findIndex(item => item.identifier === "calendarSchedule");
+            const insertAt = memoryIndex >= 0 ? memoryIndex : scheduleIndex >= 0 ? scheduleIndex + 1 : 0;
+            processingOrder.splice(insertAt, 0, worldStateMarker);
+        }
+
         // Classify WB entries for marker placement
         const wbBeforeEntries = activatedWBEntries.filter(e => isWBBeforePosition(e));
         const wbAfterEntries = activatedWBEntries.filter(e => !isWBBeforePosition(e) && !isWBAtDepthPosition(e));
@@ -784,6 +808,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
                     regexes, { macroEngine: engine, activeTags },
                     input.characterRelations,
                     input.dwellingContext,
+                    input.worldState,
                 );
                 if (markerContent) {
                     // Expand macros in marker content ({{char}}/{{user}} in char descriptions etc.)
@@ -1648,6 +1673,8 @@ export interface GroupAssemblerInput {
     musicCloud?: string;
     musicOnlineHint?: string;
     currentSchedule?: string;
+    /** 世界动态简报，群聊在组级注入一次 */
+    worldState?: string;
     enableVision?: boolean;
     timeContext?: CharacterTimeContext;
     memberTimeContexts?: Record<string, CharacterTimeContext>;
@@ -1812,7 +1839,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
     let orderIdx = 0;
 
     // Markers to skip inside <member> blocks (injected at group level instead)
-    const SKIP_IN_MEMBER = new Set(["personaDescription"]);
+    const SKIP_IN_MEMBER = new Set(["personaDescription", "worldState"]);
 
     // 1. User persona block before members and chat history.
     const userPersonaText = buildUserPersonaText(userIdentity, resolvedUserName);
@@ -1823,6 +1850,21 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
         order: orderIdx++,
         marker: "personaDescription",
     });
+
+    // 1.1 世界动态：同世界共享，只在组级注入一次（不进 <member>）。
+    // 预设里有该条目时尊重其开关；老自定义预设没有该条目时默认注入，避免世界信息丢失。
+    const worldStateOrderEntry = preset?.prompt_order?.find(entry => entry.identifier === "worldState");
+    const allowWorldState = worldStateOrderEntry ? worldStateOrderEntry.enabled : true;
+    const groupWorldState = allowWorldState ? input.worldState?.trim() : "";
+    if (groupWorldState) {
+        blocks.push({
+            text: wrapXml("worldState", groupWorldState),
+            role: "system",
+            depth: beforeHistoryDepth,
+            order: orderIdx++,
+            marker: "worldState",
+        });
+    }
 
     // 1.5 跨成员世界书去重(多人资料包全局规则):
     //  - 独享书(仅 1 个成员绑定):维持现状——前/后条目进该成员的 <member> 块,

@@ -80,6 +80,8 @@ import { getActiveAppTags, getPromptScopeTagSets, isPromptScopeExplicitNone, mat
 import { isNeteaseConfigured, getUserPlaylists, getPlaylistTracks, checkLoginStatus, loadMusicApiConfig } from "./music-service";
 import { buildCalendarScheduleMarker, getCurrentCalendarScheduleForPrompt } from "./calendar-storage";
 import { getWeekStartIso } from "./calendar-utils";
+import { resolveActiveWorldGroup } from "./character-world-storage";
+import { buildWorldStateBrief, resolveWorldBriefScene } from "./world-state-brief";
 import { buildCharacterTimeContext } from "./character-time";
 import { getPromptTimestampOptionsForTimeContext } from "./prompt-time";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
@@ -374,6 +376,8 @@ type ChatPromptBuildOptions = {
     allowMomentsCoverChange?: boolean;
     /** 预览提示词时不消耗「开头浮现」冷却。 */
     previewMode?: boolean;
+    /** 显式指定世界动态简报；空串表示不注入（自定义 APP 未授权时使用）。 */
+    worldState?: string | null;
 };
 
 function matchesPromptProfileRef(prompt: { identifier: string; name?: string }, refs: Set<string>): boolean {
@@ -2000,6 +2004,24 @@ export async function buildChatPromptMessages(
     const coreMemories = coreResults ? formatCoreMemories(coreResults) : "";
     const scheduleSummary = buildCalendarScheduleMarker("character", character.id, getWeekStartIso(now));
     const currentSchedule = getCurrentCalendarScheduleForPrompt("character", character.id, now);
+    // 世界动态简报：按当前聊天场景（线上/线下、场合、意图）裁剪，只读不联网。
+    // 自定义 APP 生成也默认注入；需要屏蔽时由调用方显式传 worldState: ""。
+    const worldGroup = resolveActiveWorldGroup([character.id]);
+    const lastUserText = [...history].reverse().find(message => message.role === "user")?.content ?? "";
+    const worldState = options && options.worldState !== undefined
+        ? (options.worldState ?? "")
+        : worldGroup
+            ? buildWorldStateBrief({
+                groupId: worldGroup.id,
+                scene: resolveWorldBriefScene({
+                    offline: isOfflineMode,
+                    isGroup: false,
+                    userText: typeof lastUserText === "string" ? lastUserText.slice(-400) : "",
+                    currentSchedule,
+                }),
+                currentSchedule,
+            })
+            : "";
     const musicOnlineHint = isNeteaseConfigured() ? "- 你可以推荐任何歌曲，系统会在线搜索并播放。不局限于用户本地音乐库。\n" : "\n";
     const pluginPrompt = await runChatPluginTransform("prompt.system", {
         sessionId: session.id,
@@ -2040,6 +2062,7 @@ export async function buildChatPromptMessages(
         periodCareContext: options?.periodCareContext,
         scheduleSummary,
         currentSchedule,
+        worldState,
         coreMemories,
         longTermMemories,
         worldBookActivationContext: options?.worldBookActivationContext || wbActivationContext,

@@ -35,6 +35,7 @@ import { buildOfflinePromptHistory } from "@/lib/offline-prompt-builder";
 import { EXTRA_PROMPT_APPS, type ExtraPromptAppId } from "@/components/debug-prompt-registry";
 import { CUSTOM_APPS_UPDATED_EVENT, loadInstalledCustomApps } from "@/lib/custom-app-storage";
 import { buildCustomAppChatTags } from "@/lib/custom-app-tags";
+import { buildCustomAppWorldStateBrief } from "@/lib/custom-app-host-api";
 import type { InstalledCustomApp } from "@/lib/custom-app-types";
 import { hydrateKvDb } from "@/lib/kv-db";
 import { previewCheckPhonePromptPayload } from "@/lib/checkphone-engine";
@@ -774,6 +775,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                 appTags: buildCustomAppChatTags(app, {
                     appTags: customAppTags.split(/[,，\s]+/).map(tag => tag.trim()).filter(Boolean),
                 }),
+                worldState: buildCustomAppWorldStateBrief(app, session, { instruction: taskMessage.content }),
             });
             setCustomResult(result);
             setExpandedIdx(new Set()); setBadgesShownIdx(new Set());

@@ -2742,6 +2742,7 @@ const MARKER_NAMES: Record<string, string> = {
     "◇ 角色描述": "charDescription", "◇ 角色性格": "charPersonality",
     "◇ 角色关系": "characterRelations",
     "◇ 世界书（角色后）": "worldInfoAfter", "◇ 日程": "calendarSchedule",
+    "◇ 世界动态": "worldState",
     "◇ 核心记忆": "memoryCore", "◇ 长期记忆": "memoryLongTerm", "◇ [短期记忆]": "shortTermMemory",
 };
 

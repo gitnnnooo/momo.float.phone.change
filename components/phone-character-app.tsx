@@ -40,6 +40,8 @@ import {
   type CharacterWorldGroup,
 } from "@/lib/character-world-storage";
 import { WorldTabStrip, WorldCaseSheet, NewWorldSheet } from "@/components/character/world-tabs";
+import { CharacterTransferSheet } from "@/components/character/character-transfer-sheet";
+import { parseCharacterBundle, type CharacterBundle } from "@/lib/character-bundle";
 import { AvatarCropDialog } from "@/components/ui/avatar-crop-dialog";
 import { RelationCreateDialog, RelationLinkDialog, RelationPairSheet } from "@/components/character/relation-dialogs";
 import { SwipeActionRow, useSwipeActions } from "@/components/ui/swipe-actions";
@@ -319,6 +321,10 @@ export function PhoneCharacterApp({ onClose, onNotice }: PhoneCharacterAppProps)
             }}
             onClearPendingPlacement={() => setPendingPlacementChar(null)}
             onNotice={onNotice}
+            onReloadArchive={() => {
+              setCharacters(loadCharacters());
+              setWorldGroups(loadCharacterWorldGroups());
+            }}
           />
         )}
 
@@ -516,6 +522,7 @@ function CharListView({
   onPlacementDone,
   onClearPendingPlacement,
   onNotice,
+  onReloadArchive,
 }: {
   characters: Character[];
   bgItems: CanvasBgItem[];
@@ -532,6 +539,8 @@ function CharListView({
   onPlacementDone: (char: Character) => void;
   onClearPendingPlacement: () => void;
   onNotice: (text: string) => void;
+  /** 批量导入后重新读取角色与世界分组 */
+  onReloadArchive: () => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [showNpcGen, setShowNpcGen] = useState(false);
@@ -539,6 +548,9 @@ function CharListView({
   const [userIdentities, setUserIdentities] = useState<UserIdentity[]>(() => loadUserIdentities());
   const [showIdentityActions, setShowIdentityActions] = useState(false);
   const [showIdentityImport, setShowIdentityImport] = useState(false);
+  // 批量导入导出面板：null 关闭；"export"/"import" 打开对应分页
+  const [transferMode, setTransferMode] = useState<null | "export" | "import">(null);
+  const [pendingBundle, setPendingBundle] = useState<CharacterBundle | null>(null);
   // 卷宗展示方式：关系图 / 列表（记忆选择）
   const [boardMode, setBoardMode] = useState<"graph" | "list">(() => (typeof window !== "undefined" && kvGet("ai_phone_char_board_mode") === "list" ? "list" : "graph"));
   function switchBoardMode(next: "graph" | "list") {
@@ -1135,6 +1147,13 @@ function CharListView({
     try {
       if (file.type === "application/json" || file.name.endsWith(".json")) {
         const text = await file.text();
+        // 批量打包文件走「导入」面板，可选择关系与目标世界。
+        const bundle = parseCharacterBundle(text);
+        if (bundle) {
+          setPendingBundle(bundle);
+          setTransferMode("import");
+          return;
+        }
         const data = parseCharacterFromJson(text);
         if (!data) return onNotice("解析失败，请检查文件格式");
         const c = createCharacter(data);
@@ -1331,6 +1350,10 @@ function CharListView({
               <button className="wt-bottom-pill-btn" onClick={() => { pendingActionRef.current = 'import'; setShowStylePicker(true); }}>
                 <IconImport />
                 <span>IMPORT</span>
+              </button>
+              <button className="wt-bottom-pill-btn" onClick={() => setTransferMode("export")}>
+                <IconExport />
+                <span>EXPORT</span>
               </button>
               <button className="wt-bottom-pill-btn" onClick={() => { pendingActionRef.current = 'create'; setShowStylePicker(true); }}>
                 <IconPlus />
@@ -1897,6 +1920,27 @@ function CharListView({
             onNotice(`已建立卷宗「${group.name}」`);
           }}
           onClose={() => setShowNewWorld(false)}
+        />
+      )}
+
+      {/* 角色批量导入导出 */}
+      {transferMode && (
+        <CharacterTransferSheet
+          groups={worldGroups}
+          currentWorldId={currentWorldId}
+          initialBundle={transferMode === "import" ? pendingBundle : null}
+          onClose={() => {
+            setTransferMode(null);
+            setPendingBundle(null);
+          }}
+          onFinished={(message, targetGroupId) => {
+            setTransferMode(null);
+            setPendingBundle(null);
+            onReloadArchive();
+            // 导入到别的世界时直接切过去，避免看到空画布。
+            if (targetGroupId) onSelectWorld(targetGroupId);
+            onNotice(message);
+          }}
         />
       )}
 
@@ -3683,6 +3727,16 @@ function IconImport() {
       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
       <polyline points="7 10 12 15 17 10" />
       <line x1="12" y1="15" x2="12" y2="3" />
+    </svg>
+  );
+}
+
+function IconExport() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="17 8 12 3 7 8" />
+      <line x1="12" y1="3" x2="12" y2="15" />
     </svg>
   );
 }

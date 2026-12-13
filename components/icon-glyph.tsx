@@ -1,6 +1,7 @@
 import type { IconId } from "@/lib/desktop-config";
 import {
   mdiCompass,
+  mdiMapOutline,
   mdiCubeOutline,
   mdiDice5,
   mdiFlower,
@@ -24,6 +25,7 @@ import {
   mdiCellphone,
   mdiShopping,
   mdiCalendarMonth,
+  mdiCalendarStar,
   mdiMicrophone,
   mdiScriptTextOutline,
   mdiMapMarker,
@@ -64,6 +66,7 @@ const MDI_PATHS: Record<IconId, string> = {
   shopping: mdiShopping,
   anonymous_forum: mdiCommentMultipleOutline,
   city_guide: mdiCompass,
+  world_state: mdiMapOutline,
   calendar: mdiCalendarMonth,
   interview_magazine: mdiMicrophone,
   vnmode: mdiScriptTextOutline,
@@ -117,7 +120,15 @@ const CUSTOM_APP_FALLBACK_PATHS = [
   mdiTeddyBear,
 ];
 
+// 指定字形的应用：避免按名字哈希抽到不搭的图形（键统一小写）
+const CUSTOM_APP_GLYPH_OVERRIDES: Record<string, string> = {
+  "假日日程": mdiCalendarStar,
+  "holiday.calendar": mdiCalendarStar,
+};
+
 export function customAppGlyphPath(seed: string): string {
+  const override = CUSTOM_APP_GLYPH_OVERRIDES[seed.trim().toLowerCase()];
+  if (override) return override;
   let hash = 0;
   for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
   return CUSTOM_APP_FALLBACK_PATHS[hash % CUSTOM_APP_FALLBACK_PATHS.length];

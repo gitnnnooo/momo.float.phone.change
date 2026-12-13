@@ -405,6 +405,24 @@ export function getCharacterWorldGroup(characterId: string): CharacterWorldGroup
     return loadCharacterWorldGroups().find(group => group.memberIds.includes(characterId)) ?? null;
 }
 
+/** 世界动态 App 当前选中的世界；聊天注入也按它取数，避免两边看到不同世界。 */
+export const ACTIVE_WORLD_KEY = "ai_phone_world_state_world_v1";
+
+/**
+ * 解析世界动态注入使用的世界组：
+ * 1. App 当前选中的世界若包含这些角色，直接用它（看到哪套数据就用哪套）；
+ * 2. 否则自动回退到角色自己所属的世界，不需要手动切换。
+ */
+export function resolveActiveWorldGroup(characterIds: string[]): CharacterWorldGroup | null {
+    const groups = loadCharacterWorldGroups();
+    const selectedId = kvGet(ACTIVE_WORLD_KEY) || "";
+    const selected = groups.find(group => group.id === selectedId);
+    if (selected && characterIds.length > 0 && characterIds.every(id => selected.memberIds.includes(id))) {
+        return selected;
+    }
+    return groups.find(group => group.memberIds.includes(characterIds[0])) ?? selected ?? null;
+}
+
 export function areCharactersInSameWorld(firstCharacterId: string, secondCharacterId: string): boolean {
     if (!firstCharacterId || !secondCharacterId) return false;
     if (firstCharacterId === secondCharacterId) return true;

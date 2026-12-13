@@ -76,6 +76,14 @@ function memoryDayIndex(ts: number, cutoffHour: number): number {
 }
 
 /**
+ * 事件是否落在「尚未结束的记忆日」里：当前记忆日要等跨过 cutoffHour 才算完整，
+ * 这段时间的事件必须留给下一轮总结，否则会把一天劈成两半。
+ */
+function isMemoryDayOpen(ts: number, cutoffHour: number, now = Date.now()): boolean {
+    return memoryDayIndex(ts, cutoffHour) >= memoryDayIndex(now, cutoffHour);
+}
+
+/**
  * Check if summarization should run based on elapsed days, then execute.
  * Trigger: 距上次总结已满 N 天，且期间有新事件。
  * API config is resolved from auxiliary binding (global, not per-character).
@@ -93,13 +101,13 @@ export async function maybeRunSummarization(
     const intervalDays = Math.max(1, config.summarizationIntervalDays ?? 1);
     const cutoffHour = Math.min(23, Math.max(0, config.summarizationDayCutoffHour ?? 5));
     const lastRunAt = getLastSummaryRunAt(characterId);
+    // 当天还没跨过每日结束时间点，无论是否首次运行都不总结，
+    // 否则会把尚未结束的那一天提前切进这一轮。
+    if (new Date().getHours() < cutoffHour) return;
     if (lastRunAt) {
         // 按“记忆日”比较：跨过每日结束时间点才算进入新的一天。
         const days = memoryDayIndex(Date.now(), cutoffHour) - memoryDayIndex(new Date(lastRunAt).getTime(), cutoffHour);
         if (days < intervalDays) return;
-    } else if (new Date().getHours() < cutoffHour) {
-        // 首次运行也遵守每日结束时间点，避免把当天尚未结束的事件提前总结。
-        return;
     }
 
     if (summarizingSet.has(characterId)) return;
@@ -146,12 +154,18 @@ export async function runSummarizationPipeline(
         config.shortTermAllowedSources,
     );
 
-    if (allEntries.length < 4) {
+    // 只总结已经结束的记忆日；当前记忆日的事件留在水位线之后，下一轮再处理。
+    const cutoffHour = Math.min(23, Math.max(0, config.summarizationDayCutoffHour ?? 5));
+    const entries = allEntries.filter(
+        entry => !isMemoryDayOpen(Date.parse(entry.timestamp), cutoffHour),
+    );
+
+    if (entries.length < 4) {
         if (!options?.force) resetEventCounter(characterId);
-        return { success: false, error: allEntries.length === 0 ? "没有可总结的事件" : "事件不足 4 条" };
+        return { success: false, error: entries.length === 0 ? "没有可总结的事件" : "事件不足 4 条" };
     }
 
-    return summarizeEntriesBatch(characterId, characterName, allEntries, config, apiConfig, { triggerCore: true });
+    return summarizeEntriesBatch(characterId, characterName, entries, config, apiConfig, { triggerCore: true });
 }
 
 /** 对一批事件执行一次结构化总结并入库（单批与分批总结共用）。 */
@@ -408,11 +422,15 @@ export async function runChunkedSummarization(
         return { success: false, error: "未配置记忆总结 API（请在绑定配置 → 辅助API绑定中设置）" };
     }
 
+    const cutoffHour = Math.min(23, Math.max(0, config.summarizationDayCutoffHour ?? 5));
+    // 没有显式结束时间的范围（未总结 / 全部）同样跳过尚未结束的记忆日，
+    // 让当天的内容留到下一轮，避免把一天劈成两半。
     const entries = filterTimelineByAllowedSources(
         loadNativeTimeline(characterId, options?.sinceTimestamp ? { afterTimestamp: options.sinceTimestamp } : undefined),
         config.shortTermAllowedSources,
     )
         .filter(entry => !options?.untilTimestamp || entry.timestamp <= options.untilTimestamp)
+        .filter(entry => Boolean(options?.untilTimestamp) || !isMemoryDayOpen(Date.parse(entry.timestamp), cutoffHour))
         .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
     if (entries.length < 4) {
@@ -443,7 +461,6 @@ export async function runChunkedSummarization(
     }
 
     const intervalDays = Math.max(1, config.summarizationIntervalDays ?? 1);
-    const cutoffHour = Math.min(23, Math.max(0, config.summarizationDayCutoffHour ?? 5));
     // 以“记忆日”为界，每 intervalDays 天一块。
     const rawBuckets: NativeTimelineEntry[][] = [];
     let bucketStartDay: number | null = null;

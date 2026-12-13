@@ -66,6 +66,7 @@ import {
   readCustomAppUserProfile,
   readCustomAppVoiceProfiles,
   readCustomAppWorld,
+  readCustomAppWorldBrief,
   readCustomAppRegex,
   readCustomAppStoryBinding,
   recognizeCustomAppSpeech,
@@ -443,7 +444,8 @@ html, body { min-height: 100%; }
       create: function(payload){ return request('world.write', Object.assign({}, payload || {}, { operation: 'create' })); },
       update: function(payload){ return request('world.write', Object.assign({}, payload || {}, { operation: 'upsert' })); },
       delete: function(payload){ return request('world.write', Object.assign({}, payload || {}, { operation: 'delete' })); },
-      activate: function(payload){ return request('world.activate', payload || {}); }
+      activate: function(payload){ return request('world.activate', payload || {}); },
+      readBrief: function(payload){ return request('world.readBrief', payload || {}); }
     },
     media: {
       pick: function(payload){ return request('media.pick', payload || {}); },
@@ -1629,6 +1631,10 @@ export function CustomAppRunner({
     if (action === "world.activate") {
       requirePermission("world.activate");
       return activateCustomAppWorld(app, record);
+    }
+    if (action === "world.readBrief") {
+      requirePermission("world.state.read");
+      return readCustomAppWorldBrief(app, record);
     }
 
     if (action === "media.pick") {

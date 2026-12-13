@@ -29,6 +29,7 @@ const BACK_CONTROL_SELECTOR = [
   ".reading-shelf-back",
   ".reading-header-back",
   ".qj-header-back",
+  ".mem-back-btn",
 ].join(",");
 
 const MODAL_SELECTOR = '[data-ui="modal"]';

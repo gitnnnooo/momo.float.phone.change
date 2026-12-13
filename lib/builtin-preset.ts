@@ -6,7 +6,7 @@ import type { PresetConfig } from "./settings-types";
 import { getCheckPhonePromptTags } from "./checkphone-config";
 
 export const BUILTIN_PRESET_ID = "builtin_default_v1";
-export const BUILTIN_PRESET_VERSION = 266; // 升版本会用出厂内容重写用户的内置预设副本（自定义会丢），非必要不升
+export const BUILTIN_PRESET_VERSION = 267; // 升版本会用出厂内容重写用户的内置预设副本（自定义会丢），非必要不升
 
 export function createBuiltinPreset(): PresetConfig {
     const now = Date.now();
@@ -39,6 +39,7 @@ export function createBuiltinPreset(): PresetConfig {
             { identifier: "worldInfoAfter", enabled: true },
             { identifier: "dwellingContext", enabled: true },
             { identifier: "calendarSchedule", enabled: true },
+            { identifier: "worldState", enabled: true },
             { identifier: "memoryCore", enabled: true },
             { identifier: "memoryLongTerm", enabled: true },
 
@@ -213,6 +214,16 @@ export function createBuiltinPreset(): PresetConfig {
             {
                 identifier: "calendarSchedule",
                 name: "◇ 日程",
+                role: "system",
+                content: "",
+                injection_position: 0,
+                injection_depth: 0,
+                enabled: true,
+                marker: true,
+            },
+            {
+                identifier: "worldState",
+                name: "◇ 世界动态",
                 role: "system",
                 content: "",
                 injection_position: 0,

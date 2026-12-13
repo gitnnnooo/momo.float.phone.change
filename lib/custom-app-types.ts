@@ -36,6 +36,7 @@ export type CustomAppPermission =
   | "calendar.read"
   | "calendar.write"
   | "world.read"
+  | "world.state.read"
   | "world.write"
   | "world.activate"
   | "regex.read"

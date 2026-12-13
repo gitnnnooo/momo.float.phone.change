@@ -1,0 +1,33 @@
+{
+  "id": "holiday.calendar",
+  "name": "假日日程",
+  "version": "1.1.0",
+  "sdkVersion": "1.0",
+  "author": "小坊",
+  "description": "内置法定节假日与调休、流行节日，支持多角色同时排程与生活交集安排，一键同步到系统日历。",
+  "icon": "icon.png",
+  "entry": "index.html",
+  "permissions": [
+    "app.data.read",
+    "app.data.write",
+    "characters.read",
+    "user.profile.read",
+    "ai.generate",
+    "calendar.read",
+    "calendar.write",
+    "chat.sendCard",
+    "ui.toast"
+  ],
+  "resources": {
+    "presets": [
+      "presets.json"
+    ],
+    "regexes": [],
+    "worldBooks": [],
+    "bindings": [],
+    "tools": [],
+    "voices": [],
+    "assets": []
+  },
+  "primaryTags": []
+}

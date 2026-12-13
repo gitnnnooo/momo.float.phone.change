@@ -1195,9 +1195,16 @@ export function MemoryBankPage({
         }
     };
 
-    const renderAnchorRows = () => (
+    const renderAnchorRows = () => {
+        // 最新的排在最上面：与卡片上显示的时间保持一致（优先事件时间）。
+        const sortedAnchors = [...anchors].sort((a, b) => {
+            const aTime = a.eventAt || a.createdAt;
+            const bTime = b.eventAt || b.createdAt;
+            return bTime.localeCompare(aTime);
+        });
+        return (
         <div className="mem-anchor-list">
-            {anchors.map(anchor => (
+            {sortedAnchors.map(anchor => (
                 <div key={anchor.id} className="g-card memory-report-card mem-anchor-card">
                     <div className="mem-report-head">
                         <div className="mem-report-meta">
@@ -1255,7 +1262,8 @@ export function MemoryBankPage({
                 </div>
             ))}
         </div>
-    );
+        );
+    };
 
     const renderMemoryEntries = (type: MemoryEntry["type"], entries: MemoryEntry[], emptyText: string) => {
         // 手写锚点详情：锚点不是 MemoryEntry，单独渲染。
@@ -1309,8 +1317,17 @@ export function MemoryBankPage({
             : coreEntries.length > 0;
 
         // 长期记忆按事件时间倒序；类别卡片里的条目也沿用这个顺序。
+        // 待办页把未解决的排在最前，解决与否不改动各自组内的时间顺序。
         if (type === "long_term") {
-            entries = [...entries].sort((a, b) => memoryEventTime(b).localeCompare(memoryEventTime(a)));
+            const isTodoView = !isCoreView && categoryView === "todo";
+            entries = [...entries].sort((a, b) => {
+                if (isTodoView) {
+                    const aResolved = resolveMemoryStatus(a) === "resolved";
+                    const bResolved = resolveMemoryStatus(b) === "resolved";
+                    if (aResolved !== bResolved) return aResolved ? 1 : -1;
+                }
+                return memoryEventTime(b).localeCompare(memoryEventTime(a));
+            });
         }
         const categoryCounts = new Map<MemoryCategory, number>();
         for (const entry of entries) {
@@ -1583,7 +1600,7 @@ export function MemoryBankPage({
             <>
                 <div className="mem-filter-bar">
                     <span className="mem-anchor-sub">
-                        {isCoreView ? "保留最近 5 份，仅最新一份注入上下文" : "按事件时间从新到旧"}
+                        {isCoreView ? "保留最近 5 份，仅最新一份注入上下文" : categoryView === "todo" ? "未解决优先，按事件时间从新到旧" : "按事件时间从新到旧"}
                     </span>
                 </div>
                 {categoryView === "emotion" && visibleEntries.length > 0 && (
@@ -2487,7 +2504,7 @@ export function MemoryBankPage({
                         icon={Brain}
                         color={BINDING_ACCENTS.embedding}
                         label="核心档案与锚点"
-                        desc="锚点与核心档案共用的注入量"
+                        desc="核心档案优先注入，剩余额度给锚点"
                         value={config.coreMemoryTokenBudget}
                         min={MEMORY_TOKEN_BUDGET_MIN.coreMemoryTokenBudget}
                         max={MEMORY_TOKEN_BUDGET_MAX}

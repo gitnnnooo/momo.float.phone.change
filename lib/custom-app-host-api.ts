@@ -17,6 +17,7 @@ import {
   getCharacterWorldGroupId,
   loadCharacterWorldGroups,
   moveCharacterToWorld,
+  resolveActiveWorldGroup,
   updateCharacterWorldDescription,
 } from "./character-world-storage";
 import {
@@ -39,8 +40,18 @@ import {
 } from "./chat-storage";
 import { flattenCompletionResult, generateChatCompletion } from "./chat-engine";
 import { generateGroupRawCompletion } from "./group-chat-engine";
+import { buildWorldStateBrief, resolveWorldBriefScene, type WorldSceneIntent, type WorldSceneOccasion } from "./world-state-brief";
+import { loadWorldState, resolveWorldWeather } from "./world-state-storage";
+import {
+  formatWorldClock,
+  formatWorldDateKey,
+  formatWorldDateLabel,
+  resolveWorldNow,
+  resolveWorldTimeMode,
+} from "./world-state-clock";
 import {
   deleteCalendarScheduleItem,
+  getCurrentCalendarScheduleForPrompt,
   loadCalendarWeekPlan,
   loadOwnerCalendarPlans,
   replaceCalendarWeekItems,
@@ -188,6 +199,7 @@ const HOST_ACTION_PERMISSIONS: Record<string, CustomAppPermission[]> = {
   "calendar.write": ["calendar.write"],
   "world.write": ["world.write"],
   "world.activate": ["world.activate"],
+  "world.readBrief": ["world.state.read", "world.read"],
   "bridge.send": ["bridge.send"],
 };
 
@@ -1579,6 +1591,131 @@ export function activateCustomAppWorld(app: InstalledCustomApp, record: Record<s
   return activation;
 }
 
+const WORLD_SCENE_OCCASIONS: WorldSceneOccasion[] = ["commute", "work", "meal", "date", "gathering", "errand", "home", "unspecified"];
+const WORLD_SCENE_INTENTS: WorldSceneIntent[] = ["idle", "planning", "ongoing"];
+
+function normalizeWorldOccasion(value: unknown): WorldSceneOccasion {
+  const text = cleanText(value, 40) as WorldSceneOccasion;
+  return WORLD_SCENE_OCCASIONS.includes(text) ? text : "unspecified";
+}
+
+function normalizeWorldIntent(value: unknown): WorldSceneIntent {
+  const text = cleanText(value, 40) as WorldSceneIntent;
+  return WORLD_SCENE_INTENTS.includes(text) ? text : "idle";
+}
+
+/**
+ * 自定义 APP 生成链路的世界动态简报。
+ * 场景优先取 APP 显式传入的 channel/occasion/intent/currentSchedule；
+ * 没传时按 APP 名称与任务推断，例如「假日日程」按筹划安排处理。
+ */
+export function buildCustomAppWorldStateBrief(
+  app: InstalledCustomApp,
+  session: ChatSession,
+  record?: Record<string, unknown>,
+): string {
+  const anchorId = session.isGroup ? session.participantIds?.[0] : session.contactId;
+  if (!anchorId) return "";
+  const group = resolveActiveWorldGroup([anchorId]);
+  if (!group) return "";
+
+  const instruction = cleanUnboundedText(record?.instruction ?? record?.context);
+  const hintText = `${app.name} ${instruction}`;
+  const explicitSchedule = cleanUnboundedText(record?.currentSchedule ?? record?.schedule);
+  const schedule = explicitSchedule || getCurrentCalendarScheduleForPrompt("character", anchorId, new Date()).trim();
+
+  const scene = resolveWorldBriefScene({
+    offline: record?.channel === "offline" || record?.offline === true,
+    isGroup: session.isGroup === true,
+    memberCount: session.participantIds?.length ?? 0,
+    userText: cleanText(record?.userText ?? record?.context, 400),
+    currentSchedule: schedule,
+  });
+  const requestedOccasion = normalizeWorldOccasion(record?.occasion);
+  const requestedIntent = normalizeWorldIntent(record?.intent);
+  if (requestedOccasion !== "unspecified") scene.occasion = requestedOccasion;
+  if (requestedIntent !== "idle") scene.intent = requestedIntent;
+
+  if (scene.intent === "idle" && /日程|日历|时间表|安排|排期|计划/.test(hintText)) {
+    scene.intent = "planning";
+  }
+  if (scene.occasion === "unspecified") {
+    if (/外卖|点餐|吃饭|餐厅|美食|夜宵/.test(hintText)) scene.occasion = "meal";
+    else if (/导航|地图|出行|打车|公交|地铁|路线/.test(hintText)) scene.occasion = "commute";
+    else if (/约会|恋爱|见面/.test(hintText)) scene.occasion = "date";
+  }
+
+  return buildWorldStateBrief({ groupId: group.id, scene, currentSchedule: schedule });
+}
+
+/**
+ * world.readBrief：让自定义 APP（如「假日日程」）读取世界动态简报。
+ * 返回结构化世界状态 + 一段可直接用于日程/提醒编排的自然语言简报。
+ */
+export function readCustomAppWorldBrief(app: InstalledCustomApp, record: Record<string, unknown>): Record<string, unknown> {
+  const characterId = cleanText(record.characterId ?? record.charId, 160);
+  let groupId = cleanText(record.groupId ?? record.worldId, 160);
+  if (!groupId && characterId) groupId = getCharacterWorldGroupId(characterId) ?? "";
+  if (!groupId) groupId = loadCharacterWorldGroups()[0]?.id ?? "";
+  if (!groupId) throw new Error("world.readBrief 没有可用的世界组。");
+  const group = loadCharacterWorldGroups().find(item => item.id === groupId);
+  if (!group) throw new Error("world.readBrief 指定的世界组不存在。");
+
+  const offline = record.channel === "offline" || record.offline === true;
+  const peopleCount = Math.max(2, Math.min(50, Math.round(Number(record.peopleCount) || 2)));
+  const currentSchedule = cleanUnboundedText(record.currentSchedule ?? record.schedule);
+  const scene = resolveWorldBriefScene({
+    offline,
+    isGroup: peopleCount > 2,
+    memberCount: Math.max(0, peopleCount - 1),
+    userText: cleanText(record.userText ?? record.context, 400),
+    currentSchedule,
+    placeHint: cleanText(record.placeHint ?? record.place, 80),
+  });
+  const requestedOccasion = normalizeWorldOccasion(record.occasion);
+  const requestedIntent = normalizeWorldIntent(record.intent);
+  if (requestedOccasion !== "unspecified") scene.occasion = requestedOccasion;
+  if (requestedIntent !== "idle") scene.intent = requestedIntent;
+  const brief = buildWorldStateBrief({ groupId, scene, currentSchedule });
+
+  const state = loadWorldState(groupId);
+  const worldNow = resolveWorldNow(state);
+  const todayKey = formatWorldDateKey(worldNow);
+  const tomorrow = new Date(worldNow.getFullYear(), worldNow.getMonth(), worldNow.getDate() + 1);
+  const tomorrowKey = formatWorldDateKey(tomorrow);
+
+  return {
+    ok: true,
+    appId: app.id,
+    group: {
+      id: group.id,
+      name: group.name,
+      city: group.city,
+      weatherCity: state.weatherCity?.trim() || group.city || "",
+      description: group.description,
+    },
+    timeMode: resolveWorldTimeMode(),
+    now: {
+      iso: worldNow.toISOString(),
+      date: todayKey,
+      dateLabel: formatWorldDateLabel(worldNow),
+      clock: formatWorldClock(worldNow),
+    },
+    scene: {
+      ...scene,
+      occasion: normalizeWorldOccasion(scene.occasion),
+      intent: normalizeWorldIntent(scene.intent),
+    },
+    weather: {
+      today: resolveWorldWeather(state, todayKey),
+      tomorrow: resolveWorldWeather(state, tomorrowKey),
+    },
+    weekly: state.weekly,
+    lifeDetails: state.lifeDetails,
+    brief,
+  };
+}
+
 export async function saveCustomAppMedia(record: Record<string, unknown>): Promise<Record<string, unknown>> {
   const dataUrl = cleanText(record.dataUrl, 25_000_000);
   if (!dataUrl) throw new Error("media.save 需要 dataUrl。");
@@ -2253,6 +2390,7 @@ export async function generateCustomAppText(app: InstalledCustomApp, record: Rec
     activateAllWorldBooks,
     toolsAllowed,
     forceEnableTools: enableTools,
+    worldState: buildCustomAppWorldStateBrief(app, session, record),
   }, {
     onTextPart: (text, _senderInfo, options) => {
       const content = cleanUnboundedText(text);
@@ -2388,6 +2526,7 @@ export async function generateCustomAppGroupText(app: InstalledCustomApp, record
     promptProfile: profile ?? undefined,
     apiConfigId: cleanText(record.apiConfigId ?? record.configId, 160) || undefined,
     appId: `custom_app:${app.id}`,
+    worldState: buildCustomAppWorldStateBrief(app, session, record),
   });
   const text = cleanUnboundedText(completion.text);
   const serializedMessages = text
@@ -2690,6 +2829,8 @@ export async function executeCustomAppHostAction(
       return writeCustomAppWorld(app, payload);
     case "world.activate":
       return activateCustomAppWorld(app, payload);
+    case "world.readBrief":
+      return readCustomAppWorldBrief(app, payload);
     case "bridge.send":
       return sendCustomAppBridgeOutbox(payload);
     default:

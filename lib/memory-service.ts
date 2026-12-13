@@ -100,7 +100,7 @@ export async function retrieveCoreMemoriesForPrompt(
     characterId: string,
     config: MemoryConfig,
 ): Promise<MemoryEntry[]> {
-    // 手写锚点独立存储，但作为固定核心记忆始终注入（排在最前，不衰减）。
+    // 手写锚点独立存储；核心档案优先注入，锚点用剩余额度，避免锚点过长把核心档案整段挤掉。
     const [allCoreEntries, anchors] = await Promise.all([
         loadMemoryEntriesByType(characterId, "core"),
         loadAnchors(characterId),
@@ -111,12 +111,13 @@ export async function retrieveCoreMemoriesForPrompt(
         .sort((a, b) => String(b.updatedAt ?? b.createdAt).localeCompare(String(a.updatedAt ?? a.createdAt)))
         .slice(0, 1);
     const pinnedEntries = anchors.map(anchorToPinnedEntry);
-    const pinnedTokens = pinnedEntries.reduce((sum, entry) => sum + estimateTokens(entry.content) + 4, 0);
-    if (coreEntries.length === 0) return pinnedEntries;
-
+    if (coreEntries.length === 0) {
+        return fillByBudget(pinnedEntries, config.coreMemoryTokenBudget);
+    }
+    const coreTokens = coreEntries.reduce((sum, entry) => sum + estimateTokens(entry.content) + 4, 0);
     return [
-        ...pinnedEntries,
-        ...fillByBudget(coreEntries, Math.max(0, config.coreMemoryTokenBudget - pinnedTokens)),
+        ...coreEntries,
+        ...fillByBudget(pinnedEntries, Math.max(0, config.coreMemoryTokenBudget - coreTokens)),
     ];
 }
 

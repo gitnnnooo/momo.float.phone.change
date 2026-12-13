@@ -1566,6 +1566,74 @@
 .wt-btn-danger:not(:disabled):hover { background: #fff5f5; }
 .wt-btn-small { padding: 3px 9px; font-size: calc(11px * var(--app-text-scale, 1)); }
 
+/* ═══ 角色批量导入导出 ═══ */
+
+.wt-transfer-tabs {
+  display: flex;
+  gap: 6px;
+  margin: 4px 0 2px;
+}
+
+.wt-transfer-tab {
+  flex: 1;
+  padding: 7px 10px;
+  border: 1px solid #d8d8d8;
+  border-radius: 3px;
+  background: #ffffff;
+  color: #555555;
+  font-family: inherit;
+  font-size: calc(12px * var(--app-text-scale, 1));
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.wt-transfer-tab.is-active {
+  background: #222222;
+  border-color: #222222;
+  color: #ffffff;
+}
+
+.wt-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: calc(12.5px * var(--app-text-scale, 1));
+  line-height: 1.5;
+  color: #333333;
+}
+
+.wt-check-row input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  accent-color: #222222;
+}
+
+.wt-transfer-preview {
+  margin: 9px 0 0;
+  font-size: calc(12.5px * var(--app-text-scale, 1));
+  font-weight: 700;
+  color: #111111;
+}
+
+.wt-transfer-error {
+  margin: 8px 0 0;
+  font-size: calc(11.5px * var(--app-text-scale, 1));
+  color: #d32f2f;
+}
+
+.wt-transfer-pick {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.wt-transfer-new-world { margin-top: 8px; }
+
 /* ═══ 拉线交互 ═══ */
 
 .wt-relation-row {

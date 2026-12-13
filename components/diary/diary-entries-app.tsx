@@ -2,7 +2,7 @@
 
 import { useMascotScene } from "@/components/mascot/use-mascot-scene";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
-import { Bot, ChevronLeft, Clock3, NotebookPen, Trash2, WandSparkles, X } from "lucide-react";
+import { Bot, ChevronLeft, ChevronRight, Clock3, NotebookPen, Trash2, WandSparkles, X } from "lucide-react";
 import { DotsThree } from "@phosphor-icons/react";
 
 import { loadCharacters } from "@/lib/character-storage";
@@ -81,6 +81,18 @@ function formatEntryTime(value: string): string {
   return `${date.getFullYear()}.${String(date.getMonth() + 1).padStart(2, "0")}.${String(date.getDate()).padStart(2, "0")}`;
 }
 
+function formatEntryDay(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "--";
+  return String(date.getDate()).padStart(2, "0");
+}
+
+function formatEntryShortDate(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${String(date.getMonth() + 1).padStart(2, "0")}.${String(date.getDate()).padStart(2, "0")}`;
+}
+
 function clipText(value: string, maxLength: number): string {
   const normalized = value.replace(/\s+/g, " ").trim();
   return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}...` : normalized;
@@ -147,6 +159,7 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
   const entryDragScrollLockRef = useRef<DiaryEntryDragScrollLock | null>(null);
   const entryDragTouchMoveBlockerRef = useRef<((event: globalThis.TouchEvent) => void) | null>(null);
   const readerTouchStartXRef = useRef<number | null>(null);
+  const readerScrollRef = useRef<HTMLDivElement | null>(null);
 
   const notify = useCallback((message: string) => {
     onNotice?.(message);
@@ -579,10 +592,17 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
     onReadingChange?.(readingActive);
   }, [onReadingChange, readingActive]);
   useEffect(() => () => onReadingChange?.(false), [onReadingChange]);
+
+
   useMascotScene("diary", activeBook ? `角色日记 · ${characters.find(character => character.id === activeBook.characterId)?.name || "角色"}` : "角色日记", {
     characterId: activeBook?.characterId || "", entryId: readerEntry?.id || "",
   });
   const activeBookBusy = Boolean(activeBook && generatingCharacterIds.includes(activeBook.characterId));
+  const coverVisible = !activeBook || bookView === "index" || !readerEntry;
+  const coverTitle = activeBook ? `${activeBook.characterName} 的日记` : "日记本";
+  const coverSubtitle = activeBook
+    ? `共 ${activeBook.entries.length} 篇手写日常`
+    : "每个角色一本，点开翻阅";
 
   return (
     <section className={`diary-app diary-entry-app ${entryDrag ? "is-entry-dragging" : ""}`} style={diaryEntryStyle}>
@@ -601,9 +621,9 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
         >
           <ChevronLeft size={20} />
         </button>
-        <div>
-          <h1>{activeBook ? `${activeBook.characterName} 的日记` : "日记"}</h1>
-          <p>{activeBook ? `共 ${activeBook.entries.length} 篇手写日常` : "每个角色一本，点开翻阅"}</p>
+        <div className={`diary-header-title${coverVisible ? " is-cover" : ""}`}>
+          <h1>{coverTitle}</h1>
+          <p>{coverSubtitle}</p>
         </div>
         <input
           ref={fontFileRef}
@@ -639,7 +659,7 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
         </span>
       </header>
 
-      <main ref={entryMainRef} className="diary-entry-main">
+      <main ref={entryMainRef} className={`diary-entry-main${readingActive ? " diary-entry-main--reading" : ""}`}>
         {entries.length === 0 ? (
           <div className="diary-entry-empty">
             <NotebookPen size={34} strokeWidth={1.5} />
@@ -647,10 +667,19 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
             <p>让角色先写一篇，纸面会从这里开始铺开。</p>
             <button type="button" onClick={() => setWritePanelOpen(true)}>让TA写一篇</button>
           </div>
-        ) : activeBook ? (
-          bookView === "read" && readerEntry ? (
+        ) : (
+          <>
+            {coverVisible ? (
+              <div className="diary-cover">
+                <h2 className="diary-cover-title">{coverTitle}</h2>
+                <p className="diary-cover-sub">{coverSubtitle}</p>
+                <span className="diary-cover-flourish" aria-hidden="true" />
+              </div>
+            ) : null}
+            {activeBook ? (
+              bookView === "read" && readerEntry ? (
             <div
-              className="diary-reader"
+              className="diary-reader diary-reader--paged"
               onTouchStart={(event) => {
                 readerTouchStartXRef.current = event.touches[0]?.clientX ?? null;
               }}
@@ -661,39 +690,57 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
                 if (startX == null || endX == null) return;
                 const dx = endX - startX;
                 if (Math.abs(dx) < 56) return;
-                const max = activeBook.entries.length - 1;
-                setReaderIndex(index => dx > 0 ? Math.max(0, index - 1) : Math.min(max, index + 1));
+                const goingPrev = dx > 0;
+                // 不分页：左右滑动直接切上一篇 / 下一篇，正文靠上下滚动阅读。
+                if (goingPrev) {
+                  if (readerIndex <= 0) return;
+                  setReaderIndex(index => Math.max(0, index - 1));
+                } else {
+                  if (readerIndex >= activeBook.entries.length - 1) return;
+                  setReaderIndex(index => Math.min(activeBook.entries.length - 1, index + 1));
+                }
               }}
             >
-              <article className="diary-reader-paper" key={readerEntry.id}>
-                <div className="diary-reader-scroll">
-                  <header>
-                    <span className="diary-reader-date">{formatEntryTime(readerEntry.createdAt)}</span>
-                    <h2>{readerEntry.title}</h2>
-                  </header>
-                  <div className="diary-entry-blocks">
-                    {readerEntry.blocks.map((block, index) => (
-                      <DiaryBlockView key={`${block.type}-${index}`} block={block} />
-                    ))}
+              <div className="diary-notebook diary-notebook--reader">
+                <DiarySpiralRings count={12} />
+              <article className="diary-reader-paper diary-reader-paper--paged" key={readerEntry.id}>
+                <div ref={readerScrollRef} className="diary-reader-scroll diary-reader-scroll--paged">
+                  <div className="diary-reader-page">
+                    <header>
+                      <span className="diary-reader-date">{formatEntryTime(readerEntry.createdAt)}</span>
+                      <h2>{readerEntry.title}</h2>
+                    </header>
+                      <div className="diary-entry-blocks">
+                        {readerEntry.blocks.map((block, index) => (
+                          <DiaryBlockView key={`${readerEntry.id}-${index}`} block={block} />
+                        ))}
+                      </div>
+                      <footer className="diary-reader-foot">
+                        <span>{readerEntry.characterName}</span>
+                        <button
+                          type="button"
+                          className="diary-reader-delete"
+                          aria-label="删除这篇日记"
+                          title="删除这篇日记"
+                          onClick={() => setDeleteCandidateEntry(readerEntry)}
+                        >
+                          <Trash2 size={15} strokeWidth={1.8} />
+                        </button>
+                      </footer>
                   </div>
-                  <footer className="diary-reader-foot">
-                    <span>{readerEntry.characterName}</span>
-                    <button
-                      type="button"
-                      className="diary-reader-delete"
-                      aria-label="删除这篇日记"
-                      title="删除这篇日记"
-                      onClick={() => setDeleteCandidateEntry(readerEntry)}
-                    >
-                      <Trash2 size={15} strokeWidth={1.8} />
-                    </button>
-                  </footer>
                 </div>
               </article>
-              <p className="diary-reader-progress">第 {readerPosition + 1} / {activeBook.entries.length} 篇 · 左右滑动翻页</p>
+              </div>
+              <p className="diary-reader-progress">
+                第 {readerPosition + 1} / {activeBook.entries.length} 篇
+                {" · "}上下滑动阅读
+              </p>
             </div>
           ) : (
-            <div className="diary-entry-list">
+            <div className="diary-notebook">
+              <DiarySpiralRings />
+              <div className="diary-notebook-paper">
+                <div className="diary-entry-list">
               {activeBook.entries.map((entry, index) => (
                 <DiaryEntryCard
                   key={entry.id}
@@ -715,12 +762,17 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
                   }}
                 />
               ))}
+                </div>
+              </div>
             </div>
           )
-        ) : (
-          <div className="diary-shelf">
-            {[0, 1].map(column => (
-              <div className="diary-shelf-column" key={column}>
+            ) : (
+              <div className="diary-notebook">
+                <DiarySpiralRings />
+                <div className="diary-notebook-paper">
+                  <div className="diary-shelf">
+                    {[0, 1].map(column => (
+                      <div className="diary-shelf-column" key={column}>
                 {books.filter((_, index) => index % 2 === column).map(book => (
                   <DiaryBookCover
                     key={book.characterId}
@@ -733,9 +785,13 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
                     }}
                   />
                 ))}
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
-            ))}
-          </div>
+            )}
+          </>
         )}
       </main>
 
@@ -748,7 +804,6 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
           onClick={() => generateForCharacters([activeBook.characterId])}
         >
           <WandSparkles size={18} strokeWidth={1.7} />
-          {activeBookBusy ? <DiaryWritingStatus /> : <span>让TA写</span>}
         </button>
       ) : null}
 
@@ -835,6 +890,15 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
 
 const DIARY_BOOK_COVER_COUNT = 6;
 
+/** 螺旋装订圈：纯装饰，数量固定由外框宽度自然分摊。 */
+function DiarySpiralRings({ count = 10 }: { count?: number }) {
+  return (
+    <span className="diary-spiral" aria-hidden="true">
+      {Array.from({ length: count }, (_, index) => <i key={index} />)}
+    </span>
+  );
+}
+
 function hashText(value: string): number {
   let hash = 0;
   for (let index = 0; index < value.length; index += 1) {
@@ -854,18 +918,17 @@ function DiaryBookCover({ book, busy, onOpen }: { book: DiaryBook; busy: boolean
       onClick={onOpen}
     >
       <span className="diary-book-spine" aria-hidden="true" />
-      <span className="diary-book-frame" aria-hidden="true" />
-      <span className="diary-book-label">
-        <span className="diary-book-avatar">
-          {book.avatar ? <img src={book.avatar} alt="" /> : <Bot size={20} />}
-        </span>
-        <strong>{book.characterName}</strong>
-        <em>{busy ? <DiaryWritingStatus /> : "的日记本"}</em>
+      <span className="diary-book-tape" aria-hidden="true" />
+      <span className="diary-book-title">{book.characterName}</span>
+      <span className="diary-book-sub">
+        {busy
+          ? <DiaryWritingStatus />
+          : `${book.entries.length} 篇${latest ? ` · ${formatEntryShortDate(latest.createdAt)}` : ""}`}
       </span>
-      <span className="diary-book-meta">
-        <span>{book.entries.length} 篇</span>
-        <time>{formatEntryTime(latest.createdAt)}</time>
+      <span className="diary-book-photo">
+        {book.avatar ? <img src={book.avatar} alt="" /> : <Bot size={20} />}
       </span>
+      <span className="diary-book-lines" aria-hidden="true" />
     </button>
   );
 }
@@ -875,17 +938,19 @@ function DiaryEntryCardContent({ entry }: { entry: DiaryEntry }) {
   const markers = getEntryMarkers(entry);
   return (
     <>
-      <span className="diary-entry-card-kicker">DIARY</span>
-      {markers.length > 0 ? (
-        <span className="diary-entry-card-markers">
-          {markers.map(marker => <span key={marker} className="diary-entry-marker">{marker}</span>)}
-        </span>
-      ) : null}
-      <strong>{entry.title}</strong>
-      <span className="diary-entry-card-text">{clipText(preview || entry.body, 130)}</span>
-      <span className="diary-entry-card-meta">
-        <span>{entry.characterName}</span>
-        <time>{formatEntryTime(entry.createdAt)}</time>
+      <span className="diary-entry-row-mark" aria-hidden="true">{formatEntryDay(entry.createdAt)}</span>
+      <span className="diary-entry-row-body">
+        <strong>{entry.title}</strong>
+        <span className="diary-entry-card-text">{clipText(preview || entry.body, 60)}</span>
+        {markers.length > 0 ? (
+          <span className="diary-entry-card-markers">
+            {markers.map(marker => <span key={marker} className="diary-entry-marker">{marker}</span>)}
+          </span>
+        ) : null}
+      </span>
+      <span className="diary-entry-row-tail">
+        <time>{formatEntryShortDate(entry.createdAt)}</time>
+        <ChevronRight size={15} strokeWidth={2} aria-hidden="true" />
       </span>
     </>
   );

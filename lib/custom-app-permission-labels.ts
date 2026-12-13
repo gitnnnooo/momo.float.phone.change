@@ -37,6 +37,7 @@ export const PERMISSION_LABELS: Record<string, string> = {
   "calendar.read": "读取日历日程",
   "calendar.write": "写入日历日程",
   "world.read": "读取世界书",
+  "world.state.read": "读取世界动态（世界时间、天气、本周活动与生活细节）",
   "world.write": "写入世界书",
   "world.activate": "启停世界书条目",
   "regex.read": "读取正则规则组",
