@@ -32,6 +32,8 @@
 @import "../styles/qa.css";
 @import "../styles/city-guide.css";
 @import "../styles/world-state.css";
+/* 情绪系统（心潮）样式：位于最后，覆盖上面的通用卡片细节 */
+@import "../styles/emotion.css";
 
 @theme {
   /* 间距 (4px 基准) */

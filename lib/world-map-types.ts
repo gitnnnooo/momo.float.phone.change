@@ -2,6 +2,7 @@
 // 生活圈地图：以锚点为中心的街区网格，地点挂在街道上。
 // 数据按「世界组」隔离，与世界动态共享同一套 worldGroupId。
 
+import type { CityGuideSceneId } from "./city-guide-storage";
 import type { WorldDirectoryCategoryId, WorldDirectoryRing } from "./world-state-types";
 
 export type WorldMapPoint = { x: number; y: number };
@@ -130,6 +131,19 @@ export type WorldMapPlace = {
         price?: string;
         note?: string;
     };
+    /** 从城市指南收进地图的地点：记录来源，便于回链与去重。 */
+    guideRef?: {
+        city: string;
+        rankingId: string;
+        spotId: string;
+        sceneId?: CityGuideSceneId;
+        /** 是否由「收进地图」新建：撤销时新建的删掉，原有的只去掉收藏 */
+        created?: boolean;
+    };
+    /** 用户主动收藏（只有收藏/常去/想去的地点在指南里标记为已上图）。 */
+    favorite?: boolean;
+    /** 到访状态：想去 / 去过 / 常去。 */
+    visitStatus?: "wanted" | "visited" | "regular";
 };
 
 /** 记忆里出现、但还没落位的地点。 */
@@ -175,6 +189,8 @@ export type WorldMapState = {
     tombstones: WorldPlaceTombstone[];
     /** 用户手动清空过地点的时间；有值时不会自动按目录重新生成 */
     clearedAt?: string;
+    /** 出厂初始地点已铺过的时间；铺过之后即使被逐个删空也不再补回 */
+    seededAt?: string;
     /** 已配置过基础设施的圈子：districtId -> 配置时间；配过后不再重复配置 */
     basicConfiguredAt?: Record<string, string>;
     updatedAt: string;

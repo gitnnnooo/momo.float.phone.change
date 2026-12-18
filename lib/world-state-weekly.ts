@@ -34,8 +34,10 @@ const WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周�
 function resolveApiConfig(): ApiConfig | null {
     const configs = loadApiConfigs();
     if (configs.length === 0) return null;
-    const binding = resolveBinding(loadBindingConfig());
-    return configs.find(config => config.id === binding.apiConfigId) ?? configs[0] ?? null;
+    const bindingConfig = loadBindingConfig();
+    const binding = resolveBinding(bindingConfig);
+    // 世界动态专用 API 优先，没配就回退到全局文本 API
+    return configs.find(config => config.id === (bindingConfig.worldStateApiConfigId || binding.apiConfigId)) ?? configs[0] ?? null;
 }
 
 function toText(value: unknown): string {
@@ -302,12 +304,12 @@ async function requestWorldWeekly(
         weekDates.map(item => `${item.label}=${item.date}`).join("，"),
         "",
         "要求：",
-        "1. events：2-5 个本周内的公共事件或固定活动（市集、演出、展览、街区活动、考试周、招聘、节庆等）。不要写角色私事，不要出现真实人物姓名。",
+        "1. events：2-5 个本周内的公共事件或固定活动（市集、演出、展览、街区活动、考试周、招聘、节庆等）。这些必须是角色生活圈里的事：校园、大学城、住处周边，下课或下班顺路遛个弯就能碰到——步行 15 分钟内、免费或很便宜、随到随看、不需要预约。不要写需要跨区专程前往、要花半天以上、要提前买票或排进行程的活动，那类不属于这里。",
         "2. shops：只能从「用户已添加的地点」里选 0-3 个，写它们本周的状态（营业/休息/排队/换季/促销/临时关闭），不得出现清单之外的名称；清单为空时返回 []。",
         "3. microChanges：2-5 条细微可感知的变化（修路、落叶、新店装潢、路灯坏了、物价小涨、街角多了只猫）。",
         "4. lifeDetails：2-4 条长期生活信息（物价水平、通勤节奏、公共秩序、当地习惯、常用说法），不要和本周事件重复。",
         "5. 内容要贴合世界观与季节天气，具体、克制，像真实生活的侧面，不要空泛口号。",
-        "6. 【生活圈优先】events 优先写校园、大学城、住处周边能步行或短途到达的活动；城市级、需要跨区专门前往的活动最多 1 个。",
+        "6. 【近处优先】每一条 event 都要能从日常动线里顺带遇到，地点写成生活圈内的具体位置（教学楼前广场、南门、宿舍楼下、街区小广场），而不是城市地标。",
         "7. 【节令一致】活动必须符合本周节令：法定假期写假期氛围（出行、人多、营业时间调整、节庆活动），调休补班日写正常上班上课；节日当天优先写与该节日相关的活动。不要出现与节令冲突的安排（例如假期当天写「正常上课」「照常上班」）。",
         "",
         "只输出 JSON，不要解释、不要 Markdown 代码块：",

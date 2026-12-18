@@ -305,6 +305,20 @@
   gap: 9px;
 }
 
+/* 地点列表顶部：数量 + 换一批 */
+.cg-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 2px;
+}
+
+.cg-list-count {
+  color: var(--c-icon);
+  font-size: calc(10.5px * var(--app-text-scale, 1));
+}
+
 .cg-entry {
   display: flex;
   align-items: flex-start;
@@ -318,6 +332,195 @@
   text-align: left;
   cursor: pointer;
   transition: transform 0.14s ease, opacity 0.14s ease;
+}
+
+/* 每条地点右侧的「收进地图」 */
+.cg-entry-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+}
+
+.cg-entry-row .cg-entry {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 收进地图：贴在地点卡片右上角，和店名同一行 */
+.cg-save-btn {
+  position: absolute;
+  top: 13px;
+  right: 13px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--c-card-border);
+  border-radius: 9px;
+  background: var(--c-card);
+  color: var(--cg-accent);
+  cursor: pointer;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+
+.cg-save-btn:active {
+  transform: scale(0.94);
+  opacity: 0.8;
+}
+
+/* 已经收进地图：换成「已收录」配色，点击可移除 */
+.cg-save-btn[data-active] {
+  color: var(--cg-accent);
+  border-color: color-mix(in srgb, var(--cg-accent) 45%, var(--c-card-border));
+  background: color-mix(in srgb, var(--cg-accent) 10%, var(--c-card));
+}
+
+/* 收藏成功提示 */
+.cg-map-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--cg-accent) 12%, var(--c-card));
+  color: var(--c-text);
+  font-size: calc(11.5px * var(--app-text-scale, 1));
+  line-height: 1.5;
+}
+
+/* 详情页的收进地图按钮 */
+.cg-detail-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.cg-detail-actions .cg-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 打卡：去过 / 常去 */
+.cg-detail-actions {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.cg-chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--c-card-border);
+  background: var(--c-card);
+  color: var(--c-text);
+  font-size: calc(11.5px * var(--app-text-scale, 1));
+  cursor: pointer;
+}
+
+.cg-chip.is-on {
+  border-color: var(--cg-accent);
+  background: color-mix(in srgb, var(--cg-accent) 14%, var(--c-card));
+  color: var(--cg-accent);
+}
+
+.cg-visit-note {
+  margin-top: 6px;
+  color: var(--c-text-muted, var(--c-text));
+  font-size: calc(11px * var(--app-text-scale, 1));
+}
+
+/* 收进地图弹层：独立面板，不沿用确认弹窗的居中/半透明样式 */
+.cg-save-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: calc(100% - 48px);
+  max-width: 340px;
+  max-height: 82vh;
+  overflow-y: auto;
+  margin: auto;
+  padding: 18px 18px 16px;
+  box-sizing: border-box;
+  border-radius: 18px;
+  /* 主题里的 --c-page-body-bg 可能带透明度，先垫一层纯白保证不透底 */
+  background-color: #fff;
+  background-image: linear-gradient(var(--c-page-body-bg, #fff), var(--c-page-body-bg, #fff));
+  border: 1px solid var(--c-card-border);
+  box-shadow: 0 18px 48px rgba(20, 24, 28, 0.28);
+  opacity: 1;
+  animation: cg-confirm-in 0.16s ease;
+  text-align: left;
+}
+
+.cg-save-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cg-save-head h3 {
+  margin: 0;
+  font-size: calc(16px * var(--app-text-scale, 1));
+  font-weight: 650;
+  color: var(--c-text-title);
+  text-align: left;
+}
+
+.cg-save-spot {
+  margin: 0;
+  font-size: calc(12.5px * var(--app-text-scale, 1));
+  color: var(--c-text);
+  text-align: left;
+}
+
+.cg-save-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: calc(11px * var(--app-text-scale, 1));
+  color: var(--c-icon);
+}
+
+.cg-save-field select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--c-card-border);
+  border-radius: 10px;
+  background: var(--c-input);
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: calc(12px * var(--app-text-scale, 1));
+}
+
+.cg-save-hint {
+  margin: 0;
+  font-size: calc(10.5px * var(--app-text-scale, 1));
+  line-height: 1.6;
+  color: var(--c-icon);
+  text-align: left;
+}
+
+.cg-save-error {
+  margin: 0;
+  font-size: calc(11px * var(--app-text-scale, 1));
+  line-height: 1.5;
+  color: #c0574f;
+  text-align: left;
+}
+
+.cg-save-actions {
+  display: flex;
+  gap: 9px;
+  margin-top: 4px;
+}
+
+.cg-save-actions button {
+  flex: 1 1 0;
+  height: 38px;
 }
 
 .cg-entry:active {
@@ -357,6 +560,8 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
+  /* 给右上角的「收进地图」让位，避免店名压到按钮下面 */
+  padding-right: 30px;
 }
 
 .cg-entry-head strong {
@@ -684,7 +889,7 @@
   z-index: 40;
   display: flex;
   align-items: flex-end;
-  background: rgba(0, 0, 0, 0.28);
+  background: rgba(0, 0, 0, 0.38);
   animation: cg-fade-in 0.16s ease;
 }
 
@@ -1457,42 +1662,57 @@
   line-height: 1.6;
 }
 
-.cg-event-hook,
-.cg-event-opener {
+/* 头部设置按钮：与世界动态的图标按钮保持一致 */
+.cg-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--c-card-border);
+  border-radius: 999px;
+  background: var(--c-card);
+  color: var(--c-text-secondary);
+  cursor: pointer;
+}
+
+.cg-icon-btn:active {
+  opacity: 0.6;
+}
+
+/* 天气与指南的联动提示 */
+/* 场景入口顶部：说明在左，天气在右 */
+.cg-scenes-head {
   display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  padding: 8px 10px;
-  border-radius: 10px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 2px 2px;
 }
 
-.cg-event-hook {
-  background: var(--cg-accent-soft);
-}
-
-.cg-event-opener {
-  background: var(--cg-warn-soft);
-}
-
-.cg-event-hook > span,
-.cg-event-opener > span {
-  flex: none;
-  padding-top: 1px;
-  color: var(--c-text);
-  font-size: calc(10px * var(--app-text-scale, 1));
-  font-weight: 600;
-}
-
-.cg-event-hook p,
-.cg-event-opener p {
-  flex: 1 1 auto;
+.cg-scenes-head .cg-section-hint {
   margin: 0;
-  color: var(--c-text-title);
-  font-size: calc(12px * var(--app-text-scale, 1));
-  line-height: 1.6;
 }
 
-.cg-event-opener .cg-text-btn {
+.cg-weather-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: none;
-  padding-top: 0;
+  color: var(--c-icon);
+  font-size: calc(10px * var(--app-text-scale, 1));
+  line-height: 1.35;
+}
+
+.cg-weather-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--cg-accent) 8%, transparent);
+  color: var(--c-icon);
+  font-size: calc(10px * var(--app-text-scale, 1));
+  line-height: 1.35;
 }

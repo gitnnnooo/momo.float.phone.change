@@ -41,6 +41,7 @@ import {
     Compass,
 } from "lucide-react";
 import { PageShell } from "@/components/ui/page-shell";
+import { CityGuideApp } from "@/components/city-guide/city-guide-app";
 import {
     ACTIVE_WORLD_KEY,
     CHARACTER_WORLDS_UPDATED_EVENT,
@@ -50,6 +51,14 @@ import {
 } from "@/lib/character-world-storage";
 import { kvGet, kvSet } from "@/lib/kv-db";
 import { loadChatAppSettings } from "@/lib/chat-storage";
+import {
+    getCityGuideEventKindLabel,
+    loadCityGuideEvents,
+    loadCityGuidePlans,
+    type CityGuideEvent,
+    type CityGuidePlanCard,
+} from "@/lib/city-guide-storage";
+import { syncCityGuideWorldbook } from "@/lib/city-guide-worldbook";
 import {
     alignWorldVirtualNowToSystem,
     formatWorldClock,
@@ -68,9 +77,12 @@ import {
     buildClothingAdvice,
     clearManualWorldWeather,
     refreshWorldWeather,
+    resolveHourlyWeather,
     setManualWorldWeather,
 } from "@/lib/world-state-weather";
+import { listCachedCities } from "@/lib/world-weather-city-store";
 import { WeatherTempCurve } from "./weather-temp-curve";
+import { WeatherHourlyCurve } from "./weather-hourly-curve";
 import { WorldMonthCalendar } from "./world-month-calendar";
 import { WorldMapView } from "./world-map-view";
 import { WorldCityMap } from "./world-city-map";
@@ -92,11 +104,12 @@ import {
     type AddPlaceAtInput,
 } from "@/lib/world-map-editor";
 import { generateBasicFacilities } from "@/lib/world-basics";
+import { seedInitialMapPlaces } from "@/lib/world-map-seed";
 import { resolveEntryDistrict } from "@/lib/world-map-generator";
 import { WORLD_DISTRICT_LABELS, worldPlaceName } from "@/lib/world-map-types";
 import { resolveCharacterPresences, type WorldPresence } from "@/lib/world-presence";
 import { loadWorldMap } from "@/lib/world-map-storage";
-import type { WorldMapPoint, WorldMapState } from "@/lib/world-map-types";
+import type { WorldMapPlace, WorldMapPoint, WorldMapState } from "@/lib/world-map-types";
 import { refreshWorldWeekly } from "@/lib/world-state-weekly";
 import { buildWorldStateBrief, resolveWorldBriefScene, type WorldSceneIntent, type WorldSceneOccasion } from "@/lib/world-state-brief";
 import { WORLD_DIRECTORY_CATEGORIES, WORLD_DIRECTORY_RING_LABELS, getWorldDirectoryCategoryMeta } from "@/lib/world-directory-meta";
@@ -134,6 +147,9 @@ const INTENT_OPTIONS: Array<{ value: WorldSceneIntent; label: string }> = [
 ];
 
 const WEATHER_KINDS = Object.keys(WORLD_WEATHER_KIND_LABELS) as WorldWeatherKind[];
+
+/** 天气自动刷新间隔：两小时 */
+const WEATHER_AUTO_REFRESH_MS = 2 * 60 * 60 * 1000;
 
 const WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
@@ -232,6 +248,13 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
     const [previewPeople, setPreviewPeople] = useState(2);
     const [copied, setCopied] = useState(false);
     const [view, setView] = useState<"home" | "settings" | "category" | "map" | "district" | "districts">("home");
+    /** 从哪进的设置：返回时回到对应页面（城市指南 / 城市圈 / 城市地图 / 首页） */
+    const [settingsReturn, setSettingsReturn] = useState<"home" | "districts" | "map" | "guide">("home");
+    const [guideOpen, setGuideOpen] = useState(false);
+    /** 从地图点「看指南详情」带过去的定位；关掉指南就清空，下次从首页进。 */
+    const [guideTarget, setGuideTarget] = useState<WorldMapPlace["guideRef"] | null>(null);
+    /** 从「查看全部」进指南时直接落到城市事件页。 */
+    const [guideTab, setGuideTab] = useState<"scenes" | "routes" | "events" | null>(null);
     const [mapState, setMapState] = useState<WorldMapState | null>(null);
     const [presences, setPresences] = useState<WorldPresence[]>([]);
     const [busyMap, setBusyMap] = useState(false);
@@ -266,6 +289,30 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
         };
     }), [state, worldNow]);
     const clothingAdvice = buildClothingAdvice(todayWeather);
+    /** 今天的逐小时温度：真实天气用接口数据，其它来源按日内曲线推导 */
+    const todayHourly = useMemo(() => resolveHourlyWeather(todayWeather), [todayWeather]);
+    const currentHour = worldNow.getHours();
+    /** 已经取过天气的真实城市，可给任意世界直接选用 */
+    const cachedWeatherCities = editingWeatherCity ? listCachedCities() : [];
+
+    /** 城市指南生成的限时活动：有未过期缓存就并到本周动态里，临近的排前面。 */
+    const guideEvents = useMemo(() => {
+        const city = world?.city?.trim();
+        if (!city) return null;
+        const board = loadCityGuideEvents(city);
+        if (!board || Date.parse(board.expiresAt) <= Date.now()) return null;
+        const weight = (event: CityGuideEvent) =>
+            event.urgency === "today" ? 0 : event.urgency === "weekend" ? 1 : 2;
+        return { ...board, events: [...board.events].sort((a, b) => weight(a) - weight(b)) };
+    }, [world?.id, world?.city, guideOpen]);
+
+    /** 城市指南里已生成的路线攻略：只读缓存，不在这里花模型调用。 */
+    const guidePlans = useMemo<CityGuidePlanCard[] | null>(() => {
+        const city = world?.city?.trim();
+        if (!city) return null;
+        const cached = loadCityGuidePlans(city);
+        return cached && cached.length > 0 ? cached : null;
+    }, [world?.id, world?.city, guideOpen]);
 
     const reload = useCallback(() => {
         const nextWorlds = loadCharacterWorldGroups();
@@ -278,6 +325,11 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
     useEffect(() => {
         reload();
     }, [reload]);
+
+    // 世界书跟着指南数据走：进世界动态或换世界时对齐一次
+    useEffect(() => {
+        if (worldId) syncCityGuideWorldbook(worldId);
+    }, [worldId]);
 
     useEffect(() => {
         const handleWorlds = () => setWorlds(loadCharacterWorldGroups());
@@ -294,9 +346,36 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
         if (worldId) kvSet(ACTIVE_WORLD_KEY, worldId);
     }, [worldId]);
 
+    // 天气自动刷新：进入时先检查一次，之后每两小时刷新一次（打开着页面也会自己更新）
+    useEffect(() => {
+        if (!worldId) return;
+        let cancelled = false;
+        const refreshIfOlderThan = (maxAgeMs: number) => {
+            const current = loadWorldState(worldId);
+            const todayWeatherCached = resolveWorldWeather(current, formatWorldDateKey(resolveWorldNow(current)));
+            const fetchedAt = todayWeatherCached ? new Date(todayWeatherCached.fetchedAt).getTime() : 0;
+            const age = Date.now() - fetchedAt;
+            if (Number.isFinite(age) && age >= 0 && age < maxAgeMs) return;
+            void refreshWorldWeather(worldId)
+                .then(result => {
+                    if (!cancelled) setState(result.state);
+                })
+                .catch(() => {
+                    // 自动刷新失败不打扰用户，下次定时器或手动刷新再试
+                });
+        };
+        refreshIfOlderThan(WEATHER_AUTO_REFRESH_MS);
+        const timer = window.setInterval(() => refreshIfOlderThan(WEATHER_AUTO_REFRESH_MS), WEATHER_AUTO_REFRESH_MS);
+        return () => {
+            cancelled = true;
+            window.clearInterval(timer);
+        };
+    }, [worldId]);
+
     useEffect(() => {
         if (!state.groupId) return;
-        setMapState(loadWorldMap(state.groupId));
+        // 圈子已建好但一条地点都没有时，进入即补上出厂初始地点
+        setMapState(seedInitialMapPlaces(loadWorldMap(state.groupId)));
         setPresences(resolveCharacterPresences(
             loadCharacterWorldGroups().find(item => item.id === state.groupId)?.memberIds ?? [],
             state.groupId,
@@ -337,6 +416,12 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
         updateWorldState(state.groupId, current => ({ ...current, weatherCity: weatherCityDraft.trim() }));
         setEditingWeatherCity(false);
         setNotice(weatherCityDraft.trim() ? "天气城市已保存" : "天气城市已清空，将跟随角色所在城市");
+        // 换了城市立刻拉一次该城市的天气（同一城市已有缓存时各世界直接共用）
+        if (weatherCityDraft.trim()) {
+            void refreshWorldWeather(state.groupId, { force: true })
+                .then(result => setState(result.state))
+                .catch(() => {});
+        }
     };
 
     const doRefreshWeather = async () => {        if (!world) return;
@@ -410,6 +495,15 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
     const syncMapData = (options?: { rebuildPlaces?: boolean; skipPlaces?: boolean }) =>
         ensureWorldMap(state.groupId, state, options);
 
+    /** 首次建图：先建圈子与街道，再铺出厂的初始地点，避免新装打开一片空白。 */
+    const ensureMapReady = async () => {
+        const existing = loadWorldMap(state.groupId);
+        // 圈子已经建过但一条地点都没有（部署后首次点进来）：直接补出厂地点。
+        if (existing.districts.length > 0) return seedInitialMapPlaces(existing);
+        const built = await syncMapData({ skipPlaces: true });
+        return seedInitialMapPlaces(built);
+    };
+
     const refreshPresences = () => {
         const group = loadCharacterWorldGroups().find(item => item.id === state.groupId);
         setPresences(resolveCharacterPresences(group?.memberIds ?? [], state.groupId));
@@ -423,16 +517,34 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
         // 地图已经建过时直接读取，不再按设定重新生成地点；只有首次进入才建圈子与街道。
         const existing = loadWorldMap(state.groupId);
         if (existing.districts.length > 0) {
-            setMapState(existing);
+            setMapState(seedInitialMapPlaces(existing));
             refreshPresences();
             return;
         }
         setBusyMap(true);
-        void syncMapData({ skipPlaces: true })
+        void ensureMapReady()
             .then(next => {
                 setMapState(next);
                 refreshPresences();
             })
+            .catch(err => setError(err instanceof Error ? err.message : String(err)))
+            .finally(() => setBusyMap(false));
+    };
+
+    /** 城市圈列表：新装时列表也是空的，这里同样先把圈子与初始地点建出来。 */
+    const openDistricts = () => {
+        setActiveDistrictId(null);
+        setView("districts");
+        setNotice("");
+        setError("");
+        const existing = loadWorldMap(state.groupId);
+        if (existing.districts.length > 0) {
+            setMapState(seedInitialMapPlaces(existing));
+            return;
+        }
+        setBusyMap(true);
+        void ensureMapReady()
+            .then(next => setMapState(next))
             .catch(err => setError(err instanceof Error ? err.message : String(err)))
             .finally(() => setBusyMap(false));
     };
@@ -740,14 +852,69 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
     const myShopNames = new Set((mapState?.userPlaces ?? []).map(worldPlaceName));
     const weeklyShops = (weekly?.shops ?? []).filter(shop => myShopNames.has(shop.name));
 
+    // 城市指南已并入世界动态：保留底部 dock，指南作为其中一页。
+    if (guideOpen) {
+        const leaveGuide = (action: () => void) => () => {
+            setGuideOpen(false);
+            setGuideTarget(null);
+            setGuideTab(null);
+            action();
+        };
+        return (
+            <section className="world-state-app ws-guide-shell">
+                <CityGuideApp
+                    initialSpot={guideTarget ?? undefined}
+                    initialTab={guideTab ?? undefined}
+                    onClose={() => {
+                        setGuideOpen(false);
+                        setGuideTarget(null);
+                        setGuideTab(null);
+                    }}
+                    onOpenSettings={() => {
+                        setSettingsReturn("guide");
+                        setGuideOpen(false);
+                        setGuideTarget(null);
+                        setGuideTab(null);
+                        setView("settings");
+                    }}
+                />
+                <nav className="ws-tabbar">
+                    <button type="button" className="ws-tab" onClick={leaveGuide(() => setView("home"))}>
+                        <CalendarDays size={18} />
+                        <span>本周世界动态</span>
+                    </button>
+                    <button type="button" className="ws-tab" onClick={leaveGuide(() => openDistricts())}>
+                        <Compass size={18} />
+                        <span>城市圈</span>
+                    </button>
+                    <button type="button" className="ws-tab" onClick={leaveGuide(() => openMap())}>
+                        <Map size={18} />
+                        <span>城市地图</span>
+                    </button>
+                    <button type="button" className="ws-tab is-active" onClick={() => setGuideOpen(true)}>
+                        <MapPinned size={18} />
+                        <span>城市指南</span>
+                    </button>
+                </nav>
+            </section>
+        );
+    }
+
     return (
         <section className="world-state-app">
             <PageShell
                 title={view === "district" ? (activeDistrict?.name ?? "圈子") : view === "map" ? "城市地图" : view === "districts" ? "城市圈" : view === "category" ? (activeMeta?.name ?? "分类") : view === "settings" ? "设置" : "世界动态"}
-                onBack={view === "district" ? () => setView("districts") : view === "map" || view === "districts" ? onClose : view === "category" ? closeCategory : view === "settings" ? () => setView("home") : onClose}
-                rightAction={view === "home" || view === "districts" ? (
+                onBack={view === "district" ? () => setView("districts") : view === "map" || view === "districts" ? onClose : view === "category" ? closeCategory : view === "settings" ? () => {
+                    if (settingsReturn === "guide") {
+                        setView("home");
+                        setGuideOpen(true);
+                        return;
+                    }
+                    setView(settingsReturn);
+                } : onClose}
+                rightAction={view === "home" || view === "districts" || view === "map" ? (
                     <div className="ws-header-actions">
-                        <button type="button" className="ws-icon-btn" onClick={() => setView("settings")} aria-label="设置">
+                        <button type="button" className="ws-icon-btn" onClick={() => { setSettingsReturn(view === "districts" ? "districts" : view === "map" ? "map" : "home"); setView("settings"); }} aria-label="设置">
                             <SettingsIcon size={16} />
                         </button>
                     </div>
@@ -1005,10 +1172,27 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
                             </button>
                         </div>
                         {editingWeatherCity && (
-                            <div className="ws-inline-form">
-                                <input className="ws-input" value={weatherCityDraft} onChange={event => setWeatherCityDraft(event.target.value)} placeholder="输入真实城市名，例如：杭州" />
-                                <button type="button" className="ws-primary-btn" onClick={saveWeatherCity}>保存</button>
-                            </div>
+                            <>
+                                <div className="ws-inline-form">
+                                    <input className="ws-input" value={weatherCityDraft} onChange={event => setWeatherCityDraft(event.target.value)} placeholder="输入真实城市名，例如：杭州" />
+                                    <button type="button" className="ws-primary-btn" onClick={saveWeatherCity}>保存</button>
+                                </div>
+                                {/* 已经取过天气的城市可以直接选，多个世界可以共用同一座城市的数据 */}
+                                {cachedWeatherCities.length > 0 && (
+                                    <div className="ws-inline-form">
+                                        {cachedWeatherCities.map(item => (
+                                            <button
+                                                key={item.city}
+                                                type="button"
+                                                className="ws-text-btn"
+                                                onClick={() => setWeatherCityDraft(item.city)}
+                                            >
+                                                {item.city}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </>
                         )}
                         <p className="ws-hint">天气城市只用于获取真实天气，不会出现在角色资料里；留空则跟随角色所在城市。</p>
                     </div>
@@ -1041,6 +1225,13 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
                             </div>
                         ) : (
                             <p className="ws-hint">还没有天气数据，点右上角刷新获取。</p>
+                        )}
+
+                        {todayHourly.length > 0 && (
+                            <div className="ws-hourly">
+                                <p className="ws-forecast-title">今天逐小时温度</p>
+                                <WeatherHourlyCurve hours={todayHourly} currentHour={currentHour} />
+                            </div>
                         )}
 
                         <div className="ws-clothing">
@@ -1180,6 +1371,11 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
                             basicBusy={busyBasics}
                             onConfigureBasics={handleConfigureBasics}
                             presences={presences}
+                            onOpenGuide={place => {
+                                if (!place.guideRef) return;
+                                setGuideTarget(place.guideRef);
+                                setGuideOpen(true);
+                            }}
                         />
                     )}
 
@@ -1249,7 +1445,7 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
 
                         {weekly?.events?.length ? (
                             <div className="ws-section">
-                                <h4>活动</h4>
+                                <h4>生活圈活动</h4>
                                 {weekly.events.map(event => (
                                     <div key={event.id} className="ws-event-row">
                                         <span className="ws-event-title">{event.title}</span>
@@ -1257,6 +1453,65 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
                                             {[event.date === todayKey ? "今天" : event.date === tomorrowKey ? "明天" : event.date, event.time, event.place].filter(Boolean).join(" · ")}
                                         </span>
                                         {event.note && <p className="ws-hint">{event.note}</p>}
+                                    </div>
+                                ))}
+                            </div>
+                        ) : null}
+
+                        {guidePlans ? (
+                            <div className="ws-section">
+                                <div className="ws-section-head">
+                                    <h4>周末安排</h4>
+                                    <button
+                                        type="button"
+                                        className="ws-text-btn"
+                                        onClick={() => {
+                                            setGuideTarget(null);
+                                            setGuideTab("routes");
+                                            setGuideOpen(true);
+                                        }}
+                                    >
+                                        查看全部
+                                    </button>
+                                </div>
+                                {guidePlans.slice(0, 2).map(plan => (
+                                    <div key={plan.id} className="ws-event-row">
+                                        <span className="ws-event-title">{plan.title}</span>
+                                        <span className="ws-event-meta">
+                                            {[plan.subtitle, plan.durationLabel, plan.budgetLabel]
+                                                .filter(Boolean)
+                                                .join(" · ")}
+                                        </span>
+                                    </div>
+                                ))}
+                            </div>
+                        ) : null}
+
+                        {guideEvents?.events.length ? (
+                            <div className="ws-section">
+                                <div className="ws-section-head">
+                                    <h4>城市指南活动</h4>
+                                    <button
+                                        type="button"
+                                        className="ws-text-btn"
+                                        onClick={() => {
+                                            setGuideTarget(null);
+                                            setGuideTab("events");
+                                            setGuideOpen(true);
+                                        }}
+                                    >
+                                        查看全部
+                                    </button>
+                                </div>
+                                {guideEvents.events.slice(0, 3).map(event => (
+                                    <div key={event.id} className="ws-event-row">
+                                        <span className="ws-event-title">{event.title}</span>
+                                        <span className="ws-event-meta">
+                                            {[getCityGuideEventKindLabel(event.kind), event.dateLabel, event.timeLabel, event.place]
+                                                .filter(Boolean)
+                                                .join(" · ")}
+                                        </span>
+                                        {event.reason && <p className="ws-hint">{event.reason}</p>}
                                     </div>
                                 ))}
                             </div>
@@ -1332,7 +1587,7 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
                     <button
                         type="button"
                         className={view === "districts" || view === "district" ? "ws-tab is-active" : "ws-tab"}
-                        onClick={() => setView("districts")}
+                        onClick={openDistricts}
                     >
                         <Compass size={18} />
                         <span>城市圈</span>
@@ -1344,6 +1599,18 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
                     >
                         <Map size={18} />
                         <span>城市地图</span>
+                    </button>
+                    <button
+                        type="button"
+                        className="ws-tab"
+                        onClick={() => {
+                            setGuideTarget(null);
+                            setGuideTab(null);
+                            setGuideOpen(true);
+                        }}
+                    >
+                        <MapPinned size={18} />
+                        <span>城市指南</span>
                     </button>
                 </nav>
             )}

@@ -12,7 +12,7 @@ import {
     getMemorySurfaceCount,
     MEMORY_DIGESTED_SURFACE_COUNT,
 } from "./memory-storage";
-import { computeEmotionIntensity, computeMemoryDecay, computeMemoryFreshness } from "./memory-decay";
+import { computeEmotionIntensity, computeMemoryDecay, computeMemoryFreshness, hasEmotionSignal } from "./memory-decay";
 import { resolveAuxiliaryApiConfig } from "./settings-storage";
 import { generateEmbedding, resolveEmbeddingModel, cosineSimilarity, keywordOverlapRatio } from "./memory-embedding";
 import { estimateTokens } from "./token-counter";
@@ -39,31 +39,77 @@ const OPENING_RELATIONSHIP_IMPORTANCE = 0.7;
 /** 每轮最多补几条向量，避免拖慢后台。 */
 const EMBEDDING_BACKFILL_LIMIT = 8;
 
+/** 情绪联动记忆的偏置：由情绪系统按角色生成；不传时行为与以前完全一致。 */
+export type MemoryEmotionBias = {
+    /** 当前情绪方向（-50 ~ 50，0 为平静）。 */
+    valence: number;
+    /** 当前情绪强度（0-100）。 */
+    arousal: number;
+    /** 想念 / 牵挂里较高的那一个（0-100）。 */
+    longing: number;
+    /** 共振权重上限：轻档 0.10，中档 0.20。 */
+    weight: number;
+};
+
+/** 只有这几类记忆参与情绪共振，避免事实类记忆被挤掉。 */
+const RESONANCE_CATEGORIES: MemoryCategory[] = ["relationship", "emotion", "thread"];
+
+/**
+ * 与当前情绪的共振程度（0-1）：
+ * 主题匹配（现在哪股劲儿最强）× 方向是否一致 × 记忆唤醒度 × 时间衰减（两周半衰）。
+ */
+function computeEmotionResonance(entry: MemoryEntry, bias: MemoryEmotionBias | undefined): number {
+    if (!bias || bias.weight <= 0) return 0;
+    const category = resolveMemoryCategory(entry);
+    // 带情绪的事件卡同样参与情绪共振。
+    if (!RESONANCE_CATEGORIES.includes(category) && !(category === "event" && hasEmotionSignal(entry))) return 0;
+    const changedAt = Date.parse(entry.eventStartAt ?? entry.recordedAt ?? entry.createdAt ?? "");
+    const days = Number.isFinite(changedAt) ? Math.max(0, (Date.now() - changedAt) / 86_400_000) : 30;
+    const decay = 1 / (1 + days / 14);
+    const longing = clamp01(bias.longing / 100);
+    const theme = category === "relationship"
+        ? clamp01(0.6 + 0.4 * longing)
+        : clamp01(0.3 + 0.3 * longing);
+    const memoryValence = entry.valence ?? 0;
+    const currentValence = bias.valence / 50;
+    const neutral = Math.abs(memoryValence) < 0.15 || Math.abs(currentValence) < 0.15;
+    const direction = neutral
+        ? 0.6
+        : (Math.sign(memoryValence) === Math.sign(currentValence) ? 1 : 0.35);
+    const strength = 0.6 + 0.4 * clamp01(bias.arousal / 100);
+    return clamp01(theme * direction * strength * decay * bias.weight);
+}
+
 /** 正在后台补向量的角色，避免重复任务。 */
 const embeddingBackfillSet = new Set<string>();
 
 /**
  * Retrieve relevant long-term memories for prompt injection.
  * 分层召回：
- *   1. 未完成待办 → 始终全量注入，不参与普通预算
+ *   1. 未闭环（未完成待办 + 未收尾线索）→ 始终全量注入，不参与普通预算
  *   2. 其余活跃记忆 → 综合分排序（语义 / 重要度 / 情绪 / 未解决 / 新鲜度）
  * 向量不可用时自动退化为关键词匹配；embedding 缺失时后台异步补齐。
  */
 export async function retrieveMemoriesForPrompt(
     characterId: string,
     currentContext: string,
-    config: MemoryConfig
+    config: MemoryConfig,
+    bias?: MemoryEmotionBias,
 ): Promise<MemoryEntry[]> {
     const activeEntries = (await loadMemoryEntriesByType(characterId, "long_term"))
         .filter(entry => resolveMemoryStatus(entry) === "active");
     if (activeEntries.length === 0) return [];
 
-    const todos = activeEntries.filter(entry => resolveMemoryCategory(entry) === "todo");
-    const others = activeEntries.filter(entry => resolveMemoryCategory(entry) !== "todo");
+    // 待办与线索同属「未闭环」，一起全量注入。
+    const openItems = activeEntries.filter(entry => {
+        const category = resolveMemoryCategory(entry);
+        return category === "todo" || category === "thread";
+    });
+    const others = activeEntries.filter(entry => !openItems.includes(entry));
     const query = currentContext.trim();
 
-    // 没有话题上下文时只注入待办，避免无关记忆污染提示词。
-    if (!query) return sortByImportance(todos);
+    // 没有话题上下文时只注入未闭环项，避免无关记忆污染提示词。
+    if (!query) return sortByImportance(openItems);
 
     const embeddingApiConfig = config.vectorRecallEnabled ? resolveAuxiliaryApiConfig("embeddingApiConfigId") : null;
     const embeddingReady = Boolean(embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig));
@@ -82,18 +128,18 @@ export async function retrieveMemoriesForPrompt(
     const scored = others
         .map(entry => ({
             entry,
-            score: scoreMemory(entry, query, queryEmbedding),
+            score: scoreMemory(entry, query, queryEmbedding, bias),
         }))
         .sort((a, b) => b.score - a.score)
         .map(item => item.entry);
 
-    const sortedTodos = sortByImportance(todos);
-    const todoTokens = totalTokens(sortedTodos);
-    if (todoTokens >= config.longTermTokenBudget) return sortedTodos;
+    const sortedOpenItems = sortByImportance(openItems);
+    const openTokens = totalTokens(sortedOpenItems);
+    if (openTokens >= config.longTermTokenBudget) return sortedOpenItems;
 
     // 先按相关性与分类保底选出记忆，再按事件时间正序展示，让模型读到连贯的时间线。
-    const selected = selectLongTermEntries(scored, config.longTermTokenBudget - todoTokens);
-    return [...sortedTodos, ...selected.sort(compareEventTimeAsc)];
+    const selected = selectLongTermEntries(scored, config.longTermTokenBudget - openTokens);
+    return [...sortedOpenItems, ...selected.sort(compareEventTimeAsc)];
 }
 
 export async function retrieveCoreMemoriesForPrompt(
@@ -128,16 +174,19 @@ export async function retrieveCoreMemoriesForPrompt(
 export async function retrieveOpeningMemoriesForPrompt(
     characterId: string,
     config: MemoryConfig,
-    options?: { markSurfaced?: boolean },
+    options?: { markSurfaced?: boolean; bias?: MemoryEmotionBias },
 ): Promise<MemoryEntry[]> {
+    const bias = options?.bias;
+    // 想得厉害时，昨天的记忆也容易再浮上来。
+    const cooldown = bias && bias.longing >= 70 ? OPENING_COOLDOWN_MS / 2 : OPENING_COOLDOWN_MS;
     const allEntries = await loadMemoryEntriesByType(characterId, "long_term");
     const entries = allEntries
         .filter(entry => resolveMemoryStatus(entry) === "active")
         .filter(entry => isOpeningCandidate(entry))
-        .filter(entry => !isMemoryInCooldown(characterId, entry.id, OPENING_COOLDOWN_MS))
+        .filter(entry => !isMemoryInCooldown(characterId, entry.id, cooldown))
         // 已经反复浮现过的记忆视为「已消化」，不再被动出现，但仍可被正常召回。
         .filter(entry => getMemorySurfaceCount(characterId, entry.id) < MEMORY_DIGESTED_SURFACE_COUNT)
-        .sort((a, b) => openingScore(b) - openingScore(a) || compareEventTimeDesc(a, b));
+        .sort((a, b) => openingScore(b, bias) - openingScore(a, bias) || compareEventTimeDesc(a, b));
 
     const budget = Math.min(OPENING_TOKEN_BUDGET, config.longTermTokenBudget);
     const selected = fillByBudget(entries, budget).slice(0, OPENING_MAX_ITEMS);
@@ -160,20 +209,29 @@ export function getMemoryScoreBreakdown(entry: MemoryEntry): {
     const category = resolveMemoryCategory(entry);
     return {
         importance: clamp01(entry.importance),
-        emotion: category === "emotion" ? computeEmotionIntensity(entry) : 0,
+        emotion: category === "emotion" || (category === "event" && hasEmotionSignal(entry))
+            ? computeEmotionIntensity(entry)
+            : 0,
         unresolved: category === "todo" || category === "thread" ? 1 : 0,
         freshness: computeMemoryFreshness(entry),
         decay: computeMemoryDecay(entry),
     };
 }
 
-function scoreMemory(entry: MemoryEntry, query: string, queryEmbedding: number[] | null): number {
+function scoreMemory(
+    entry: MemoryEntry,
+    query: string,
+    queryEmbedding: number[] | null,
+    bias?: MemoryEmotionBias,
+): number {
     const category = resolveMemoryCategory(entry);
     const semantic = queryEmbedding && entry.embedding && entry.embedding.length > 0
         ? Math.max(0, cosineSimilarity(queryEmbedding, entry.embedding))
         : keywordOverlapRatio(query, entry.content);
     const importance = clamp01(entry.importance);
-    const emotion = category === "emotion" ? computeEmotionIntensity(entry) : 0;
+    const emotion = category === "emotion" || (category === "event" && hasEmotionSignal(entry))
+        ? computeEmotionIntensity(entry)
+        : 0;
     const unresolved = category === "todo" || category === "thread" ? 1 : 0;
     const freshness = computeMemoryFreshness(entry);
 
@@ -181,16 +239,21 @@ function scoreMemory(entry: MemoryEntry, query: string, queryEmbedding: number[]
         + SCORE_WEIGHTS.importance * importance
         + SCORE_WEIGHTS.emotion * emotion
         + SCORE_WEIGHTS.unresolved * unresolved
-        + SCORE_WEIGHTS.freshness * freshness;
+        + SCORE_WEIGHTS.freshness * freshness
+        + computeEmotionResonance(entry, bias);
 }
 
-function openingScore(entry: MemoryEntry): number {
-    return clamp01(entry.importance) * 0.6 + clamp01(entry.arousal ?? 0.5) * 0.4;
+function openingScore(entry: MemoryEntry, bias?: MemoryEmotionBias): number {
+    const base = clamp01(entry.importance) * 0.6 + clamp01(entry.arousal ?? 0.5) * 0.4;
+    return base + (bias ? computeEmotionResonance(entry, bias) * 0.3 : 0);
 }
 
 function isOpeningCandidate(entry: MemoryEntry): boolean {
     const category = resolveMemoryCategory(entry);
-    if (category === "emotion") return openingScore(entry) >= OPENING_SCORE_THRESHOLD;
+    // 强情绪现在挂在事件卡上，开头浮现同样要让它们有机会出现。
+    if (category === "emotion" || (category === "event" && hasEmotionSignal(entry))) {
+        return openingScore(entry) >= OPENING_SCORE_THRESHOLD;
+    }
     if (category === "relationship") return clamp01(entry.importance) >= OPENING_RELATIONSHIP_IMPORTANCE;
     return false;
 }

@@ -28,6 +28,13 @@ export function computeEmotionIntensity(entry: MemoryEntry): number {
     return clamp01(0.7 * (entry.arousal ?? 0.5) + 0.3 * Math.abs(entry.valence ?? 0));
 }
 
+/** 是否带情绪信号：情绪卡恒定带；事件卡只有在模型给出情绪值时才算。 */
+export function hasEmotionSignal(entry: MemoryEntry): boolean {
+    if (entry.valence === undefined && entry.arousal === undefined) return false;
+    const category = resolveMemoryCategory(entry);
+    return category === "emotion" || category === "event";
+}
+
 /** 时间新鲜度 0~1，按类别半衰期指数衰减；情绪越强衰减越慢。 */
 export function computeMemoryFreshness(entry: MemoryEntry, now = Date.now()): number {
     const category = resolveMemoryCategory(entry);
@@ -37,7 +44,9 @@ export function computeMemoryFreshness(entry: MemoryEntry, now = Date.now()): nu
     const time = new Date(rawTime).getTime();
     if (!Number.isFinite(time)) return 0.5;
     const ageDays = Math.max(0, (now - time) / 86400000);
-    const adjustedHalfLife = category === "emotion"
+    // 情绪卡与带情绪的事件卡都按情绪强度放慢衰减。
+    const slowDecay = category === "emotion" || (category === "event" && hasEmotionSignal(entry));
+    const adjustedHalfLife = slowDecay
         ? halfLife * (1 + clamp01(entry.arousal ?? 0.5))
         : halfLife;
     return Math.pow(0.5, ageDays / adjustedHalfLife);

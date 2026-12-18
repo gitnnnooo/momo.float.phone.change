@@ -46,6 +46,8 @@ import { isNeteaseConfigured } from "./music-service";
 import { buildCalendarScheduleMarker, getCurrentCalendarScheduleForPrompt } from "./calendar-storage";
 import { resolveActiveWorldGroup } from "./character-world-storage";
 import { buildWorldStateBrief, resolveWorldBriefScene } from "./world-state-brief";
+import { buildMemoryEmotionBias, getGroupEmotionPromptSection, noteMemoriesSurfaced } from "./emotion-service";
+import { getRelationshipPromptSection } from "./relationship-service";
 import { getWeekStartIso } from "./calendar-utils";
 import {
     resolveBinding,
@@ -83,7 +85,7 @@ import { formatToolsForPrompt, formatGroupToolsForPrompt, formatToolSchema } fro
 import { parseToolCalls, parseToolFetches, executeToolCalls, formatToolResults, type ToolCall } from "./tool-executor";
 import { stripStateAndInnerForPrompt } from "./prompt-sanitizer";
 import { buildGroupRosterMacro } from "./group-admin";
-import { parseOfflineResponse, extractThinkingTag, type ParsedOfflineResponse } from "./chat-offline-storage";
+import { parseOfflineResponse, extractThinkingTag, extractOfflineInnerMonologue, type ParsedOfflineResponse } from "./chat-offline-storage";
 import { buildProviderRequest, nativeToolProtocolForConfig, toLlmRequestMessages, type LlmRequestMessage, type LlmToolCall } from "./llm-provider-adapter";
 import type { DebugPromptSnapshot } from "./debug-store";
 import { throwIfAborted } from "./abort-utils";
@@ -375,12 +377,15 @@ async function buildGroupChatPromptMessages(
         });
         let coreMemories = "", longTermMemories = "";
         try {
+            const memoryBias = buildMemoryEmotionBias(session.id, charId);
             const [coreResults, results] = await Promise.all([
                 retrieveCoreMemoriesForPrompt(charId, memConfig),
-                retrieveMemoriesForPrompt(charId, wbActivationContext, memConfig),
+                retrieveMemoriesForPrompt(charId, wbActivationContext, memConfig, memoryBias),
             ]);
             coreMemories = formatCoreMemories(coreResults);
             longTermMemories = formatLongTermMemories(results);
+            // 记忆联动：注入过的记忆轻轻推一点牵挂（六小时冷却、每日封顶）。
+            noteMemoriesSurfaced(session.id, charId, results.map(entry => entry.id));
         } catch { /* ignore */ }
         return {
             character,
@@ -390,6 +395,8 @@ async function buildGroupChatPromptMessages(
             coreMemories,
             longTermMemories,
             currentStateValues: getLatestCharacterStateValues(charId),
+            // 关系更新：群聊里每个发言角色各带自己的关系化人设补丁。
+            relationshipPersona: getRelationshipPromptSection(charId),
         };
     });
 
@@ -467,6 +474,12 @@ async function buildGroupChatPromptMessages(
                 currentSchedule,
             })
             : "";
+    // 城市指南的内容走「设置 → 世界书」，这里不再单独注入。
+    // 角色情绪：群聊按会话各成员各一份，最多 3 个；没有档案的成员不出现。
+    const emotionState = getGroupEmotionPromptSection(
+        session.id,
+        members.map(member => ({ characterId: member.character.id, name: member.character.name })),
+    );
     const musicOnlineHint = isNeteaseConfigured() ? "- 你可以推荐任何歌曲，系统会在线搜索并播放。不局限于用户本地音乐库。\n" : "\n";
     const pluginPrompt = await runChatPluginTransform("prompt.system", {
         sessionId: session.id,
@@ -518,6 +531,7 @@ async function buildGroupChatPromptMessages(
         musicCloud,
         currentSchedule,
         worldState,
+        emotionState,
         musicOnlineHint,
         timeContext: groupTimeContext,
         memberTimeContexts,
@@ -1187,6 +1201,8 @@ export async function generateGroupRawCompletion(
 export type GroupOfflineChatCompletionResult = ParsedOfflineResponse & {
     /** 模型思维链（reasoning）内容，供线下记录展示 */
     reasoning?: string;
+    /** 本轮 [内心] 内容，线下以独立卡片展示（不显示数值） */
+    innerMonologue?: string;
     model: string;
     presetName: string;
 };
@@ -1267,7 +1283,7 @@ export async function generateGroupOfflineChatCompletion(
             { role: "assistant", content: rawOutput },
             {
                 role: "user",
-                content: `刚才的回复里没有输出 <${summaryTag}> 摘要。请只针对上面这段对话补一段第三人称共享摘要：2–4 句、40–120 字，写清谁主导做了什么、关键信息（约定、承诺、透露的事实、做出的决定）、谁旁观或沉默、群体气氛或冲突的变化、未完成的事；保留具体细节，不要空泛概括。摘要里提到的日期或星期必须写成带星期的绝对日期（如 2026-12-12（周六）），不要只写「周二」「周末」「明天」；不要复述本条事件自身的时间。严格按以下格式输出，不要输出任何其他内容：\n<${summaryTag}>摘要</${summaryTag}>`,
+                content: `刚才的回复里没有输出 <${summaryTag}> 摘要。请只针对上面这段对话补一段第三人称共享摘要：2–4 句、40–120 字，写清谁主导做了什么、关键信息（约定、承诺、透露的事实、做出的决定）、谁旁观或沉默、群体气氛或冲突的变化、未完成的事；保留具体细节，不要空泛概括。摘要开头不要出现日期或时间（本轮时间系统已单独标注，再写就是重复）；正文里提到的其它日期或时刻必须写成带星期的绝对日期与时间点（如 2026-12-12（周六）15:00），不能只写「周二」「明天」「三点」。严格按以下格式输出，不要输出任何其他内容：\n<${summaryTag}>摘要</${summaryTag}>`,
             },
         ];
         throwIfAborted(options?.signal);
@@ -1280,8 +1296,13 @@ export async function generateGroupOfflineChatCompletion(
         }
     }
 
+    // 线下内心独白：群聊取第一段 [内心]（本轮主视角），正文只留叙事内容
+    const offlineInner = extractOfflineInnerMonologue(parsed.content);
+
     return {
         ...parsed,
+        content: offlineInner.content,
+        innerMonologue: offlineInner.innerMonologue,
         // 标签解析开启时补 thinking/thinkingTag（供离线记录展示）；关闭时保持 undefined，思维链走 reasoning（模型原生）
         ...(offlineTagEnabled ? {
             thinking: extractThinkingTag(rawOutput, thinkingTag) || undefined,

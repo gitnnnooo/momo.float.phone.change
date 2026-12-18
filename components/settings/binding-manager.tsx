@@ -9,7 +9,9 @@ import {
     Check,
     ChevronRight,
     Code2,
+    Globe,
     Image as ImageIcon,
+    Heart,
     Languages,
     Layers,
     MessageSquareText,
@@ -73,7 +75,7 @@ type AppBindingScope = "global" | "character";
 type SingleBindingField = "apiConfigId" | "imageConfigId" | "voiceConfigId" | "presetId" | "userIdentityId";
 type MultiBindingField = "worldBookIds" | "regexIds";
 type BindingField = SingleBindingField | MultiBindingField;
-type AuxBindingField = "memorySummaryApiConfigId" | "embeddingApiConfigId" | "mascotApiConfigId" | "reasoningTranslateApiConfigId" | "qaApiConfigId" | "chatAuxApiConfigId";
+type AuxBindingField = "memorySummaryApiConfigId" | "embeddingApiConfigId" | "mascotApiConfigId" | "reasoningTranslateApiConfigId" | "qaApiConfigId" | "chatAuxApiConfigId" | "emotionApiConfigId" | "worldStateApiConfigId";
 
 const BINDING_FIELD_VISUALS: Record<BindingField, { icon: LucideIcon; color: string }> = {
     apiConfigId: { icon: Code2, color: BINDING_ACCENTS.api },
@@ -92,6 +94,8 @@ const AUX_FIELD_VISUALS: Record<AuxBindingField, { icon: LucideIcon; color: stri
     reasoningTranslateApiConfigId: { icon: Languages, color: BINDING_ACCENTS.voice },
     qaApiConfigId: { icon: Wrench, color: BINDING_ACCENTS.api },
     chatAuxApiConfigId: { icon: MessageSquareText, color: BINDING_ACCENTS.api },
+    emotionApiConfigId: { icon: Heart, color: BINDING_ACCENTS.voice },
+    worldStateApiConfigId: { icon: Globe, color: BINDING_ACCENTS.api },
 };
 
 const APP_OVERRIDE_COLORS = CONTENT_APP_ACCENTS;
@@ -263,6 +267,14 @@ export function BindingManager() {
             }
             if (prev.chatAuxApiConfigId && !validSets.api.has(prev.chatAuxApiConfigId)) {
                 next.chatAuxApiConfigId = undefined;
+                dirty = true;
+            }
+            if (prev.emotionApiConfigId && !validSets.api.has(prev.emotionApiConfigId)) {
+                next.emotionApiConfigId = undefined;
+                dirty = true;
+            }
+            if (prev.worldStateApiConfigId && !validSets.api.has(prev.worldStateApiConfigId)) {
+                next.worldStateApiConfigId = undefined;
                 dirty = true;
             }
             if (dirty) {
@@ -496,6 +508,8 @@ export function BindingManager() {
             case "reasoningTranslateApiConfigId": return "用于翻译思考过程（思维链）内容";
             case "qaApiConfigId": return "用于工坊答疑、诊断与内容开发";
             case "chatAuxApiConfigId": return "用于聊天日程提取、弹幕刷新和聊天发帖到论坛";
+            case "emotionApiConfigId": return "用于情绪系统的互动判定与驱力结算";
+            case "worldStateApiConfigId": return "用于世界动态：周动态、城市指南、地图与目录生成";
         }
     };
 
@@ -507,6 +521,8 @@ export function BindingManager() {
             case "reasoningTranslateApiConfigId": return "思维链翻译 API";
             case "qaApiConfigId": return "工坊 API";
             case "chatAuxApiConfigId": return "聊天辅助 API";
+            case "emotionApiConfigId": return "情绪系统 API";
+            case "worldStateApiConfigId": return "世界动态 API";
         }
     };
 
@@ -1074,6 +1090,8 @@ export function BindingManager() {
                             {renderAuxSelect("qaApiConfigId", "工坊 API")}
                             {renderAuxSelect("reasoningTranslateApiConfigId", "思维链翻译 API")}
                             {renderAuxSelect("chatAuxApiConfigId", "聊天辅助 API")}
+                            {renderAuxSelect("emotionApiConfigId", "情绪系统 API")}
+                            {renderAuxSelect("worldStateApiConfigId", "世界动态 API")}
                         </div>
                     </section>
                 </>

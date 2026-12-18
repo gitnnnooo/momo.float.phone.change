@@ -23,6 +23,10 @@ export type WorldBookEntry = {
     useProbability?: boolean;
     role?: number;
     insertion_order: number;
+    /** 城市指南生成的条目：固定后刷新不删除、不覆盖 */
+    cgPinned?: boolean;
+    /** 生成时的快照，用来判断用户是否手改过 */
+    cgSnapshot?: { key: string; content: string };
 };
 
 export type WorldBookConfig = SettingItemMeta & {
@@ -409,6 +413,10 @@ export type BindingConfig = {
     reasoningTranslateApiConfigId?: string;
     /** Auxiliary API: used by chat helpers (schedule extraction / danmaku refresh / chat-to-forum posts) */
     chatAuxApiConfigId?: string;
+    /** Auxiliary API: used by the emotion system (interaction classification) */
+    emotionApiConfigId?: string;
+    /** Auxiliary API: used by world dynamics (weekly events, city guide, map & directory generation) */
+    worldStateApiConfigId?: string;
     /** @deprecated 已合并到 chatAuxApiConfigId，仅用于旧数据迁移 */
     chatScheduleApiConfigId?: string;
     /** @deprecated 已合并到 chatAuxApiConfigId，仅用于旧数据迁移 */

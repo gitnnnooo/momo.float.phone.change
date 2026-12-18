@@ -6,6 +6,9 @@ import { cleanStreamText, splitStreamPreviewSegments, stripLiteralTexts, stripXm
 import type { StateValue } from "@/lib/chat-storage";
 import { parseStateValues, mergeStateValues } from "@/lib/state-value-parser";
 import { parseAIResponse, resolveMeetingInviteTime, type ParsedMessagePart } from "@/lib/rich-message-parser";
+import { noteEmotionReply, SOLO_EMOTION_SCOPE } from "@/lib/emotion-service";
+import { noteRelationshipReply } from "@/lib/relationship-service";
+import { EmotionMiniBar } from "@/components/emotion/emotion-mini-bar";
 import { isKnownStickerLabel } from "@/lib/sticker-data";
 import { translateReasoningText } from "@/lib/reasoning-translate";
 import { resolveChineseThinkingPrompt, withChineseThinkingPrompt } from "@/lib/chinese-thinking-prompt";
@@ -65,7 +68,7 @@ import { deleteWeixinCloudMessagesFromCloud, emitWeixinSyncToast, syncAllWeixinB
 import { loadApiConfigs, loadBindingConfig, loadPresets, loadRegexes, resolveBinding, USER_IDENTITIES_UPDATED_EVENT } from "@/lib/settings-storage";
 import { resolveChatAccountUserIdentity } from "@/lib/chat-scope-storage";
 import { generateGroupChatCompletion, generateGroupOfflineChatCompletion, parseGroupChatResponse, buildEditableGroupRoundText } from "@/lib/group-chat-engine";
-import { appendChatOfflineTurn, clearChatOfflineTurns, deleteChatOfflineTurn, deleteChatOfflineTurnsFrom, extractThinkingTag, loadChatOfflineTurns, parseOfflineResponse, preserveChatOfflineSummaries, saveChatOfflineTurns, updateChatOfflineTurn, type ChatOfflineTurn } from "@/lib/chat-offline-storage";
+import { appendChatOfflineTurn, clearChatOfflineTurns, deleteChatOfflineTurn, deleteChatOfflineTurnsFrom, extractOfflineInnerMonologue, extractThinkingTag, loadChatOfflineTurns, parseOfflineResponse, preserveChatOfflineSummaries, saveChatOfflineTurns, updateChatOfflineTurn, type ChatOfflineTurn } from "@/lib/chat-offline-storage";
 import { clearChatOfflineUnread, getChatOfflineUnread, incrementChatOfflineUnread } from "@/lib/chat-offline-unread";
 import { loadMeetingAppointments, makeMeetingAppointmentId, removeMeetingAppointment, saveMeetingAppointment } from "@/lib/meeting-appointment-storage";
 import { MEETING_OFFLINE_READY_EVENT } from "@/lib/meeting-appointment-service";
@@ -3708,6 +3711,20 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             if (isGroupMuted(session, r.characterId)) continue;
             const responseBatchId = createResponseBatchId();
             const groupResponseText = applyListeningRoomReply(r.responseText, session.id, r.characterId, responseBatchId);
+            // 群聊：按实际发言成员各自结算情绪。
+            const lastGroupUserMessage = [...messages].reverse().find(item => item.role === "user");
+            noteEmotionReply({
+                scopeId: session.id,
+                characterId: r.characterId,
+                userText: typeof lastGroupUserMessage?.content === "string" ? lastGroupUserMessage.content : "",
+                assistantText: groupResponseText,
+            });
+            // 关系更新：按角色全局结算，群聊里的互动同样计入。
+            noteRelationshipReply({
+                characterId: r.characterId,
+                userText: typeof lastGroupUserMessage?.content === "string" ? lastGroupUserMessage.content : "",
+                assistantText: groupResponseText,
+            });
             const { parts: rawParts, stateValues, freshStateValues, statusPanel, innerMonologue } = parseAIResponse(groupResponseText, getCurrentStateForCharacter(r.characterId));
             const parts = stripInvalidStickerParts(rawParts, r.characterId);
             let attachedState = false;
@@ -4167,6 +4184,23 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         const previousState = session.isGroup
             ? getLatestStateValues(session.id)
             : getLatestCharacterStateValues(session.contactId);
+
+        // 情绪系统：先取走正文外的 [情绪:…] 标签做即时校准，再把这一轮排进异步判定队列。
+        if (!session.isGroup) {
+            const lastUserMessage = [...messages].reverse().find(item => item.role === "user");
+            noteEmotionReply({
+                scopeId: SOLO_EMOTION_SCOPE,
+                characterId: session.contactId,
+                userText: typeof lastUserMessage?.content === "string" ? lastUserMessage.content : "",
+                assistantText: aiResponseText,
+            });
+            // 关系更新（自动）：这一轮互动轻推好感/信任/亲密/张力，阶段变了会自动重写关系化人设。
+            noteRelationshipReply({
+                characterId: session.contactId,
+                userText: typeof lastUserMessage?.content === "string" ? lastUserMessage.content : "",
+                assistantText: aiResponseText,
+            });
+        }
 
         const { parts: rawParts, stateValues, freshStateValues, statusPanel, innerMonologue, characterRemarkForUser } = parseAIResponse(aiResponseText, previousState);
         if (!session.isGroup && characterRemarkForUser) {
@@ -5065,6 +5099,20 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                         const responseRoundId = senderInfo.responseRoundId || createResponseRoundId();
                         const editableResponseText = senderInfo.editableResponseText || `[${senderInfo.characterName}]: ${cleanedEditableText}`;
                         const previousState = getLatestCharacterStateValues(senderInfo.characterId);
+                        // 群聊：按实际发言成员各自结算情绪。
+                        const lastGroupUserMessage = [...messages].reverse().find(item => item.role === "user");
+                        noteEmotionReply({
+                            scopeId: session.id,
+                            characterId: senderInfo.characterId,
+                            userText: typeof lastGroupUserMessage?.content === "string" ? lastGroupUserMessage.content : "",
+                            assistantText: text,
+                        });
+                        // 关系更新：按角色全局结算，群聊里的互动同样计入。
+                        noteRelationshipReply({
+                            characterId: senderInfo.characterId,
+                            userText: typeof lastGroupUserMessage?.content === "string" ? lastGroupUserMessage.content : "",
+                            assistantText: text,
+                        });
                         const { parts: rawParts, stateValues, freshStateValues, statusPanel, innerMonologue } = parseAIResponse(text, previousState);
                         const parts = stripInvalidStickerParts(rawParts, senderInfo.characterId);
                         let attachedState = false;
@@ -5638,14 +5686,17 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             ? parseOfflineResponse(rawDisplay, turn.summaryTag || "summary")
             : null;
         const hasParsedDisplay = Boolean(parsed?.content.trim() || parsed?.summary.trim());
+        // rawText 里可能残留 [内心]…[/内心] 与状态值标签，展示前统一剥离，避免漏进正文
+        const stripInline = (text: string) => extractOfflineInnerMonologue(text).content;
         return {
             userContent: renderDisplayText(turn.userContent, 1, true),
-            assistantContent: hasParsedDisplay
+            assistantContent: stripInline(hasParsedDisplay
                 ? (parsed!.content.trim() || renderDisplayText(turn.assistantContent, 2, true))
-                : renderDisplayText(turn.assistantContent, 2, true),
-            summary: hasParsedDisplay
+                : renderDisplayText(turn.assistantContent, 2, true)),
+            summary: stripInline(hasParsedDisplay
                 ? (parsed!.summary.trim() || renderDisplayText(turn.summary, 2, true))
-                : renderDisplayText(turn.summary, 2, true),
+                : renderDisplayText(turn.summary, 2, true)),
+            innerMonologue: renderDisplayText(turn.innerMonologue || extractOfflineInnerMonologue(rawSource).innerMonologue || "", 2, true),
         };
     }, [formatOfflineTurnXml, renderDisplayText]);
 
@@ -5998,7 +6049,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                 .replace(/<\/?(?:content|summary|thinking|thought|think)>/gi, "")
                                 .replace(/<[^>]+>/g, "")
                         ).trim();
-                        setOfflineStreamPreview({ content: previewContent, summary: parsed.summary });
+                        // 流式阶段先隐藏 [内心]…[/内心]，生成完成后走折叠卡片展示
+                        setOfflineStreamPreview({ content: extractOfflineInnerMonologue(previewContent).content, summary: parsed.summary });
                     });
                 };
                 const result = session.isGroup
@@ -6008,6 +6060,24 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 const assistantContent = result.content.trim() || result.rawText.trim();
                 if (!assistantContent) throw new Error("AI 没有返回线下正文");
                 if (!result.summary.trim()) showChatToast(`未提取到 <${result.summaryTag}> 摘要`);
+                // 线下模式不走 splitAndSaveAIMessages，这里单独把这一轮交给情绪系统
+                const emotionCharacterIds = session.isGroup
+                    ? (session.participantIds || []).slice(0, 3)
+                    : [session.contactId];
+                for (const emotionCharacterId of emotionCharacterIds) {
+                    noteEmotionReply({
+                        scopeId: session.isGroup ? session.id : SOLO_EMOTION_SCOPE,
+                        characterId: emotionCharacterId,
+                        userText: currentText,
+                        assistantText: result.rawText,
+                    });
+                    // 关系更新：线下模式同样按角色全局结算。
+                    noteRelationshipReply({
+                        characterId: emotionCharacterId,
+                        userText: currentText,
+                        assistantText: result.rawText,
+                    });
+                }
                 const saved = appendChatOfflineTurn({
                     sessionId: session.id,
                     userContent: currentText,
@@ -6018,6 +6088,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     reasoningText: result.reasoning,
                     thinkingText: result.thinking,
                     thinkingTag: result.thinkingTag,
+                    innerMonologue: result.innerMonologue,
                 });
                 setOfflineTurns(prev => [...prev, saved]);
                 turnSaved = true;
@@ -6299,7 +6370,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setActiveOfflineTarget(null);
         if (role === "assistant") {
             // 只删除角色气泡：清空本轮的角色内容，保留上面的用户消息
-            updateChatOfflineTurn(session.id, turnId, { assistantContent: "", summary: "", rawText: "", reasoningText: "", thinkingText: "" });
+            updateChatOfflineTurn(session.id, turnId, { assistantContent: "", summary: "", rawText: "", reasoningText: "", thinkingText: "", innerMonologue: "" });
             setOfflineTurns(loadChatOfflineTurns(session.id));
             return;
         }
@@ -6311,7 +6382,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         if (role === "assistant") {
             // 从角色气泡开始删：本轮只清角色内容（保留用户消息），后面的轮次全部删除
             const idx = offlineTurns.findIndex(turn => turn.id === turnId);
-            updateChatOfflineTurn(session.id, turnId, { assistantContent: "", summary: "", rawText: "", reasoningText: "", thinkingText: "" });
+            updateChatOfflineTurn(session.id, turnId, { assistantContent: "", summary: "", rawText: "", reasoningText: "", thinkingText: "", innerMonologue: "" });
             const nextTurn = idx >= 0 ? offlineTurns[idx + 1] : undefined;
             setOfflineTurns(nextTurn ? deleteChatOfflineTurnsFrom(session.id, nextTurn.id) : loadChatOfflineTurns(session.id));
             return;
@@ -6373,7 +6444,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             .replace(/<\/?(?:content|summary|thinking|thought|think)>/gi, "")
                             .replace(/<[^>]+>/g, "")
                     ).trim();
-                    setOfflineStreamPreview({ content: previewContent, summary: parsed.summary });
+                    // 流式阶段先隐藏 [内心]…[/内心]，生成完成后走折叠卡片展示
+                    setOfflineStreamPreview({ content: extractOfflineInnerMonologue(previewContent).content, summary: parsed.summary });
                 });
             };
             const result = session.isGroup
@@ -6393,6 +6465,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 reasoningText: result.reasoning,
                 thinkingText: result.thinking,
                 thinkingTag: result.thinkingTag,
+                innerMonologue: result.innerMonologue,
             });
             setOfflineTurns([...baseTurns, saved]);
             if (isChatRoomVisible()) clearChatOfflineUnread(session.id);
@@ -8258,8 +8331,13 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                         ? renderCharacterAvatar("w-full h-full cursor-pointer")
                                         : (effectiveCharacterAvatar ? <img src={effectiveCharacterAvatar} alt="" /> : <ChatFallbackAvatar />)}
                             </span>
-                            <span className="qj-header-name">
-                                {session.isGroup ? (session.groupName || "群聊") : (session.alias || character?.name || `User_${session.contactId.slice(-4)}`)}
+                            <span className="qj-header-text">
+                                <span className="qj-header-name">
+                                    {session.isGroup ? (session.groupName || "群聊") : (session.alias || character?.name || `User_${session.contactId.slice(-4)}`)}
+                                </span>
+                                {!session.isGroup && character && (
+                                    <EmotionMiniBar scopeId={SOLO_EMOTION_SCOPE} characterId={session.contactId} />
+                                )}
                             </span>
                         </div>
                         <div className="qj-header-actions">
@@ -8320,15 +8398,20 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                         <button className="page-back-btn" type="button" data-reverse-target="back" onClick={onBack} aria-label="返回">
                             <ChevronLeft size={24} strokeWidth={1.5} />
                         </button>
-                        <span className="page-title" style={{ position: 'relative' }}>
-                            {offlineMode ? "线下 · " : ""}
-                            {session.isGroup
-                                ? `${session.groupName || "群聊"}(${(session.participantIds?.length || 0) + (session.isSpectator ? 0 : 1)})`
-                                : (session.alias || character?.name || `User_${session.contactId.slice(-4)}`)}
-                            {(isGenerating || isOfflineGenerating) && (
-                                <span className="chat-typing-indicator">
-                                    {offlineMode ? "线下生成中" : "对方正在输入"}<span className="chat-typing-dots"><i/><i/><i/></span>
-                                </span>
+                        <span className="page-title-wrap">
+                            <span className="page-title" style={{ position: 'relative' }}>
+                                {offlineMode ? "线下 · " : ""}
+                                {session.isGroup
+                                    ? `${session.groupName || "群聊"}(${(session.participantIds?.length || 0) + (session.isSpectator ? 0 : 1)})`
+                                    : (session.alias || character?.name || `User_${session.contactId.slice(-4)}`)}
+                                {(isGenerating || isOfflineGenerating) && (
+                                    <span className="chat-typing-indicator">
+                                        {offlineMode ? "线下生成中" : "对方正在输入"}<span className="chat-typing-dots"><i/><i/><i/></span>
+                                    </span>
+                                )}
+                            </span>
+                            {!session.isGroup && character && (
+                                <EmotionMiniBar scopeId={SOLO_EMOTION_SCOPE} characterId={session.contactId} />
                             )}
                         </span>
                         <span className="page-header-right" style={{ display: "flex", alignItems: "center", gap: "6px" }}>
@@ -8462,7 +8545,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                     </div>
                                 </div>
                                 ) : null}
-                                {(offlineDisplay.assistantContent.trim() || turn.summary.trim() || turn.thinkingText || turn.reasoningText) ? (
+                                {(offlineDisplay.assistantContent.trim() || turn.summary.trim() || turn.innerMonologue || turn.thinkingText || turn.reasoningText) ? (
                                 <div className="chat-offline-entry-row" data-row-role="assistant">
                                     <div className="chat-offline-entry" data-role="assistant">
                                         {session.isGroup ? (
@@ -8532,6 +8615,12 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                                 onVoiceSpeak={!session.isGroup && character ? handleOfflineVoicePlay : undefined}
                                             />
                                         </div>
+                                        {offlineDisplay.innerMonologue.trim() && (
+                                            <details className="chat-offline-summary-fold chat-offline-inner-fold">
+                                                <summary>内心独白</summary>
+                                                <div className="chat-offline-summary-content chat-offline-inner-content">{offlineDisplay.innerMonologue.trim()}</div>
+                                            </details>
+                                        )}
                                         {turn.summary.trim() && (
                                             <details className="chat-offline-summary-fold">
                                                 <summary>摘要（{turn.summaryTag || "summary"}）</summary>
@@ -8800,7 +8889,9 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     const hiddenEmpty = isHiddenChatFlowMessage(renderMsg, bubbleDisplayContent);
                     const hasFoldedPanel = !!(renderMsg.statusPanel || renderMsg.innerMonologue);
                     // 内心卡片只展示本轮实际输出的状态值；旧数据没有 freshStateValues 时回退到合并快照
-                    const cardStateValues = msg.freshStateValues ?? msg.stateValues;
+                    // 线下模式不画数值面板：线下是小说式叙事，数值破坏沉浸感；
+                    // 数值仍由引擎照常解析更新，只是不在这里显示。
+                    const cardStateValues = offlineMode ? undefined : (msg.freshStateValues ?? msg.stateValues);
                     const isSilentThought = !visibleContent && !renderMsg.mediaType && hasFoldedPanel && msg.role !== "user";
                     const isStandaloneHtmlPreview = !renderMsg.mediaType && isStandaloneHtmlPreviewContent(bubbleDisplayContent);
                     const isMediaBubble = (renderMsg.mediaType && CHAT_MEDIA_BUBBLE_TYPES.has(renderMsg.mediaType)) || isStandaloneHtmlPreview;
@@ -9144,7 +9235,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                 否则 [状态栏] 原文直接走 markdown/内联 HTML，让 AI 直出的卡片自己当外框）。
                                 状态值跟内心独白走（留在便利贴里）；这轮没有内心独白时便利贴不出现，
                                 数值裸放在状态栏上方。 */}
-                            {hasFoldedPanel && expandedMonologueId === msg.id
+                            {/* 线下模式不渲染线上状态栏：只保留下面的内心独白卡片 */}
+                            {hasFoldedPanel && !offlineMode && expandedMonologueId === msg.id
                                 && (renderMsg.statusPanel || (!renderMsg.innerMonologue && cardStateValues && cardStateValues.length > 0)) && (
                                 <div className="chat-status-bare">
                                     {!renderMsg.innerMonologue && cardStateValues && cardStateValues.length > 0 && (

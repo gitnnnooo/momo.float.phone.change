@@ -17,7 +17,7 @@ import type {
     PromptOrderEntry,
 } from "./settings-types";
 import type { UserIdentity } from "@/components/settings/user-identity";
-import { createBuiltinPreset, BUILTIN_PRESET_VERSION } from "./builtin-preset";
+import { createBuiltinPreset, BUILTIN_PRESET_VERSION, createEmotionStatePrompt, createChatEmotionTagPrompt } from "./builtin-preset";
 import { resolveCompositePresets } from "./composite-preset";
 import { normalizeFaceCrop } from "./face-crop";
 import {
@@ -182,6 +182,126 @@ function preserveCustomAppPresetPrompts(fresh: PresetConfig, previous: PresetCon
 
 // --- Presets ──────────────────────────────────────────
 
+/** 旧版内置预设里的摘要时间规则；只有这行还在时才做替换，避免覆盖用户自己的改法。 */
+const LEGACY_SUMMARY_DATE_RULE = "- 摘要里提到的日期或星期必须写成带星期的绝对日期";
+/** 旧版线下格式里「禁止输出 [内心]」的那行，需要放开以便线下拥有内心独白卡片 */
+const LEGACY_INNER_FORBIDDEN_RULE = "- 禁止输出 [好感度:X]、[内心]...[/内心]、[表情包:...] 等方括号协议或状态标签。";
+/** 上一版迁移误加的「状态值供系统记录」提示：线下并不读取状态值，遇到就删掉 */
+const LEGACY_OFFLINE_STATE_NOTE = "线下正文之外仍按需输出状态值标签供系统记录";
+/** 上一版迁移写入的过渡版禁令行，统一升级为当前文案 */
+const LEGACY_INNER_BAN_V1 = "- 除 [内心]…[/内心] 外，禁止输出 [好感度:X]、[表情包:...] 等方括号协议或状态标签。";
+const OFFLINE_STATE_BAN_RULE = "- 除 [内心]…[/内心] 外，禁止输出 [好感度:X]、[占有欲:X]、[焦虑值:X]、[表情包:...] 等方括号协议或状态标签（线下不读取状态值）。";
+
+const BUILTIN_SUMMARY_TIME_RULES = [
+    "- 摘要开头禁止出现日期或时间：本轮时间由系统单独标注，再写一遍就是重复。",
+    "- 摘要里出现的其它日期或时刻（约定、安排、回忆、几天后的事）必须同时写绝对日期与时间点，例如「2026-12-12（周六）15:00」，不能只写「周六」「明天」「三点」。",
+    "- 以本轮为基准的相对说法（当天、前一天、两天后）可以保留；跨时段用「从深夜到凌晨」这类描述，不要补写具体时刻。",
+];
+
+const OFFLINE_INNER_MARKER = "[内心]…[/内心]：以";
+/** 线下格式里的情绪标签要求：老预设缺这一行时补上（只加单聊线下）。 */
+const OFFLINE_EMOTION_TAG_MARKER = "[情绪:标签|强度|原因]";
+const OFFLINE_EMOTION_ANCHOR = "- 不要在 XML 外输出任何解释、标题、Markdown 或额外文本。";
+const OFFLINE_EMOTION_TAG_RULE = "- 在 <content> 正文的最后另起一行输出情绪标签行 [情绪:标签|强度|原因]（标签、强度、原因的写法同线上聊天）；这一行会被系统取走，不要写进摘要，也不要解释它。";
+/** 群聊格式里的情绪标签要求：每个发言角色各自一行。 */
+const GROUP_EMOTION_TAG_MARKER = "每个发言角色在自己那块消息的最后另起一行输出";
+const GROUP_EMOTION_TAG_RULE = "- 每个发言角色在自己那块消息的最后另起一行输出 [情绪:标签|强度|原因]（标签取白名单词、强度 0-100、原因不超过 20 字）；这一行会被系统取走，不要写进摘要或状态值，也不要解释它。";
+const GROUP_EMOTION_TAG_ANCHOR = "{{statusRegionSection}}";
+
+function indentOf(line: string): string {
+    return line.slice(0, line.length - line.trimStart().length);
+}
+
+/** 逐行升级单条预设正文：摘要时间规则、线下内心独白要求。 */
+function migratePromptContent(content: string): string {
+    const nextLines: string[] = [];
+    for (const rawLine of content.split("\n")) {
+        const trimmed = rawLine.trim();
+        const indent = indentOf(rawLine);
+        if (trimmed.startsWith(LEGACY_SUMMARY_DATE_RULE)) {
+            BUILTIN_SUMMARY_TIME_RULES.forEach(rule => nextLines.push(`${indent}${rule}`));
+            continue;
+        }
+        if (trimmed === LEGACY_INNER_FORBIDDEN_RULE || trimmed === LEGACY_INNER_BAN_V1) {
+            nextLines.push(`${indent}${OFFLINE_STATE_BAN_RULE}`);
+            continue;
+        }
+        // 上一轮迁移写进去的旧提示：直接丢弃
+        if (trimmed.includes(LEGACY_OFFLINE_STATE_NOTE)) continue;
+        nextLines.push(
+            rawLine
+                .replace("、不复述本条事件自身的时间（系统会单独标注）", "")
+                .replace("、不复述本条事件自身的时间", ""),
+        );
+        // 线下格式缺「[内心] 要求」时补上（单聊与群聊的摘要行不同，分别处理）
+        if (!content.includes(OFFLINE_INNER_MARKER)) {
+            if (trimmed.includes("<{{offlineSummaryTag}}> 中写本轮互动")) {
+                nextLines.push(`${indent}- 摘要之前必须单独输出一行 [内心]…[/内心]：以{{char}}第一人称写本轮没说出口的心理（60–120 字），要具体、有拉扯感，不要写成对措辞的解释或回复计划。`);
+            } else if (trimmed.includes("<{{offlineSummaryTag}}> 中写本轮群体互动")) {
+                nextLines.push(`${indent}- 摘要之前必须单独输出一行 [内心]…[/内心]：以本轮主要出场角色第一人称写没说出口的心理（60–120 字），只写一位主视角角色，不要为每个成员各写一份。`);
+            }
+        }
+    }
+    const joined = nextLines.join("\n");
+    // 单聊线下格式缺情绪标签要求时补上（群聊线下不读这一行，避免多角色混淆）
+    if (joined.includes("<chat_offline_format>") && !joined.includes(OFFLINE_EMOTION_TAG_MARKER)) {
+        return joined.replace(OFFLINE_EMOTION_ANCHOR, `${OFFLINE_EMOTION_ANCHOR}\n${OFFLINE_EMOTION_TAG_RULE}`);
+    }
+    // 群聊线上格式：每个发言角色各自输出一行情绪标签
+    if (joined.includes("<group_chat_format>") && !joined.includes(GROUP_EMOTION_TAG_MARKER)) {
+        return joined.replace(GROUP_EMOTION_TAG_ANCHOR, `${GROUP_EMOTION_TAG_ANCHOR}\n${GROUP_EMOTION_TAG_RULE}`);
+    }
+    return joined;
+}
+
+/** 把内置预设升级到当前文案；返回是否发生了修改。 */
+function migrateBuiltinSummaryTimeRules(preset: PresetConfig): boolean {
+    let changed = false;
+    const prompts = (preset.prompts ?? []).map(prompt => {
+        if (typeof prompt.content !== "string" || !prompt.content.trim()) return prompt;
+        const next = migratePromptContent(prompt.content);
+        if (next === prompt.content) return prompt;
+        changed = true;
+        return { ...prompt, content: next };
+    });
+    if (changed) preset.prompts = prompts;
+    return changed;
+}
+
+/**
+ * 给内置预设补上情绪系统的两个条目（不升版本，避免冲掉用户对内置预设的其它改动）：
+ * - emotionState：角色情绪注入位，排在 worldState 之后、memoryCore 之前
+ * - chat_emotion_tag：线上聊天的情绪标签契约，排在 chat_output_format 之后
+ */
+function migrateBuiltinEmotionEntries(preset: PresetConfig): boolean {
+    const prompts = [...(preset.prompts ?? [])];
+    const order = [...(preset.prompt_order ?? [])];
+    let changed = false;
+
+    if (!prompts.some(prompt => prompt.identifier === "emotionState")) {
+        const worldIdx = order.findIndex(entry => entry.identifier === "worldState");
+        const memoryIdx = order.findIndex(entry => entry.identifier === "memoryCore");
+        const insertAt = worldIdx >= 0 ? worldIdx + 1 : memoryIdx >= 0 ? memoryIdx : 0;
+        order.splice(insertAt, 0, { identifier: "emotionState", enabled: true });
+        const promptIdx = prompts.findIndex(prompt => prompt.identifier === "memoryCore");
+        prompts.splice(promptIdx >= 0 ? promptIdx : prompts.length, 0, createEmotionStatePrompt());
+        changed = true;
+    }
+
+    if (!prompts.some(prompt => prompt.identifier === "chat_emotion_tag")) {
+        const outputIdx = order.findIndex(entry => entry.identifier === "chat_output_format");
+        order.splice(outputIdx >= 0 ? outputIdx + 1 : order.length, 0, { identifier: "chat_emotion_tag", enabled: true });
+        const promptIdx = prompts.findIndex(prompt => prompt.identifier === "chat_blacklist");
+        prompts.splice(promptIdx >= 0 ? promptIdx : prompts.length, 0, createChatEmotionTagPrompt());
+        changed = true;
+    }
+
+    if (!changed) return false;
+    preset.prompts = prompts;
+    preset.prompt_order = order;
+    return true;
+}
+
 export function loadPresets(): PresetConfig[] {
     if (typeof window === "undefined") return [];
     try {
@@ -201,6 +321,15 @@ export function loadPresets(): PresetConfig[] {
             fresh.id = existingBuiltin.id;
             const idx = presets.indexOf(existingBuiltin);
             presets[idx] = fresh;
+            savePresets(presets);
+            shouldPersistCleanup = false;
+        }
+
+        // 内置预设的摘要时间规则升级：只在旧文案还在时替换，保留用户对其它条目的修改。
+        const builtinTarget = presets.find(p => p.builtIn);
+        const contentMigrated = builtinTarget ? migrateBuiltinSummaryTimeRules(builtinTarget) : false;
+        const emotionMigrated = builtinTarget ? migrateBuiltinEmotionEntries(builtinTarget) : false;
+        if (builtinTarget && (contentMigrated || emotionMigrated)) {
             savePresets(presets);
             shouldPersistCleanup = false;
         } else if (shouldPersistCleanup) {
@@ -1168,6 +1297,7 @@ export function removeApiConfigReferences(apiConfigId: string): void {
         "qaApiConfigId",
         "reasoningTranslateApiConfigId",
         "chatAuxApiConfigId",
+        "emotionApiConfigId",
     ] as const;
     for (const field of auxFields) {
         if (next[field] === apiConfigId) {
@@ -1254,7 +1384,7 @@ export function resolveBinding(
  * Falls back to global default apiConfigId if not explicitly set.
  */
 export function resolveAuxiliaryApiConfig(
-    field: "memorySummaryApiConfigId" | "embeddingApiConfigId" | "mascotApiConfigId" | "reasoningTranslateApiConfigId" | "qaApiConfigId" | "chatAuxApiConfigId"
+    field: "memorySummaryApiConfigId" | "embeddingApiConfigId" | "mascotApiConfigId" | "reasoningTranslateApiConfigId" | "qaApiConfigId" | "chatAuxApiConfigId" | "emotionApiConfigId"
 ): ApiConfig | null {
     const config = loadBindingConfig();
     const apiConfigs = loadApiConfigs();

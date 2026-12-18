@@ -31,7 +31,7 @@ export type CityGuideScene = {
 export const CITY_GUIDE_SCENES: CityGuideScene[] = [
     { id: "dining", label: "餐饮与食材", hint: "早餐、夜宵、咖啡、菜市场、做饭" },
     { id: "shopping", label: "购物与礼物", hint: "日用品、服饰、花店、手作、礼物" },
-    { id: "leisure", label: "休闲娱乐", hint: "电影、演出、桌游、KTV、密室" },
+    { id: "leisure", label: "休闲娱乐", hint: "电影、演出、桌游、KTV、密室、游乐园、主题乐园" },
     { id: "culture", label: "文化与学习", hint: "图书馆、博物馆、书店、展览" },
     { id: "sports", label: "运动与健康", hint: "健身、球类、游泳、按摩、药房" },
     { id: "nature", label: "自然与户外", hint: "公园、植物园、露营、看花、散步" },
@@ -327,6 +327,14 @@ export function loadCityGuideSpots(city: string, rankingId: string): CityGuideSp
     return loadStore().cities[key]?.spots?.[rankingId] ?? null;
 }
 
+/** 当前城市所有已生成的地点（跨情境榜），供世界书组装。 */
+export function loadAllCityGuideSpots(city: string): CityGuideSpot[] {
+    const key = normalizeCityKey(city);
+    if (!key) return [];
+    const spots = loadStore().cities[key]?.spots ?? {};
+    return Object.values(spots).flat();
+}
+
 export function saveCityGuideSpots(city: string, rankingId: string, spots: CityGuideSpot[]): void {
     const key = normalizeCityKey(city);
     if (!key || !rankingId) return;
@@ -420,6 +428,25 @@ export function findCityGuideSpotByName(
         spot: fuzzy,
         sceneId: fuzzy.rankingId.split("_r")[0] as CityGuideSceneId,
     };
+}
+
+/** 按 id 反查一份地点：地图回链用，不依赖榜单 id。 */
+export function findCityGuideSpotById(
+    city: string,
+    spotId: string,
+): { spot: CityGuideSpot; sceneId: CityGuideSceneId } | null {
+    const key = normalizeCityKey(city);
+    if (!key || !spotId) return null;
+    const cityData = loadStore().cities[key];
+    if (!cityData?.spots) return null;
+    for (const list of Object.values(cityData.spots)) {
+        const spot = list.find(item => item.id === spotId);
+        if (!spot) continue;
+        const sceneId = spot.rankingId.split("_r")[0] as CityGuideSceneId;
+        if (!getCityGuideScene(sceneId)) continue;
+        return { spot, sceneId };
+    }
+    return null;
 }
 
 export function loadCityGuideSpotDetail(city: string, spotId: string): CityGuideSpotDetail | null {

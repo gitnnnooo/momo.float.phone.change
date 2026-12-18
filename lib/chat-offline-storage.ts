@@ -1,5 +1,6 @@
 import { loadChatSessions } from "./chat-storage";
 import { formatChatTimestamp } from "./llm-prompt-assembler";
+import { stripEmotionTags } from "./emotion-tag-parser";
 import { kvGet, kvRemove, kvSet, registerDynamicPrefix } from "./kv-db";
 
 const CHAT_OFFLINE_TURNS_PREFIX = "ai_phone_chat_offline_turns:";
@@ -18,6 +19,8 @@ export type ChatOfflineTurn = {
     reasoningText?: string; // 模型思维链（reasoning/CoT）内容
     thinkingText?: string; // 预设格式 <thinking> 标签解析出的思维链（展示优先于 reasoningText）
     thinkingTag?: string; // 实际用于提取思维链的标签名（preset.thinking_tag 或默认 thinking）
+    /** 线下正文里的 [内心]…[/内心]，渲染为线下专属的内心独白卡片（不显示数值） */
+    innerMonologue?: string;
     createdAt: string;
 };
 
@@ -101,6 +104,9 @@ function normalizeTurn(value: unknown): ChatOfflineTurn | null {
         reasoningText: typeof item.reasoningText === "string" ? item.reasoningText : undefined,
         thinkingText: typeof item.thinkingText === "string" ? item.thinkingText : undefined,
         thinkingTag: typeof item.thinkingTag === "string" ? item.thinkingTag : undefined,
+        innerMonologue: typeof item.innerMonologue === "string" && item.innerMonologue.trim()
+            ? item.innerMonologue
+            : undefined,
         createdAt: item.createdAt,
     };
 }
@@ -141,19 +147,23 @@ export function appendChatOfflineTurn(input: {
     reasoningText?: string;
     thinkingText?: string;
     thinkingTag?: string;
+    innerMonologue?: string;
 }): ChatOfflineTurn {
+    const createdAt = new Date().toISOString();
     const turn: ChatOfflineTurn = {
         id: createTurnId(),
         sessionId: input.sessionId,
         userContent: input.userContent,
         assistantContent: input.assistantContent,
-        summary: input.summary,
+        // 摘要开头若复述了本轮时间，直接剥掉，避免和消息时间戳重复。
+        summary: stripLeadingTurnTimestamp(input.summary, createdAt),
         summaryTag: input.summaryTag.trim() || "summary",
         rawText: input.rawText,
         reasoningText: input.reasoningText,
         thinkingText: input.thinkingText,
         thinkingTag: input.thinkingTag,
-        createdAt: new Date().toISOString(),
+        innerMonologue: input.innerMonologue?.trim() || undefined,
+        createdAt,
     };
     saveChatOfflineTurns(input.sessionId, [...loadChatOfflineTurns(input.sessionId), turn]);
     return turn;
@@ -162,7 +172,7 @@ export function appendChatOfflineTurn(input: {
 export function updateChatOfflineTurn(
     sessionId: string,
     turnId: string,
-    patch: Partial<Pick<ChatOfflineTurn, "userContent" | "assistantContent" | "summary" | "summaryTag" | "rawText" | "reasoningText" | "thinkingText" | "thinkingTag">>,
+    patch: Partial<Pick<ChatOfflineTurn, "userContent" | "assistantContent" | "summary" | "summaryTag" | "rawText" | "reasoningText" | "thinkingText" | "thinkingTag" | "innerMonologue">>,
 ): ChatOfflineTurn | null {
     let updated: ChatOfflineTurn | null = null;
     const turns = loadChatOfflineTurns(sessionId).map((turn) => {
@@ -170,6 +180,10 @@ export function updateChatOfflineTurn(
         updated = {
             ...turn,
             ...patch,
+            // 重新解析/重新生成摘要时同样剥掉与本轮重复的时间前缀。
+            summary: typeof patch.summary === "string"
+                ? stripLeadingTurnTimestamp(patch.summary, turn.createdAt)
+                : turn.summary,
             summaryTag: patch.summaryTag?.trim() || turn.summaryTag || "summary",
         };
         return updated;
@@ -302,6 +316,80 @@ export function extractThinkingTag(rawText: string, tag?: string): string {
     return extractXmlField(rawText.trim(), tags).trim();
 }
 
+// ── 摘要开头的本轮时间清理 ─────────────────────────────
+// 模型习惯在摘要开头复述本条消息的日期与时间，而消息本身和记忆卡片已单独标注时间。
+// 这里只在「开头时间与本轮时间一致」时剥掉；写成其它日期/时刻的保留，那是有意义的跨时间信息。
+const LEADING_SUMMARY_TIME = /^[\s\[（(【]*(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*[日号]?\s*[】\]）)]*\s*(?:[（(]\s*周[一二三四五六日天]\s*[）)])?\s*(?:[（(【\[]*\s*(\d{1,2})\s*[:：]\s*(\d{2})(?:\s*分)?\s*[】\]）)]*)?\s*[，,、。：:—\-~～]?\s*/;
+
+/** 剥掉摘要开头与本轮消息时间重复的日期 / 时刻前缀。 */
+export function stripLeadingTurnTimestamp(summary: string, turnTimestamp: string): string {
+    const text = summary.trim();
+    if (!text) return "";
+    const match = LEADING_SUMMARY_TIME.exec(text);
+    if (!match) return text;
+    const [, year, month, day, hour, minute] = match;
+    const parsed = new Date(
+        Number(year),
+        Number(month) - 1,
+        Number(day),
+        hour ? Number(hour) : 0,
+        minute ? Number(minute) : 0,
+    );
+    const turn = new Date(turnTimestamp);
+    if (Number.isNaN(parsed.getTime()) || Number.isNaN(turn.getTime())) return text;
+    // 日期不同 → 模型写的是别的日子，保留
+    if (parsed.getFullYear() !== turn.getFullYear()
+        || parsed.getMonth() !== turn.getMonth()
+        || parsed.getDate() !== turn.getDate()) {
+        return text;
+    }
+    // 同一天但时刻差得远 → 也是另一次事件，保留
+    if (hour) {
+        const diffMinutes = Math.abs(
+            (parsed.getHours() - turn.getHours()) * 60 + (parsed.getMinutes() - turn.getMinutes()),
+        );
+        if (diffMinutes > 30) return text;
+    }
+    const stripped = text.slice(match[0].length).trim();
+    return stripped || text;
+}
+
+// ── 线下内心独白 ─────────────────────────────
+/** 从线下正文里抽出 [内心]…[/内心]，并把状态数值标签一并从正文里剥掉（数值仍会入库，只是不进叙事文本）。 */
+export function extractOfflineInnerMonologue(content: string): { content: string; innerMonologue?: string } {
+    const text = content ?? "";
+    let innerMonologue: string | undefined;
+    const take = (raw: string) => {
+        const trimmed = raw.trim();
+        if (trimmed && !innerMonologue) innerMonologue = trimmed;
+    };
+    // 兼容全角括号、尖括号写法；先处理成对的标签
+    let working = text
+        .replace(/[\[【［]\s*内心\s*[\]】］]([\s\S]*?)[\[【［]\s*\/\s*内心\s*[\]】］]/g, (_match, inner: string) => {
+            take(inner);
+            return "";
+        })
+        .replace(/<\s*内心\s*>([\s\S]*?)<\s*\/\s*内心\s*>/g, (_match, inner: string) => {
+            take(inner);
+            return "";
+        });
+    // 兜底：只有开标签没闭合时，把该行剩下的内容当作独白
+    if (!innerMonologue) {
+        const unclosed = working.match(/[\[【［]\s*内心\s*[\]】］][ \t]*([^\n]*)/);
+        if (unclosed && unclosed[1].trim()) {
+            take(unclosed[1]);
+            working = working.replace(unclosed[0], "");
+        }
+    }
+    const cleaned = working
+        .replace(/\[好感度[:：]\s*\d+\]/g, "")
+        .replace(/\[占有欲[:：]\s*\d+\]/g, "")
+        .replace(/\[焦虑值[:：]\s*\d+\]/g, "")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+    return { content: cleaned, innerMonologue };
+}
+
 export function parseOfflineResponse(rawText: string, summaryTag: string): ParsedOfflineResponse {
     const trimmed = rawText.trim();
     const effectiveSummaryTag = summaryTag.trim() || "summary";
@@ -313,8 +401,9 @@ export function parseOfflineResponse(rawText: string, summaryTag: string): Parse
     }
     return {
         rawText: trimmed,
-        content: content.trim(),
-        summary: summary.trim(),
+        // 情绪标签是给系统看的协议行，落库前剥掉，避免线下正文里露出来。
+        content: stripEmotionTags(content.trim()),
+        summary: stripEmotionTags(summary.trim()),
         summaryTag: effectiveSummaryTag,
     };
 }

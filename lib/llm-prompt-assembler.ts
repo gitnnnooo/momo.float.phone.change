@@ -70,6 +70,10 @@ export interface AssemblerInput {
     currentSchedule?: string;
     /** 世界动态简报（时间/天气/活动/生活细节），由 world-state-brief 生成 */
     worldState?: string;
+    /** 角色情绪注入段（心潮），由 emotion-service 生成；为空表示不注入 */
+    emotionState?: string;
+    /** 关系化人设补丁（关系更新），由 relationship-service 生成；为空表示不注入 */
+    relationshipPersona?: string;
     longTermMemories?: string;
     coreMemories?: string;
     worldBookActivationContext?: string;  // override history-based keyword activation context
@@ -425,12 +429,16 @@ function getMarkerContent(
     characterRelations?: string | null,
     dwellingContext?: string | null,
     worldState?: string | null,
+    emotionState?: string | null,
+    relationshipPersona?: string | null,
 ): string | null {
     switch (identifier) {
         case "charDescription":
             return `You are ${character.name}.\n${character.persona}`;
         case "charPersonality":
             return character.personality?.trim() || null;
+        case "relationshipPersona":
+            return relationshipPersona?.trim() || null;
         case "personaDescription":
             return userPersonaText;
         case "worldInfoBefore": {
@@ -447,6 +455,8 @@ function getMarkerContent(
             return scheduleSummary?.trim() || null;
         case "worldState":
             return worldState?.trim() || null;
+        case "emotionState":
+            return emotionState?.trim() || null;
         case "memoryCore":
             return coreMemories?.trim() || null;
         case "memoryLongTerm":
@@ -768,6 +778,45 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
             processingOrder.splice(insertAt, 0, worldStateMarker);
         }
 
+        // 同理：自定义预设没有「角色情绪」条目时补一个注入位，没有情绪数据就不生效。
+        if (input.emotionState?.trim() && !processingOrder.some(item => item.identifier === "emotionState")) {
+            const emotionMarker: Prompt = {
+                identifier: "emotionState",
+                name: "◇ 角色情绪",
+                role: "system",
+                content: "",
+                injection_position: 0,
+                injection_depth: 0,
+                enabled: true,
+                marker: true,
+            };
+            const memoryIndex = processingOrder.findIndex(item => item.identifier === "memoryCore");
+            const worldStateIndex = processingOrder.findIndex(item => item.identifier === "worldState");
+            const insertAt = memoryIndex >= 0 ? memoryIndex : worldStateIndex >= 0 ? worldStateIndex + 1 : 0;
+            processingOrder.splice(insertAt, 0, emotionMarker);
+        }
+
+        // 关系更新：关系化人设补丁要跟人设一起读，插在「性格」之后。
+        // 只想改表达方式，不新增说话规范，所以没有补丁时整段不出现。
+        if (input.relationshipPersona?.trim() && !processingOrder.some(item => item.identifier === "relationshipPersona")) {
+            const relationshipMarker: Prompt = {
+                identifier: "relationshipPersona",
+                name: "◇ 关系更新",
+                role: "system",
+                content: "",
+                injection_position: 0,
+                injection_depth: 0,
+                enabled: true,
+                marker: true,
+            };
+            const personalityIndex = processingOrder.findIndex(item => item.identifier === "charPersonality");
+            const descriptionIndex = processingOrder.findIndex(item => item.identifier === "charDescription");
+            const insertAt = personalityIndex >= 0
+                ? personalityIndex + 1
+                : descriptionIndex >= 0 ? descriptionIndex + 1 : 0;
+            processingOrder.splice(insertAt, 0, relationshipMarker);
+        }
+
         // Classify WB entries for marker placement
         const wbBeforeEntries = activatedWBEntries.filter(e => isWBBeforePosition(e));
         const wbAfterEntries = activatedWBEntries.filter(e => !isWBBeforePosition(e) && !isWBAtDepthPosition(e));
@@ -809,6 +858,8 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
                     input.characterRelations,
                     input.dwellingContext,
                     input.worldState,
+                    input.emotionState,
+                    input.relationshipPersona,
                 );
                 if (markerContent) {
                     // Expand macros in marker content ({{char}}/{{user}} in char descriptions etc.)
@@ -1652,6 +1703,8 @@ export interface GroupMemberData {
     longTermMemories?: string;
     currentStateValues?: StateValue[];
     characterRelations?: string;
+    /** 关系更新：该成员自己的关系化人设补丁（没档案时为空） */
+    relationshipPersona?: string;
 }
 
 export interface GroupAssemblerInput {
@@ -1675,6 +1728,8 @@ export interface GroupAssemblerInput {
     currentSchedule?: string;
     /** 世界动态简报，群聊在组级注入一次 */
     worldState?: string;
+    /** 群聊角色情绪：按发言成员各一份（最多 3 个），组级注入一次 */
+    emotionState?: string;
     enableVision?: boolean;
     timeContext?: CharacterTimeContext;
     memberTimeContexts?: Record<string, CharacterTimeContext>;
@@ -1839,7 +1894,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
     let orderIdx = 0;
 
     // Markers to skip inside <member> blocks (injected at group level instead)
-    const SKIP_IN_MEMBER = new Set(["personaDescription", "worldState"]);
+    const SKIP_IN_MEMBER = new Set(["personaDescription", "worldState", "emotionState"]);
 
     // 1. User persona block before members and chat history.
     const userPersonaText = buildUserPersonaText(userIdentity, resolvedUserName);
@@ -1863,6 +1918,20 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
             depth: beforeHistoryDepth,
             order: orderIdx++,
             marker: "worldState",
+        });
+    }
+
+    // 1.2 角色情绪：每个成员各一份，只在组级注入一次（不进 <member>）。
+    const emotionOrderEntry = preset?.prompt_order?.find(entry => entry.identifier === "emotionState");
+    const allowEmotionState = emotionOrderEntry ? emotionOrderEntry.enabled !== false : true;
+    const groupEmotionState = allowEmotionState ? input.emotionState?.trim() : "";
+    if (groupEmotionState) {
+        blocks.push({
+            text: wrapXml("emotionState", groupEmotionState),
+            role: "system",
+            depth: beforeHistoryDepth,
+            order: orderIdx++,
+            marker: "emotionState",
         });
     }
 
@@ -1986,6 +2055,11 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
 
         // Build member content by iterating preset markers in order
         const sections: string[] = [];
+        // 关系更新：预设里有条目就走条目；自定义预设没有时要补在「性格」之后，
+        // 和单聊一致——只在有补丁时出现，没有补丁整段不出现。
+        const memberRelationship = m.relationshipPersona?.trim() || "";
+        const presetHasRelationship = processingOrder.some(item => item.identifier === "relationshipPersona");
+        let relationshipInjected = !memberRelationship || presetHasRelationship;
 
         if (preset) {
             for (const p of processingOrder) {
@@ -2009,15 +2083,30 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
                     m.longTermMemories,
                     regexes, { macroEngine: engine, activeTags },
                     m.characterRelations,
+                    undefined,
+                    undefined,
+                    undefined,
+                    memberRelationship,
                 );
                 if (markerContent) {
                     markerContent = engine.expand(markerContent);
                     markerContent = postProcessTrim(markerContent).trim();
                     if (markerContent) {
                         sections.push(markerContent);
+                        if (!relationshipInjected && p.identifier === "charPersonality") {
+                            sections.push(memberRelationship);
+                            relationshipInjected = true;
+                        }
                     }
                 }
             }
+        }
+
+        // 预设里连「性格」都没有时，补丁仍要跟着人设一起出现，放在成员块尾部。
+        if (!relationshipInjected && memberRelationship) {
+            const expandedRelationship = postProcessTrim(engine.expand(memberRelationship)).trim();
+            if (expandedRelationship) sections.push(expandedRelationship);
+            relationshipInjected = true;
         }
 
         const stateSection = [

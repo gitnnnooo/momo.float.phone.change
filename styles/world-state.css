@@ -423,6 +423,19 @@
   font-size: calc(10px * var(--app-text-scale, 1));
 }
 
+/* 今天的逐小时温度曲线 */
+.ws-hourly {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ws-hourly-curve-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
 .ws-clothing {
   display: flex;
   align-items: center;
@@ -511,6 +524,14 @@
   font-size: calc(12px * var(--app-text-scale, 1));
   color: var(--c-text-secondary);
   font-weight: 600;
+}
+
+/* 小节标题右侧带操作（例如「查看全部」） */
+.ws-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .ws-event-row {
@@ -1480,4 +1501,10 @@
 .ws-cal-legend i.is-today-mark {
   background: transparent;
   border: 1.5px solid var(--ws-accent);
+}
+
+
+/* 城市指南作为世界动态的一页时：给底部 dock 留出空间 */
+.ws-guide-shell .cg-body {
+  padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
 }

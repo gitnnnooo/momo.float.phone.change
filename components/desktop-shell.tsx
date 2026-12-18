@@ -24,8 +24,8 @@ import { PhoneCharacterApp } from "@/components/phone-character-app";
 import { PhoneSettingsApp } from "@/components/phone-settings-app";
 import { PhoneChatApp } from "@/components/chat/phone-chat-app";
 import { AnonymousForumApp } from "@/components/forum/anonymous-forum-app";
-import { CityGuideApp } from "@/components/city-guide/city-guide-app";
 import { WorldStateApp } from "@/components/world-state/world-state-app";
+import { EmotionApp } from "@/components/emotion/emotion-app";
 import { ensureBuiltinApps } from "@/lib/builtin-apps";
 import { FavoritesApp } from "@/components/favorites/favorites-app";
 import MusicApp from "@/components/music/music-app";
@@ -750,34 +750,12 @@ function migrateAnonymousForumIcon(
   return changed ? trimEmptyTrailingPages(next, widgets) : layout;
 }
 
-const CITY_GUIDE_ICON_ID = "city_guide" as DesktopIconId;
-const CITY_GUIDE_PLACED_KEY = "ai_phone_builtin_city_guide_placed_v1";
-const WORLD_STATE_ICON_ID = "world_state" as DesktopIconId;
-const WORLD_STATE_PLACED_KEY = "ai_phone_builtin_world_state_placed_v1";
+/** 已经并入其它入口的 App：桌面、dock、文件夹都不再摆它们的图标。
+ *  world_state / city_guide 在世界动态里，emotion 在资源库里。 */
+const HIDDEN_DESKTOP_ICON_IDS: DesktopIconId[] = ["world_state", "emotion", "city_guide"] as DesktopIconId[];
 
-/** 老用户升级后，把「城市指南」图标一次性摆到桌面空位 */
-function migrateCityGuideIcon(
-  layout: DesktopLayout,
-  widgets: WidgetInstance[],
-  dock: DesktopIconId[],
-): DesktopLayout {
-  const hasIcon = getDesktopIconLayoutItems(layout).some(icon => icon.id === CITY_GUIDE_ICON_ID)
-    || dock.includes(CITY_GUIDE_ICON_ID);
-  if (hasIcon || kvGet(CITY_GUIDE_PLACED_KEY)) return layout;
-  const next = cloneDesktopLayout(layout, widgets);
-  const maxPage = Math.max(2, ...getDesktopPageKeysForState(next, widgets).map(getDesktopPageNumber));
-  for (let page = 1; page <= maxPage + 1; page += 1) {
-    const pageKey = getDesktopPageKey(page);
-    ensureDesktopPage(next, pageKey);
-    const widgetOcc = buildWidgetOccupancy(widgets.filter(w => w.page === page));
-    const usedCells = new Set((next[pageKey] ?? []).map(icon => `${icon.row},${icon.col}`));
-    const free = findNearestFreeCell(1, 1, widgetOcc, usedCells);
-    if (!free) continue;
-    next[pageKey] = [...(next[pageKey] ?? []), { id: CITY_GUIDE_ICON_ID, row: free.row, col: free.col }];
-    kvSet(CITY_GUIDE_PLACED_KEY, "1");
-    return trimEmptyTrailingPages(next, widgets);
-  }
-  return layout;
+function isHiddenDesktopIcon(id: DesktopIconId): boolean {
+  return HIDDEN_DESKTOP_ICON_IDS.includes(id);
 }
 
 function migrateBuiltinDesktopIcons(
@@ -785,32 +763,36 @@ function migrateBuiltinDesktopIcons(
   widgets: WidgetInstance[],
   dock: DesktopIconId[],
 ): DesktopLayout {
-  return migrateWorldStateIcon(migrateCityGuideIcon(migrateAnonymousForumIcon(layout, widgets, dock), widgets, dock), widgets, dock);
+  return migrateAnonymousForumIcon(layout, widgets, dock);
 }
 
-/** 老用户升级后，把「世界动态」图标一次性摆到桌面空位 */
-function migrateWorldStateIcon(
-  layout: DesktopLayout,
-  widgets: WidgetInstance[],
-  dock: DesktopIconId[],
-): DesktopLayout {
-  const hasIcon = getDesktopIconLayoutItems(layout).some(icon => icon.id === WORLD_STATE_ICON_ID)
-    || dock.includes(WORLD_STATE_ICON_ID);
-  if (hasIcon || kvGet(WORLD_STATE_PLACED_KEY)) return layout;
-  const next = cloneDesktopLayout(layout, widgets);
-  const maxPage = Math.max(2, ...getDesktopPageKeysForState(next, widgets).map(getDesktopPageNumber));
-  for (let page = 1; page <= maxPage + 1; page += 1) {
-    const pageKey = getDesktopPageKey(page);
-    ensureDesktopPage(next, pageKey);
-    const widgetOcc = buildWidgetOccupancy(widgets.filter(w => w.page === page));
-    const usedCells = new Set((next[pageKey] ?? []).map(icon => `${icon.row},${icon.col}`));
-    const free = findNearestFreeCell(1, 1, widgetOcc, usedCells);
-    if (!free) continue;
-    next[pageKey] = [...(next[pageKey] ?? []), { id: WORLD_STATE_ICON_ID, row: free.row, col: free.col }];
-    kvSet(WORLD_STATE_PLACED_KEY, "1");
-    return trimEmptyTrailingPages(next, widgets);
+/** 从分页布局里摘掉资源库专属图标；没有可摘的就原样返回，避免无意义重写。 */
+function stripHiddenIconsFromLayout(layout: DesktopLayout): DesktopLayout {
+  let next: DesktopLayout | null = null;
+  for (const pageKey of Object.keys(layout) as DesktopPageKey[]) {
+    const icons = layout[pageKey] ?? [];
+    const kept = icons.filter(icon => !isHiddenDesktopIcon(icon.id));
+    if (kept.length === icons.length) continue;
+    if (!next) next = { ...layout };
+    next[pageKey] = kept;
   }
-  return layout;
+  return next ?? layout;
+}
+
+/** 文件夹里也不能留：这些 App 只从资源库进入。 */
+function stripHiddenIconsFromFolders(folders: DesktopFolderMap): { folders: DesktopFolderMap; changed: boolean } {
+  let changed = false;
+  const next: DesktopFolderMap = {};
+  for (const [folderId, folder] of Object.entries(folders)) {
+    const icons = folder.icons.filter(id => !isHiddenDesktopIcon(id));
+    if (icons.length !== folder.icons.length) {
+      changed = true;
+      next[folderId] = { ...folder, icons };
+    } else {
+      next[folderId] = folder;
+    }
+  }
+  return { folders: next, changed };
 }
 
 /** Displace only icons that overlap with widgets. Others stay put.
@@ -1270,6 +1252,8 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
   const backgroundRunSeqRef = useRef(0);
   const pendingCustomAppBackgroundToolsRef = useRef<Map<string, PendingCustomAppBackgroundTool>>(new Map());
   const [resourcesInitialPage, setResourcesInitialPage] = useState<ResourceSubPage>("main");
+  /** 从资源库打开的 App，返回键要回到资源库而不是桌面。 */
+  const [appReturnTarget, setAppReturnTarget] = useState<DesktopIconId | null>(null);
   const [dwellingMounted, setDwellingMounted] = useState(false);
   const [xiaohongshuMounted, setXiaohongshuMounted] = useState(false);
   const [xiaohongshuBusy, setXiaohongshuBusy] = useState(false);
@@ -1671,16 +1655,22 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
       const hydratedWidgets = loadWidgets();
       setWidgets(hydratedWidgets);
       // Dock loads first so page normalization can keep the two disjoint.
-      const hydratedDock = loadDockLayout();
+      // 世界动态 / 情绪系统只从资源库进入，历史存档里残留的图标一并摘掉。
+      const rawDock = loadDockLayout();
+      const hydratedDock = rawDock.filter(id => !isHiddenDesktopIcon(id));
       setDock(hydratedDock);
+      if (hydratedDock.length !== rawDock.length) writeDockLayout(hydratedDock);
       const dockIds = new Set<DesktopIconId>(hydratedDock);
-      const hydratedFolders = loadDesktopFolders();
+      const folderStrip = stripHiddenIconsFromFolders(loadDesktopFolders());
+      const hydratedFolders = folderStrip.folders;
+      if (folderStrip.changed) writeDesktopFolders(hydratedFolders);
       const rawV2 = kvGet(ICON_LAYOUT_STORAGE_KEY);
       if (rawV2) {
         try {
           const normalized = normalizeLayout(JSON.parse(rawV2), hydratedWidgets, dockIds, hydratedFolders);
           const sane = sanitizeDesktopFolders(hydratedFolders, normalized, hydratedDock, hydratedWidgets);
-          const finalLayout = migrateBuiltinDesktopIcons(sane.layout, hydratedWidgets, hydratedDock);
+          const migrated = migrateBuiltinDesktopIcons(sane.layout, hydratedWidgets, hydratedDock);
+          const finalLayout = stripHiddenIconsFromLayout(migrated);
           setFolders(sane.folders);
           setLayout(finalLayout);
           if (sane.changed || finalLayout !== sane.layout) {
@@ -1701,7 +1691,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
             page1: migratePageV1(parsed.page1, PAGE_1_DEFAULT, w1).filter(ic => !dockIds.has(ic.id)),
             page2: migratePageV1(parsed.page2, PAGE_2_DEFAULT, w2).filter(ic => !dockIds.has(ic.id)),
           } as DesktopLayout;
-          const finalLayout = migrateBuiltinDesktopIcons(baseLayout, hydratedWidgets, hydratedDock);
+          const finalLayout = stripHiddenIconsFromLayout(migrateBuiltinDesktopIcons(baseLayout, hydratedWidgets, hydratedDock));
           setLayout(finalLayout);
           kvSet(ICON_LAYOUT_STORAGE_KEY, JSON.stringify(finalLayout));
           kvRemove(ICON_LAYOUT_STORAGE_KEY_V1);
@@ -1710,7 +1700,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
         } catch {}
       }
       const baseLayout = createDefaultDesktopIconLayout(hydratedWidgets);
-      const finalLayout = migrateBuiltinDesktopIcons(baseLayout, hydratedWidgets, hydratedDock);
+      const finalLayout = stripHiddenIconsFromLayout(migrateBuiltinDesktopIcons(baseLayout, hydratedWidgets, hydratedDock));
       setLayout(finalLayout);
       if (finalLayout !== baseLayout) kvSet(ICON_LAYOUT_STORAGE_KEY, JSON.stringify(finalLayout));
       setDesktopReady(true);
@@ -4362,12 +4352,26 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       );
     }
 
-    if (activeApp === "city_guide") {
-      return <CityGuideApp onClose={() => setActiveApp(null)} />;
+    if (activeApp === "world_state") {
+      return (
+        <WorldStateApp
+          onClose={() => {
+            setActiveApp(appReturnTarget);
+            setAppReturnTarget(null);
+          }}
+        />
+      );
     }
 
-    if (activeApp === "world_state") {
-      return <WorldStateApp onClose={() => setActiveApp(null)} />;
+    if (activeApp === "emotion") {
+      return (
+        <EmotionApp
+          onClose={() => {
+            setActiveApp(appReturnTarget);
+            setAppReturnTarget(null);
+          }}
+        />
+      );
     }
 
     if (activeApp === "chat") {
@@ -4430,6 +4434,10 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
           onClose={() => setActiveApp(null)}
           onNotice={setNotice}
           initialPage={resourcesInitialPage}
+          onOpenApp={(app) => {
+            setAppReturnTarget("resources");
+            setActiveApp(app);
+          }}
         />
       );
     }

@@ -1,7 +1,7 @@
 "use client";
 
 import { Component, useState, useEffect, useCallback, useMemo, useRef, useDeferredValue, type CSSProperties, type ReactNode } from "react";
-import { Trash2, Zap, Clock, Users, Archive, AlertCircle, Search, Brain, FileText, MoreHorizontal, Plus, Edit3, X, Check, ChevronRight, ChevronLeft, Filter, Heart, Smile, ListChecks, BookOpen, CalendarDays, MessageCircle, Pin, type LucideIcon } from "lucide-react";
+import { Trash2, Zap, Clock, Users, Archive, AlertCircle, Search, Brain, FileText, MoreHorizontal, Plus, Edit3, X, Check, ChevronRight, ChevronLeft, Filter, Heart, ListChecks, BookOpen, CalendarDays, MessageCircle, Pin, type LucideIcon } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/modal";
 import { getMemoryEventSourceTag, MEMORY_SOURCE_TAG_ORDER, MemoryTimeline } from "./memory-timeline";
 import { Toggle } from "@/components/ui/form";
@@ -103,6 +103,8 @@ type MemoryEditorState = {
     category: MemoryCategory;
     valence?: number;
     arousal?: number;
+    /** 用户是否动过情绪滑杆：没动过的事件卡不写入默认情绪值。 */
+    emotionTouched?: boolean;
     /** datetime-local 输入值（本地时区），保存时转换成 ISO 写入事件时间。 */
     eventAt: string;
 };
@@ -133,18 +135,51 @@ type MemoryProgress = {
     uncoveredEnd: string | null;
 };
 
-/** 长期记忆类别筛选项。 */
-const MEMORY_CATEGORY_ORDER: MemoryCategory[] = ["relationship", "emotion", "todo", "fact", "event", "thread"];
+/** 分类详情页可进入的视图：情绪并入事件、待办与线索合并为「未闭环」，首页入口 8 → 6。 */
+type MemoryCategoryView = MemoryCategory | "core" | "anchor" | "open";
 
-/** 类别大卡片的图标与副标题。 */
-const MEMORY_CATEGORY_META: Record<MemoryCategory, { subtitle: string; icon: LucideIcon }> = {
-    relationship: { subtitle: "关系阶段、重要里程碑", icon: Heart },
-    emotion: { subtitle: "情绪波动、强烈感受", icon: Smile },
-    todo: { subtitle: "未完成的约定与承诺", icon: ListChecks },
-    fact: { subtitle: "用户的稳定信息与偏好", icon: BookOpen },
-    event: { subtitle: "日常互动、发生过的事", icon: CalendarDays },
-    thread: { subtitle: "未收尾的话题与悬念", icon: MessageCircle },
+/** 首页分类入口的图标与副标题（核心档案、锚点在前面单独渲染）。 */
+const MEMORY_GRID_ITEMS: Array<{ key: MemoryCategoryView; label: string; subtitle: string; icon: LucideIcon }> = [
+    { key: "relationship", label: "关系", subtitle: "关系变化与身份事件", icon: Heart },
+    { key: "fact", label: "事实", subtitle: "用户的稳定信息与偏好", icon: BookOpen },
+    { key: "event", label: "事件", subtitle: "日常互动与当时的情绪", icon: CalendarDays },
+    { key: "open", label: "未闭环", subtitle: "未完成的约定与未收尾话题", icon: ListChecks },
+];
+
+/** 视图包含的记忆类别：事件入口连带展示情绪卡，未闭环 = 待办 + 线索。 */
+const MEMORY_VIEW_CATEGORIES: Record<MemoryCategoryView, MemoryCategory[]> = {
+    core: [],
+    anchor: [],
+    relationship: ["relationship"],
+    emotion: ["emotion"],
+    todo: ["todo"],
+    fact: ["fact"],
+    event: ["event", "emotion"],
+    thread: ["thread"],
+    open: ["todo", "thread"],
 };
+
+/** 视图标题：未闭环是待办与线索合并后的名字。 */
+function memoryViewLabel(view: MemoryCategoryView): string {
+    if (view === "core") return "核心档案";
+    if (view === "anchor") return "锚点";
+    if (view === "open") return "未闭环";
+    return MEMORY_CATEGORY_LABELS[view];
+}
+
+/** 新增/编辑记忆的类别选项：情绪并入事件，待办与线索合并为「未闭环」。 */
+const MEMORY_EDITOR_CATEGORY_OPTIONS: Array<{ key: "relationship" | "fact" | "event" | "open"; label: string }> = [
+    { key: "relationship", label: "关系" },
+    { key: "fact", label: "事实" },
+    { key: "event", label: "事件" },
+    { key: "open", label: "未闭环" },
+];
+
+/** 「未闭环」再分待办与线索，数据仍按两类保存。 */
+const MEMORY_EDITOR_OPEN_OPTIONS: Array<{ key: MemoryCategory; label: string }> = [
+    { key: "todo", label: "待办" },
+    { key: "thread", label: "线索" },
+];
 
 const memorySettingsIconStyle = (color: string): CSSProperties => ({
     "--icon-color": color,
@@ -220,107 +255,6 @@ function describeArousal(value: number | undefined): string {
     if (safe <= 0.5) return "中等";
     if (safe <= 0.75) return "较强";
     return "强烈";
-}
-
-/** 近 5 条情绪记忆的波动曲线（情绪值 -1~1 / 强度 0~1）。 */
-/** 用 Catmull-Rom 转贝塞尔生成平滑曲线，并把控制点限制在绘图区内避免溢出。 */
-function buildSmoothPath(points: Array<{ x: number; y: number }>, minY: number, maxY: number): string {
-    if (points.length === 0) return "";
-    if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
-    if (points.length === 2) return `M ${points[0].x} ${points[0].y} L ${points[1].x} ${points[1].y}`;
-    const clampY = (value: number) => Math.min(maxY, Math.max(minY, value));
-    let path = `M ${points[0].x} ${points[0].y}`;
-    for (let i = 0; i < points.length - 1; i += 1) {
-        const p0 = points[i - 1] ?? points[i];
-        const p1 = points[i];
-        const p2 = points[i + 1];
-        const p3 = points[i + 2] ?? p2;
-        const cp1x = p1.x + (p2.x - p0.x) / 6;
-        const cp1y = clampY(p1.y + (p2.y - p0.y) / 6);
-        const cp2x = p2.x - (p3.x - p1.x) / 6;
-        const cp2y = clampY(p2.y - (p3.y - p1.y) / 6);
-        path += ` C ${cp1x} ${cp1y} ${cp2x} ${cp2y} ${p2.x} ${p2.y}`;
-    }
-    return path;
-}
-
-function EmotionTrendChart({ entries: source }: { entries: MemoryEntry[] }) {
-    // 只统计仍然有效的情绪记忆，按事件时间正序取最近 5 条。
-    const entries = [...source]
-        .filter(entry => resolveMemoryStatus(entry) === "active")
-        .sort((a, b) => memoryEventTime(a).localeCompare(memoryEventTime(b)))
-        .slice(-5);
-    if (entries.length === 0) return null;
-
-    const width = 300;
-    const height = 150;
-    const left = 30;
-    const right = 14;
-    const top = 14;
-    const bottom = 28;
-    const plotWidth = width - left - right;
-    const plotHeight = height - top - bottom;
-    const count = entries.length;
-    const xAt = (index: number) => count <= 1 ? left + plotWidth / 2 : left + (plotWidth * index) / (count - 1);
-    const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-
-    // 单一纵轴：范围 -1 ~ +1。情绪值直接用；强度按 0 ~ +1 落在同一根轴上（0 在中线）。
-    const yAt = (value: number | undefined) => top + plotHeight / 2 - clamp(value ?? 0, -1, 1) * (plotHeight / 2);
-    const yValence = (value: number | undefined) => yAt(value ?? 0);
-    const yArousal = (value: number | undefined) => yAt(clamp(value ?? 0.5, 0, 1));
-
-    const valencePointList = entries.map((entry, index) => ({ x: xAt(index), y: yValence(entry.valence) }));
-    const arousalPointList = entries.map((entry, index) => ({ x: xAt(index), y: yArousal(entry.arousal) }));
-    const valencePath = buildSmoothPath(valencePointList, top, top + plotHeight);
-    const arousalPath = buildSmoothPath(arousalPointList, top, top + plotHeight);
-
-    return (
-        <div className="g-card mem-emotion-chart">
-            <div className="mem-emotion-chart-head">
-                <span className="mem-latest-title">情绪波动</span>
-                <span className="mem-anchor-sub">最近 {count} 条</span>
-                <span className="mem-emotion-legend">
-                    <i className="is-valence" />情绪值 -1~+1
-                    <i className="is-arousal" />强度 0~1
-                </span>
-            </div>
-            <svg viewBox={`0 0 ${width} ${height}`} className="mem-emotion-chart-svg" role="img" aria-label="最近情绪波动曲线">
-                {/* 纵轴刻度：-1 ~ +1 */}
-                {[1, 0, -1].map(value => (
-                    <text
-                        key={`axis-${value}`}
-                        x={left - 5}
-                        y={yAt(value) + 3}
-                        textAnchor="end"
-                        className="mem-emotion-axis"
-                    >
-                        {value > 0 ? `+${value}` : value}
-                    </text>
-                ))}
-                <line x1={left} y1={yValence(0)} x2={width - right} y2={yValence(0)} className="mem-emotion-zero" />
-                {count > 1 && <path d={valencePath} className="mem-emotion-line is-valence" />}
-                {count > 1 && <path d={arousalPath} className="mem-emotion-line is-arousal" />}
-                {entries.map((entry, index) => (
-                    <g key={entry.id}>
-                        <circle cx={xAt(index)} cy={yValence(entry.valence)} r={3} className="mem-emotion-dot is-valence" />
-                        <circle cx={xAt(index)} cy={yArousal(entry.arousal)} r={3} className="mem-emotion-dot is-arousal" />
-                        <text x={xAt(index)} y={height - 8} textAnchor="middle" className="mem-emotion-axis">
-                            {(formatMemoryTimestamp(memoryEventTime(entry)) ?? "").slice(5, 10)}
-                        </text>
-                        <title>{entry.content}</title>
-                    </g>
-                ))}
-            </svg>
-            <div className="mem-emotion-values">
-                {entries.map(entry => (
-                    <span key={entry.id} className="mem-emotion-value">
-                        <em>{(formatMemoryTimestamp(memoryEventTime(entry)) ?? "").slice(5, 10)}</em>
-                        情绪 {formatValence(entry.valence)} ｜ 强度 {(entry.arousal ?? 0.5).toFixed(1)}
-                    </span>
-                ))}
-            </div>
-        </div>
-    );
 }
 
 /** 短期/共享事件首屏只取最新的 N 条，避免一次性渲染过多卡片。 */
@@ -500,7 +434,7 @@ export function MemoryBankPage({
     const [savingAnchor, setSavingAnchor] = useState(false);
     const [confirmDeleteAnchorId, setConfirmDeleteAnchorId] = useState<string | null>(null);
     const [confirmClearCategory, setConfirmClearCategory] = useState<null | "core" | "anchor">(null);
-    const [categoryView, setCategoryView] = useState<MemoryCategory | "core" | "anchor" | null>(null);
+    const [categoryView, setCategoryView] = useState<MemoryCategoryView | null>(null);
     const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
     const [offlinePickerOpen, setOfflinePickerOpen] = useState(false);
     const [activeTimelineTags, setActiveTimelineTags] = useState<Set<string>>(new Set());
@@ -1130,12 +1064,16 @@ export function MemoryBankPage({
             const type = memoryEditor.type;
             const source = memoryEditor.entry;
             const category = type === "core" ? "relationship" : memoryEditor.category;
-            const emotionFields = category === "emotion"
+            // 情绪值挂在事件卡上：只有动过滑杆或原本就带情绪时才写入。
+            const withEmotion = category === "emotion"
+                || (category === "event" && (memoryEditor.emotionTouched || memoryEditor.entry?.valence !== undefined));
+            const emotionFields = withEmotion
                 ? {
                     valence: Math.min(1, Math.max(-1, memoryEditor.valence ?? 0)),
                     arousal: Math.min(1, Math.max(0, memoryEditor.arousal ?? 0.5)),
                 }
-                : {};
+                // 从事件改成其它类别时清掉过期的情绪值。
+                : { valence: undefined, arousal: undefined };
             const contentChanged = !source || source.content.trim() !== content;
             const parsedEventAt = memoryEditor.eventAt ? new Date(memoryEditor.eventAt) : null;
             const eventAt = parsedEventAt && !Number.isNaN(parsedEventAt.getTime()) ? parsedEventAt.toISOString() : undefined;
@@ -1307,8 +1245,9 @@ export function MemoryBankPage({
             entries = entries.filter(entry => {
                 const status = resolveMemoryStatus(entry);
                 if (status === "active") return true;
-                // 待办始终显示已解决项，方便在「已解决 / 未解决」之间来回切换。
-                return status === "resolved" && resolveMemoryCategory(entry) === "todo";
+                // 未闭环（待办与线索）始终显示已解决项，方便在「已解决 / 未解决」之间来回切换。
+                const itemCategory = resolveMemoryCategory(entry);
+                return status === "resolved" && (itemCategory === "todo" || itemCategory === "thread");
             });
         }
         const label = isCoreView ? "核心档案" : "长期记忆";
@@ -1319,7 +1258,7 @@ export function MemoryBankPage({
         // 长期记忆按事件时间倒序；类别卡片里的条目也沿用这个顺序。
         // 待办页把未解决的排在最前，解决与否不改动各自组内的时间顺序。
         if (type === "long_term") {
-            const isTodoView = !isCoreView && categoryView === "todo";
+            const isTodoView = !isCoreView && (categoryView === "todo" || categoryView === "open");
             entries = [...entries].sort((a, b) => {
                 if (isTodoView) {
                     const aResolved = resolveMemoryStatus(a) === "resolved";
@@ -1328,11 +1267,6 @@ export function MemoryBankPage({
                 }
                 return memoryEventTime(b).localeCompare(memoryEventTime(a));
             });
-        }
-        const categoryCounts = new Map<MemoryCategory, number>();
-        for (const entry of entries) {
-            const cat = resolveMemoryCategory(entry);
-            categoryCounts.set(cat, (categoryCounts.get(cat) ?? 0) + 1);
         }
 
         const renderEntryCard = (entry: MemoryEntry) => {
@@ -1363,7 +1297,7 @@ export function MemoryBankPage({
                             <span className={`mem-category-badge cat-${category}`}>
                                 {MEMORY_CATEGORY_LABELS[category]}
                             </span>
-                            {category === "todo" && (status === "" || status === "已解决") ? (
+                            {(category === "todo" || category === "thread") && (status === "" || status === "已解决") ? (
                                 <button
                                     className={`mem-todo-status${status === "已解决" ? " is-resolved" : ""}`}
                                     onClick={(event) => {
@@ -1421,7 +1355,8 @@ export function MemoryBankPage({
                                 : entry.content
                         }
                     </div>
-                    {expandedId === entry.id && category === "emotion" && (
+                    {expandedId === entry.id && (category === "emotion"
+                        || (category === "event" && (entry.valence !== undefined || entry.arousal !== undefined))) && (
                         <div className="mem-emotion-meta">
                             情绪 {describeValence(entry.valence)}（{formatValence(entry.valence)}） ｜ 强度 {describeArousal(entry.arousal)}（{(entry.arousal ?? 0).toFixed(1)}）
                         </div>
@@ -1437,7 +1372,7 @@ export function MemoryBankPage({
                             <>
                                 <div className="mem-retrieval-meta">
                                     检索权重：重要度 {breakdown.importance.toFixed(2)}
-                                    {category === "emotion" ? ` ｜ 情绪强度 ${breakdown.emotion.toFixed(2)}` : ""}
+                                    {breakdown.emotion > 0 ? ` ｜ 情绪强度 ${breakdown.emotion.toFixed(2)}` : ""}
                                     {" ｜ "}新鲜度 {breakdown.freshness.toFixed(2)}
                                     {breakdown.unresolved ? " ｜ 不衰减" : ` ｜ 衰减分 ${breakdown.decay.toFixed(2)}`}
                                 </div>
@@ -1501,7 +1436,7 @@ export function MemoryBankPage({
                             <span className="mem-category-name">
                                 核心档案
                             </span>
-                            <span className="mem-category-desc">当前关系与稳定事实 · 滚动合并</span>
+                            <span className="mem-category-desc">关系基调与稳定事实 · 滚动合并</span>
                             <span className="mem-category-count">
                                 {coreEntries.length}<em> 份</em>
                             </span>
@@ -1525,15 +1460,20 @@ export function MemoryBankPage({
                                 {anchors.length}<em> 条</em>
                             </span>
                         </button>
-                        {MEMORY_CATEGORY_ORDER.map(cat => {
-                            const meta = MEMORY_CATEGORY_META[cat];
-                            const Icon = meta.icon;
+                        {MEMORY_GRID_ITEMS.map(item => {
+                            const Icon = item.icon;
+                            // 该入口包含的类别条数之和；未闭环只算仍未解决的部分，为 0 时弱化卡片。
+                            const viewEntries = entries.filter(entry => MEMORY_VIEW_CATEGORIES[item.key].includes(resolveMemoryCategory(entry)));
+                            const count = item.key === "open"
+                                ? viewEntries.filter(entry => resolveMemoryStatus(entry) === "active").length
+                                : viewEntries.length;
                             return (
                                 <button
-                                    key={cat}
-                                    className={`mem-category-card cat-${cat}`}
+                                    key={item.key}
+                                    className={`mem-category-card cat-${item.key}`}
+                                    data-empty={count === 0 ? "" : undefined}
                                     onClick={() => {
-                                        setCategoryView(cat);
+                                        setCategoryView(item.key);
                                         setExpandedId(null);
                                         setEntryMenuId(null);
                                     }}
@@ -1542,11 +1482,11 @@ export function MemoryBankPage({
                                         <Icon size={22} strokeWidth={1.7} />
                                     </span>
                                     <span className="mem-category-name">
-                                        {MEMORY_CATEGORY_LABELS[cat]}
+                                        {item.label}
                                     </span>
-                                    <span className="mem-category-desc">{meta.subtitle}</span>
+                                    <span className="mem-category-desc">{item.subtitle}</span>
                                     <span className="mem-category-count">
-                                        {categoryCounts.get(cat) ?? 0}<em> 条</em>
+                                        {count}<em> 条</em>
                                     </span>
                                 </button>
                             );
@@ -1586,26 +1526,31 @@ export function MemoryBankPage({
             );
         }
 
-        const visibleEntries = type === "long_term" && categoryView && categoryView !== "core" && categoryView !== "anchor"
-            ? entries.filter(entry => resolveMemoryCategory(entry) === categoryView)
+        // 视图对应的类别集合：「事件」连带情绪卡，「未闭环」= 待办 + 线索。
+        const viewCategories = categoryView && categoryView !== "core" && categoryView !== "anchor"
+            ? MEMORY_VIEW_CATEGORIES[categoryView]
+            : null;
+        const visibleEntries = type === "long_term" && viewCategories
+            ? entries.filter(entry => viewCategories.includes(resolveMemoryCategory(entry)))
             : entries;
-        const detailTitle = categoryView === "core"
-            ? "核心档案"
-            : categoryView === "anchor"
-                ? "手写锚点"
-                : categoryView
-                    ? MEMORY_CATEGORY_LABELS[categoryView]
-                    : label;
+        const detailTitle = categoryView === "anchor"
+            ? "手写锚点"
+            : categoryView
+                ? memoryViewLabel(categoryView)
+                : label;
         return (
             <>
                 <div className="mem-filter-bar">
                     <span className="mem-anchor-sub">
-                        {isCoreView ? "保留最近 5 份，仅最新一份注入上下文" : categoryView === "todo" ? "未解决优先，按事件时间从新到旧" : "按事件时间从新到旧"}
+                        {isCoreView
+                            ? "保留最近 5 份，仅最新一份注入上下文"
+                            : categoryView === "todo" || categoryView === "open"
+                                ? "未解决优先，按事件时间从新到旧"
+                                : categoryView === "event"
+                                    ? "事件与情绪节点，按事件时间从新到旧"
+                                    : "按事件时间从新到旧"}
                     </span>
                 </div>
-                {categoryView === "emotion" && visibleEntries.length > 0 && (
-                    <EmotionTrendChart entries={visibleEntries} />
-                )}
                 {entryMenuId && (
                     <button
                         className="mem-entry-menu-backdrop"
@@ -1619,7 +1564,7 @@ export function MemoryBankPage({
                     ) : (
                         <div className="mem-empty-card">
                             <p>{emptyText}</p>
-                            <button className="mem-empty-add-btn" onClick={() => openCreateMemoryEditor(isCoreView ? "core" : type, categoryView && categoryView !== "core" && categoryView !== "anchor" ? categoryView : undefined)}>
+                            <button className="mem-empty-add-btn" onClick={() => openCreateMemoryEditor(isCoreView ? "core" : type, categoryView && categoryView !== "core" && categoryView !== "anchor" ? (categoryView === "open" ? "todo" : categoryView) : undefined)}>
                                 <Plus size={14} />
                                 <span>新增{detailTitle}</span>
                             </button>
@@ -1651,13 +1596,19 @@ export function MemoryBankPage({
                 {activeTab === "long" && categoryView && (() => {
                     const isCore = categoryView === "core";
                     const isAnchor = categoryView === "anchor";
-                    const title = isCore ? "核心档案" : isAnchor ? "锚点" : MEMORY_CATEGORY_LABELS[categoryView];
+                    const title = isCore ? "核心档案" : isAnchor ? "锚点" : memoryViewLabel(categoryView);
                     const catClass = isCore ? "cat-core" : isAnchor ? "cat-anchor" : `cat-${categoryView}`;
+                    const headerCategories = isCore || isAnchor ? null : MEMORY_VIEW_CATEGORIES[categoryView];
+                    // 未闭环里的待办与线索都保留已解决项，方便来回切换。
+                    const headerEntries = headerCategories
+                        ? longTermEntries.filter(entry => headerCategories.includes(resolveMemoryCategory(entry))
+                            && (resolveMemoryStatus(entry) === "active"
+                                || (resolveMemoryStatus(entry) === "resolved"
+                                    && (categoryView === "todo" || categoryView === "thread" || categoryView === "open"))))
+                        : [];
                     const count = isAnchor
                         ? anchors.length
-                        : (isCore ? coreEntries : longTermEntries.filter(entry => resolveMemoryCategory(entry) === categoryView
-                            && (resolveMemoryStatus(entry) === "active"
-                                || (resolveMemoryStatus(entry) === "resolved" && categoryView === "todo"))))
+                        : (isCore ? coreEntries : headerEntries)
                             .filter(entry => matchesSearch([
                                 entry.content,
                                 isCore ? "核心档案" : "长期记忆",
@@ -1693,7 +1644,7 @@ export function MemoryBankPage({
                                 className="mem-top-action"
                                 title={categoryView === "anchor"
                                     ? "新增锚点"
-                                    : `新增${categoryView === "core" ? "核心档案" : categoryView ? MEMORY_CATEGORY_LABELS[categoryView] : "长期记忆"}`}
+                                    : `新增${categoryView === "core" ? "核心档案" : categoryView ? memoryViewLabel(categoryView) : "长期记忆"}`}
                                 onClick={() => {
                                     if (categoryView === "anchor") {
                                         setAnchorEditor({ content: "", eventAt: toDateTimeLocal() });
@@ -1701,7 +1652,9 @@ export function MemoryBankPage({
                                     }
                                     openCreateMemoryEditor(
                                         categoryView === "core" ? "core" : "long_term",
-                                        categoryView && categoryView !== "core" ? categoryView : undefined,
+                                        categoryView === "open"
+                                            ? "todo"
+                                            : categoryView && categoryView !== "core" ? categoryView : undefined,
                                     );
                                 }}
                             >
@@ -1954,20 +1907,48 @@ export function MemoryBankPage({
                                     />
                                     {!isCore && (
                                         <div className="mem-category-picker" role="group" aria-label="记忆类别">
-                                            {MEMORY_CATEGORY_ORDER.map(cat => (
+                                            {MEMORY_EDITOR_CATEGORY_OPTIONS.map(option => {
+                                                // 旧的情绪卡归在「事件」下展示，这里也按事件高亮。
+                                                const active = option.key === "open"
+                                                    ? memoryEditor.category === "todo" || memoryEditor.category === "thread"
+                                                    : option.key === "event"
+                                                        ? memoryEditor.category === "event" || memoryEditor.category === "emotion"
+                                                        : memoryEditor.category === option.key;
+                                                return (
+                                                    <button
+                                                        key={option.key}
+                                                        type="button"
+                                                        className="mem-filter-chip"
+                                                        data-active={active ? "" : undefined}
+                                                        onClick={() => setMemoryEditor(prev => {
+                                                            if (!prev) return prev;
+                                                            if (option.key !== "open") return { ...prev, category: option.key };
+                                                            // 未闭环在待办与线索之间保留原来的选择。
+                                                            return { ...prev, category: prev.category === "thread" ? "thread" : "todo" };
+                                                        })}
+                                                    >
+                                                        {option.label}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                    {!isCore && (memoryEditor.category === "todo" || memoryEditor.category === "thread") && (
+                                        <div className="mem-category-picker is-sub" role="group" aria-label="未闭环类型">
+                                            {MEMORY_EDITOR_OPEN_OPTIONS.map(option => (
                                                 <button
-                                                    key={cat}
+                                                    key={option.key}
                                                     type="button"
                                                     className="mem-filter-chip"
-                                                    data-active={memoryEditor.category === cat ? "" : undefined}
-                                                    onClick={() => setMemoryEditor(prev => prev ? { ...prev, category: cat } : prev)}
+                                                    data-active={memoryEditor.category === option.key ? "" : undefined}
+                                                    onClick={() => setMemoryEditor(prev => prev ? { ...prev, category: option.key } : prev)}
                                                 >
-                                                    {MEMORY_CATEGORY_LABELS[cat]}
+                                                    {option.label}
                                                 </button>
                                             ))}
                                         </div>
                                     )}
-                                    {memoryEditor.category === "emotion" && (
+                                    {(memoryEditor.category === "event" || memoryEditor.category === "emotion") && (
                                         <div className="mem-emotion-editor">
                                             <label>
                                                 <span>情绪值 {formatValence(memoryEditor.valence)}</span>
@@ -1977,7 +1958,7 @@ export function MemoryBankPage({
                                                     max={1}
                                                     step={0.1}
                                                     value={memoryEditor.valence ?? 0}
-                                                    onChange={event => setMemoryEditor(prev => prev ? { ...prev, valence: Number(event.target.value) } : prev)}
+                                                    onChange={event => setMemoryEditor(prev => prev ? { ...prev, valence: Number(event.target.value), emotionTouched: true } : prev)}
                                                 />
                                             </label>
                                             <label>
@@ -1988,7 +1969,7 @@ export function MemoryBankPage({
                                                     max={1}
                                                     step={0.1}
                                                     value={memoryEditor.arousal ?? 0.5}
-                                                    onChange={event => setMemoryEditor(prev => prev ? { ...prev, arousal: Number(event.target.value) } : prev)}
+                                                    onChange={event => setMemoryEditor(prev => prev ? { ...prev, arousal: Number(event.target.value), emotionTouched: true } : prev)}
                                                 />
                                             </label>
                                         </div>

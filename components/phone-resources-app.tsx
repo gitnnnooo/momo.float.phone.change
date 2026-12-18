@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Brain, Filter, MoreHorizontal, Sparkles, Trash2 } from "lucide-react";
+import { Brain, Filter, HeartPulse, Map, MoreHorizontal, Sparkles, Trash2 } from "lucide-react";
 import { MemoryBankPage } from "./memory/memory-bank-page";
 import { VnAssetPage } from "./vn/vn-asset-page";
 import { loadCharacters } from "@/lib/character-storage";
@@ -11,8 +11,26 @@ import { BINDING_ACCENTS, CONTENT_APP_ACCENTS } from "@/lib/ui-accent-colors";
 
 export type ResourceSubPage = "main" | "memory" | "vn_assets";
 type MemoryView = "list" | "detail" | "settings";
+/** 资源库里的条目：前两项是独立 App（交给桌面壳打开），后两项是本应用内的子页。 */
+type ResourceTarget = "world_state" | "emotion" | "memory" | "vn_assets";
 
-const RESOURCE_MENU: Omit<FeaturedCardItem, "onClick">[] = [
+const RESOURCE_MENU: (Omit<FeaturedCardItem, "onClick"> & { target: ResourceTarget })[] = [
+    {
+        id: "world_state",
+        icon: Map,
+        label: "世界动态",
+        desc: "天气、时间线与世界状态",
+        iconColor: "var(--c-icon-blue)",
+        target: "world_state",
+    },
+    {
+        id: "emotion",
+        icon: HeartPulse,
+        label: "情绪系统",
+        desc: "此刻的情绪与驱力",
+        iconColor: "var(--c-icon-teal)",
+        target: "emotion",
+    },
     {
         id: "memory",
         icon: Brain,
@@ -20,6 +38,7 @@ const RESOURCE_MENU: Omit<FeaturedCardItem, "onClick">[] = [
         desc: "角色记忆档案",
         iconColor: BINDING_ACCENTS.memory,
         glassIcon: "memory",
+        target: "memory",
     },
     {
         id: "vn_assets",
@@ -28,10 +47,22 @@ const RESOURCE_MENU: Omit<FeaturedCardItem, "onClick">[] = [
         desc: "场景与角色立绘",
         iconColor: CONTENT_APP_ACCENTS.vn,
         glassIcon: "vn-assets",
+        target: "vn_assets",
     },
 ];
 
-export function PhoneResourcesApp({ onClose, onNotice, initialPage }: { onClose: () => void; onNotice?: (msg: string) => void; initialPage?: ResourceSubPage }) {
+export function PhoneResourcesApp({
+    onClose,
+    onNotice,
+    initialPage,
+    onOpenApp,
+}: {
+    onClose: () => void;
+    onNotice?: (msg: string) => void;
+    initialPage?: ResourceSubPage;
+    /** 打开其它独立 App（世界动态 / 情绪系统）；由桌面壳注入。 */
+    onOpenApp?: (app: "world_state" | "emotion") => void;
+}) {
     const [currentPage, setCurrentPage] = useState<ResourceSubPage>(initialPage ?? "main");
     const [memoryView, setMemoryView] = useState<MemoryView>("list");
     const [prevMemoryView, setPrevMemoryView] = useState<MemoryView>("list");
@@ -161,12 +192,18 @@ export function PhoneResourcesApp({ onClose, onNotice, initialPage }: { onClose:
                         <div>
                             <h3 className="settings-menu-section-title">Resources</h3>
                             <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12 }}>
-                                {RESOURCE_MENU.map((item) => (
+                                {RESOURCE_MENU.map(({ target, ...item }) => (
                                     <FeaturedCard
                                         key={item.id}
                                         item={{
                                             ...item,
-                                            onClick: () => setCurrentPage(item.id === "vn_assets" ? "vn_assets" : "memory"),
+                                            onClick: () => {
+                                                if (target === "world_state" || target === "emotion") {
+                                                    onOpenApp?.(target);
+                                                    return;
+                                                }
+                                                setCurrentPage(target);
+                                            },
                                         }}
                                     />
                                 ))}

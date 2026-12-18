@@ -16,6 +16,7 @@ import {
 } from "./memory-storage";
 import { resolveAuxiliaryApiConfig, resolveUserIdentity } from "./settings-storage";
 import { loadCharacters } from "./character-storage";
+import { getRelationshipPromptSection } from "./relationship-service";
 import { simpleLLMCall } from "./api-helpers";
 
 const coreBuildingSet = new Set<string>();
@@ -131,11 +132,13 @@ export async function runCoreMemoryPipeline(
     const currentCoreText = activeCores.map(entry => entry.content.trim()).filter(Boolean).join("\n") || "（无）";
     // 人设用于判断角色如何看自己、如何看待用户；过长时截断，避免挤占提示词预算。
     const character = loadCharacters().find(item => item.id === characterId);
-    const charProfileText = [character?.persona, character?.personality]
+    // 关系更新补丁一并给模型看，核心档案的「当前关系」以它为准，不再复述阶段与里程碑。
+    const relationshipSection = getRelationshipPromptSection(characterId);
+    const charProfileText = [character?.persona, character?.personality, relationshipSection]
         .map(text => text?.trim())
         .filter((text): text is string => Boolean(text))
         .join("\n")
-        .slice(0, 1200) || "（未提供）";
+        .slice(0, 1600) || "（未提供）";
     const userName = resolveUserIdentity(characterId)?.name || "用户";
     let prompt = promptTemplate
         .replace(/\{\{char\}\}/gi, characterName)

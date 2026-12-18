@@ -88,13 +88,15 @@ export function WorldMapView(props: {
     onConfigureBasics?: () => void;
     /** 角色此刻的活动，用于在地图上标出位置 */
     presences?: WorldPresence[];
+    /** 从城市指南收进来的地点：点回指南看详情 */
+    onOpenGuide?: (place: WorldMapPlace) => void;
 }) {
     const {
         map, districtId,
         onAddPlaceAt, onCompletePlace, onGeneratePlaces, onAddGeneratedPlaces,
         onUpdatePlace, onDeletePlace,
         basicConfigured, basicBusy, onConfigureBasics,
-        presences,
+        presences, onOpenGuide,
     } = props;
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [editingId, setEditingId] = useState<string | null>(null);
@@ -356,6 +358,15 @@ export function WorldMapView(props: {
                     {place.detail?.price && <p className="ws-hint">价格：{place.detail.price}</p>}
                     {place.detail?.note && <p className="ws-hint">{place.detail.note}</p>}
                     <div className="ws-map-form-actions">
+                        {place.guideRef && onOpenGuide && (
+                            <button
+                                type="button"
+                                className="ws-map-btn is-primary"
+                                onClick={() => onOpenGuide(place)}
+                            >
+                                看指南详情
+                            </button>
+                        )}
                         <button type="button" className="ws-map-btn" onClick={() => startEdit(place)}>
                             编辑
                         </button>
@@ -482,6 +493,17 @@ export function WorldMapView(props: {
                                         fill={placeColor(place)}
                                         className={active ? "ws-map-dot is-active" : "ws-map-dot"}
                                     />
+                                    {/* 从城市指南收进来的收藏地点：加一圈金边，和系统生成的地点区分开 */}
+                                    {place.favorite && (
+                                        <circle
+                                            cx={cx}
+                                            cy={cy}
+                                            r={3.8}
+                                            fill="none"
+                                            stroke="var(--ws-warn)"
+                                            strokeWidth={0.55}
+                                        />
+                                    )}
                                     {(place.ring === "nearby" || Boolean(districtId)) && (
                                         <text x={cx} y={cy + 5} className="ws-map-place-label" textAnchor="middle">
                                             {worldPlaceName(place)}
@@ -718,6 +740,7 @@ export function WorldMapView(props: {
                                     <i className="ws-map-row-dot" style={{ background: placeColor(place) }} />
                                     <span className="ws-map-row-name">{worldPlaceName(place)}</span>
                                     <span className="ws-map-row-meta">
+                                        {place.visitStatus === "regular" ? "常去 · " : place.visitStatus === "visited" ? "去过 · " : ""}
                                         {getWorldDirectoryCategoryMeta(worldPlaceCategory(place)).name}
                                         {" · "}{place.walkMinutes} 分
                                     </span>

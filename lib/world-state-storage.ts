@@ -10,6 +10,7 @@ import type {
     WorldLifeDetail,
     WorldState,
     WorldWeather,
+    WorldWeatherHour,
     WorldWeeklyState,
 } from "./world-state-types";
 
@@ -44,6 +45,19 @@ export function createDefaultWorldState(groupId: string): WorldState {
     };
 }
 
+function normalizeWeatherHour(raw: unknown): WorldWeatherHour | null {
+    if (!raw || typeof raw !== "object") return null;
+    const record = raw as Record<string, unknown>;
+    const hour = Number(record.hour);
+    const temp = Number(record.temp);
+    if (!Number.isFinite(hour) || hour < 0 || hour > 23 || !Number.isFinite(temp)) return null;
+    return {
+        hour: Math.round(hour),
+        temp: Math.round(temp),
+        kind: typeof record.kind === "string" ? record.kind as WorldWeatherHour["kind"] : undefined,
+    };
+}
+
 function normalizeWeather(raw: unknown): WorldWeather | null {
     if (!raw || typeof raw !== "object") return null;
     const record = raw as Record<string, unknown>;
@@ -55,6 +69,11 @@ function normalizeWeather(raw: unknown): WorldWeather | null {
         return Number.isFinite(n) ? Math.round(n) : fallback;
     };
     const source = record.source === "real" || record.source === "manual" ? record.source : "generated";
+    const hourly = Array.isArray(record.hourly)
+        ? record.hourly.map(normalizeWeatherHour).filter((item): item is WorldWeatherHour => Boolean(item))
+            .sort((a, b) => a.hour - b.hour)
+            .slice(0, 24)
+        : [];
     return {
         date,
         kind: kind as WorldWeather["kind"],
@@ -64,6 +83,7 @@ function normalizeWeather(raw: unknown): WorldWeather | null {
         source,
         place: typeof record.place === "string" ? record.place.trim().slice(0, 60) : undefined,
         feel: typeof record.feel === "string" ? record.feel.trim().slice(0, 60) : undefined,
+        hourly: hourly.length > 0 ? hourly : undefined,
         fetchedAt: typeof record.fetchedAt === "string" ? record.fetchedAt : new Date().toISOString(),
     };
 }

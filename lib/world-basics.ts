@@ -136,8 +136,10 @@ export function basicKitSize(kind: WorldMapDistrictKind): number {
 function resolveApiConfig(): ApiConfig | null {
     const configs = loadApiConfigs();
     if (configs.length === 0) return null;
-    const binding = resolveBinding(loadBindingConfig());
-    return configs.find(config => config.id === binding.apiConfigId) ?? configs[0] ?? null;
+    const bindingConfig = loadBindingConfig();
+    const binding = resolveBinding(bindingConfig);
+    // 世界动态专用 API 优先，没配就回退到全局文本 API
+    return configs.find(config => config.id === (bindingConfig.worldStateApiConfigId || binding.apiConfigId)) ?? configs[0] ?? null;
 }
 
 function isUsableName(name: string): boolean {

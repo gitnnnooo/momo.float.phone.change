@@ -14,6 +14,7 @@ export type IconId =
   | "anonymous_forum"
   | "city_guide"
   | "world_state"
+  | "emotion"
   | "dwelling"
   | "checkphone"
   | "shopping"
@@ -106,6 +107,7 @@ export const ICONS: Record<IconId, IconMeta> = {
   anonymous_forum: { id: "anonymous_forum", label: "匿名论坛", tone: "var(--c-icon-slate)", placeholder: false },
   city_guide: { id: "city_guide", label: "城市指南", tone: "var(--c-icon-teal)", placeholder: false },
   world_state: { id: "world_state", label: "世界动态", tone: "var(--c-icon-blue)", placeholder: false },
+  emotion: { id: "emotion", label: "情绪系统", tone: "var(--c-icon-teal)", placeholder: false },
   calendar: { id: "calendar", label: "\u65E5\u5386", tone: "var(--c-icon-rose)", placeholder: true },
   interview_magazine: { id: "interview_magazine", label: "在场", tone: "var(--c-icon-lilac)", placeholder: false },
   facing: { id: "facing", label: "面对面", tone: "var(--c-icon-lilac)", placeholder: false },

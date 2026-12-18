@@ -12,6 +12,7 @@ import {
     LEGACY_DEFAULT_CORE_MEMORY_PROMPT_V4,
     LEGACY_DEFAULT_CORE_MEMORY_PROMPT_V5,
     LEGACY_DEFAULT_CORE_MEMORY_PROMPT_V6,
+    LEGACY_DEFAULT_CORE_MEMORY_PROMPT_V7,
     LEGACY_DEFAULT_SUMMARIZATION_PROMPT,
     LEGACY_DEFAULT_SUMMARIZATION_PROMPT_V2,
     LEGACY_DEFAULT_SUMMARIZATION_PROMPT_V3,
@@ -21,6 +22,7 @@ import {
     LEGACY_DEFAULT_SUMMARIZATION_PROMPT_V7,
     LEGACY_DEFAULT_SUMMARIZATION_PROMPT_V8,
     LEGACY_DEFAULT_SUMMARIZATION_PROMPT_V9,
+    LEGACY_DEFAULT_SUMMARIZATION_PROMPT_V10,
     resolveMemoryCategory,
     resolveMemoryStatus,
 } from "./memory-types";
@@ -546,7 +548,8 @@ export function loadMemoryConfig(): MemoryConfig {
             || merged.summarizationPrompt === LEGACY_DEFAULT_SUMMARIZATION_PROMPT_V6
             || merged.summarizationPrompt === LEGACY_DEFAULT_SUMMARIZATION_PROMPT_V7
             || merged.summarizationPrompt === LEGACY_DEFAULT_SUMMARIZATION_PROMPT_V8
-            || merged.summarizationPrompt === LEGACY_DEFAULT_SUMMARIZATION_PROMPT_V9) {
+            || merged.summarizationPrompt === LEGACY_DEFAULT_SUMMARIZATION_PROMPT_V9
+            || merged.summarizationPrompt === LEGACY_DEFAULT_SUMMARIZATION_PROMPT_V10) {
             merged.summarizationPrompt = DEFAULT_SUMMARIZATION_PROMPT;
         }
         if (merged.coreMemoryPrompt === LEGACY_DEFAULT_CORE_MEMORY_PROMPT
@@ -554,7 +557,8 @@ export function loadMemoryConfig(): MemoryConfig {
             || merged.coreMemoryPrompt === LEGACY_DEFAULT_CORE_MEMORY_PROMPT_V3
             || merged.coreMemoryPrompt === LEGACY_DEFAULT_CORE_MEMORY_PROMPT_V4
             || merged.coreMemoryPrompt === LEGACY_DEFAULT_CORE_MEMORY_PROMPT_V5
-            || merged.coreMemoryPrompt === LEGACY_DEFAULT_CORE_MEMORY_PROMPT_V6) {
+            || merged.coreMemoryPrompt === LEGACY_DEFAULT_CORE_MEMORY_PROMPT_V6
+            || merged.coreMemoryPrompt === LEGACY_DEFAULT_CORE_MEMORY_PROMPT_V7) {
             merged.coreMemoryPrompt = DEFAULT_CORE_MEMORY_PROMPT;
         }
         return merged;

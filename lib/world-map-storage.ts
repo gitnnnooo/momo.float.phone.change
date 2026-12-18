@@ -115,6 +115,13 @@ function normalizePlace(raw: unknown): WorldMapPlace | null {    if (!raw || typ
         detail: record.detail && typeof record.detail === "object"
             ? (record.detail as WorldMapPlace["detail"])
             : undefined,
+        guideRef: record.guideRef && typeof record.guideRef === "object"
+            ? (record.guideRef as WorldMapPlace["guideRef"])
+            : undefined,
+        favorite: record.favorite === true,
+        visitStatus: record.visitStatus === "wanted" || record.visitStatus === "visited" || record.visitStatus === "regular"
+            ? record.visitStatus
+            : undefined,
     };
 }
 
@@ -240,6 +247,7 @@ function normalizeWorldMap(raw: unknown, groupId: string): WorldMapState {
         pendingPlaces: asArray(record.pendingPlaces, normalizePending),
         tombstones: asArray(record.tombstones, normalizeTombstone),
         clearedAt: asString(record.clearedAt) || undefined,
+        seededAt: asString(record.seededAt) || undefined,
         // 没有任何地点时视为基础设施未配置，避免清空后按钮一直禁用。
         basicConfiguredAt: places.length > 0 ? asStringRecord(record.basicConfiguredAt) : {},
         updatedAt: asString(record.updatedAt, fallback.updatedAt),

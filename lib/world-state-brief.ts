@@ -3,6 +3,7 @@
 // 渠道/场合/意图/人数只用于内部挑选相关条目，不写进简报正文，避免和其他提示词重复。
 
 import { loadCharacterWorldGroups } from "./character-world-storage";
+import { loadCityGuideEvents, loadCityGuidePlans } from "./city-guide-storage";
 import { loadWorldMap } from "./world-map-storage";
 import { worldPlaceName } from "./world-map-types";
 import {
@@ -14,7 +15,9 @@ import {
     resolveWorldNow,
 } from "./world-state-clock";
 import { loadWorldState, resolveWorldWeather } from "./world-state-storage";
+import { resolveHourlyWeather } from "./world-state-weather";
 import { getWorldDirectoryCategoryMeta } from "./world-directory-meta";
+import { WORLD_WEATHER_KIND_LABELS } from "./world-state-types";
 import type { WorldDirectoryCategoryId, WorldDirectoryEntry, WorldState, WorldWeather } from "./world-state-types";
 
 export type WorldSceneChannel = "online" | "offline";
@@ -266,6 +269,81 @@ function buildDirectoryLines(state: WorldState, scene: WorldBriefScene, weather:
     return lines;
 }
 
+/**
+ * 用户在世界地图里标成「常去」的地方：单独一句，角色聊天时更容易自然带到。
+ * 最多两处，按步行分钟数排，避免每次都提同一家。
+ */
+function buildRegularPlaceLine(groupId: string): string {
+    const map = loadWorldMap(groupId);
+    const regular = map.places
+        .filter(place => place.visitStatus === "regular")
+        .slice()
+        .sort((a, b) => a.walkMinutes - b.walkMinutes)
+        .slice(0, 2);
+    if (regular.length === 0) return "";
+    const parts = regular.map(place => {
+        const mode = place.walkMinutes <= 20 ? "步行" : "车程";
+        return `${worldPlaceName(place).slice(0, 16)}（${mode}约 ${place.walkMinutes} 分钟）`;
+    });
+    return `【常去】${parts.join("；")}。`;
+}
+
+/**
+ * 从城市指南收进地图的收藏地点：只取收藏 / 常去 / 想去，最多 3 条。
+ * 常去排在最前，避免每次注入都变。
+ */
+function buildSavedPlaceLine(groupId: string): string {
+    const map = loadWorldMap(groupId);
+    const districtNames = new Map(map.districts.map(district => [district.id, district.name]));
+    const weight = (place: { visitStatus?: "wanted" | "visited" | "regular" }): number =>
+        place.visitStatus === "regular" ? 0 : place.visitStatus === "wanted" ? 1 : 2;
+    const picked = map.places
+        // 常去已经单独说过了，这里不再重复
+        .filter(place => place.visitStatus !== "regular"
+            && (place.favorite || place.visitStatus === "wanted"))
+        .sort((a, b) => weight(a) - weight(b))
+        .slice(0, 3);
+    if (picked.length === 0) return "";
+    const items = picked.map(place => {
+        const name = worldPlaceName(place).slice(0, 16);
+        const area = (place.districtId ? districtNames.get(place.districtId) : "") || place.detail?.area || "地图上";
+        const status = place.visitStatus === "regular" ? "常去" : place.visitStatus === "visited" ? "去过" : "想去";
+        return `${name}（${area}，${status}）`;
+    });
+    return `【地图收藏】${items.join("；")}。`;
+}
+
+/**
+ * 城市指南里「值得专门去」的活动：只取今天/本周末，最多两条。
+ * 和世界动态里的生活圈活动分开——这类是要安排时间、专门跑一趟的。
+ */
+function buildGuideEventLine(groupId: string): string {
+    const city = loadCharacterWorldGroups().find(item => item.id === groupId)?.city?.trim();
+    if (!city) return "";
+    const board = loadCityGuideEvents(city);
+    if (!board || Date.parse(board.expiresAt) <= Date.now()) return "";
+    const picked = board.events
+        .filter(event => event.urgency === "today" || event.urgency === "weekend")
+        .slice(0, 2);
+    if (picked.length === 0) return "";
+    const parts = picked.map(event =>
+        `${event.title.slice(0, 16)}（${[event.dateLabel, event.timeLabel, event.place]
+            .filter(Boolean)
+            .join(" ")}）`);
+    return `【值得专门去】${parts.join("；")}。`;
+}
+
+/** 城市指南里现成的路线攻略：拿一条最省事的，给角色一个「可以这样安排」的说法。 */
+function buildGuidePlanLine(groupId: string): string {
+    const city = loadCharacterWorldGroups().find(item => item.id === groupId)?.city?.trim();
+    if (!city) return "";
+    const plans = loadCityGuidePlans(city);
+    const plan = plans?.[0];
+    if (!plan) return "";
+    const meta = [plan.durationLabel, plan.budgetLabel].filter(Boolean).join("，");
+    return `【可以这样安排】${plan.title.slice(0, 18)}${meta ? `（${meta}）` : ""}。`;
+}
+
 function pickTodayEvents(state: WorldState, todayKey: string, tomorrowKey: string) {
     const weekly = state.weekly;
     if (!weekly) return [];
@@ -285,12 +363,27 @@ export function buildWorldStateBrief(options: WorldBriefOptions): string {
     const tomorrowKey = formatWorldDateKey(tomorrow);
     const weather = resolveWorldWeather(state, todayKey);
     const dayPart = resolveWorldDayPart(worldNow);
+    // 当前小时的实际天气（真实逐小时数据可用时以它为准），用于目录挑选与体感建议
+    let effectiveWeather: WorldWeather | null = weather;
     const candidates: string[] = [];
 
     candidates.push(`【此刻】${formatWorldDateLabel(worldNow)} ${formatWorldClock(worldNow)}，${dayPart}${state.timeMode === "virtual" || state.needsVirtualTimeInput ? "（虚拟世界时间，不随现实推进）" : ""}。`);
 
     if (weather) {
-        candidates.push(`【天气体感】${weather.text}，${weather.tempLow}~${weather.tempHigh}°C${weather.feel ? `，${weather.feel}` : ""}。${weatherAdvice(weather, dayPart)}。`);
+        // 按当前时间点取逐小时天气与温度，而不是只给全天的区间
+        const currentHour = worldNow.getHours();
+        const current = resolveHourlyWeather(weather).find(item => item.hour === currentHour);
+        const currentTemp = current?.temp;
+        effectiveWeather = current?.kind ? { ...weather, kind: current.kind } : weather;
+        const weatherText = current?.kind && current.kind !== weather.kind
+            ? WORLD_WEATHER_KIND_LABELS[current.kind]
+            : weather.text;
+        const tempText = currentTemp === undefined
+            ? `${weather.tempLow}~${weather.tempHigh}°C`
+            : `此刻约 ${currentTemp}°C（全天 ${weather.tempLow}~${weather.tempHigh}°C）`;
+        // 已有体感描述时不再追加行动建议，避免「能见度较低」和「能见度不高，出行会慢一些」这类重复
+        const advice = weather.feel ? "" : `${weatherAdvice(effectiveWeather, dayPart)}。`;
+        candidates.push(`【天气体感】${weatherText}，${tempText}${weather.feel ? `，${weather.feel}` : ""}。${advice}`);
     }
 
     const schedule = (options.currentSchedule ?? "").trim();
@@ -298,7 +391,19 @@ export function buildWorldStateBrief(options: WorldBriefOptions): string {
         candidates.push(`【当前日程】${schedule}。`);
     }
 
-    candidates.push(...buildDirectoryLines(state, options.scene, weather));
+    candidates.push(...buildDirectoryLines(state, options.scene, effectiveWeather));
+
+    const regularPlaces = buildRegularPlaceLine(state.groupId);
+    if (regularPlaces) candidates.push(regularPlaces);
+
+    const savedPlaces = buildSavedPlaceLine(state.groupId);
+    if (savedPlaces) candidates.push(savedPlaces);
+
+    const guidePlan = buildGuidePlanLine(state.groupId);
+    if (guidePlan) candidates.push(guidePlan);
+
+    const guideEvents = buildGuideEventLine(state.groupId);
+    if (guideEvents) candidates.push(guideEvents);
 
     const weekly = state.weekly && state.weekly.weekStart === getWorldWeekStart(worldNow) ? state.weekly : null;
     if (weekly) {

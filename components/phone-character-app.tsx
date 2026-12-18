@@ -44,6 +44,8 @@ import { CharacterTransferSheet } from "@/components/character/character-transfe
 import { parseCharacterBundle, type CharacterBundle } from "@/lib/character-bundle";
 import { AvatarCropDialog } from "@/components/ui/avatar-crop-dialog";
 import { RelationCreateDialog, RelationLinkDialog, RelationPairSheet } from "@/components/character/relation-dialogs";
+import { RelationshipPanel } from "@/components/character/relationship-panel";
+import { deleteRelationshipState } from "@/lib/relationship-storage";
 import { SwipeActionRow, useSwipeActions } from "@/components/ui/swipe-actions";
 import { loadMomentsConfig, saveMomentsConfig } from "@/lib/moments-storage";
 import type { CanvasBgItem } from "@/lib/character-types";
@@ -385,6 +387,8 @@ export function PhoneCharacterApp({ onClose, onNotice }: PhoneCharacterAppProps)
               if (characterId) {
                 await removeCharacterChatReferences(characterId);
                 clearCharacterVersions(characterId);
+                // 关系更新：角色没了，关系档案也一起清掉，避免留下孤儿数据。
+                deleteRelationshipState(characterId);
                 updateChars(characters.filter((c) => c.id !== characterId));
               }
               setView({ type: "list", id: null, isEditing: false });
@@ -1853,6 +1857,8 @@ function CharListView({
                   if (target.type === 'char') {
                     await removeCharacterChatReferences(target.id);
                     clearCharacterVersions(target.id);
+                    // 关系更新：角色销毁后关系档案一并清掉。
+                    deleteRelationshipState(target.id);
                     onUpdateChars(characters.filter(c => c.id !== target.id));
                     onNotice?.("已销毁调查档案");
                   } else {
@@ -2522,6 +2528,8 @@ function CharArchiveView({
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  // 档案页双标签：角色设定 / 关系更新
+  const [archiveTab, setArchiveTab] = useState<"profile" | "relationship">("profile");
   const [showUnsavedConfirm, setShowUnsavedConfirm] = useState<"back" | "cancel" | null>(null);
   const [showSaveVersionConfirm, setShowSaveVersionConfirm] = useState(false);
   const [showVersions, setShowVersions] = useState(false);
@@ -2878,7 +2886,27 @@ function CharArchiveView({
           <div className="char-archive-id">ID: {char.id.slice(0, 8).toUpperCase()}</div>
         </div>
 
-        <div className="char-archive-body">
+        {/* 双标签：左边角色设定（原角色卡），右边关系更新（长期关系化人设） */}
+        {isExisting && (
+          <div className="char-archive-tabs">
+            <button
+              type="button"
+              className={`char-archive-tab ${archiveTab === "profile" ? "is-active" : ""}`}
+              onClick={() => setArchiveTab("profile")}
+            >角色设定</button>
+            <button
+              type="button"
+              className={`char-archive-tab ${archiveTab === "relationship" ? "is-active" : ""}`}
+              onClick={() => setArchiveTab("relationship")}
+            >关系更新</button>
+          </div>
+        )}
+
+        {archiveTab === "relationship" && isExisting ? (
+          <RelationshipPanel characterId={char.id} onNotice={onNotice} />
+        ) : (
+          <>
+            <div className="char-archive-body">
           <div className="char-archive-left">
             <div
               className="char-archive-photo relative"
@@ -3213,6 +3241,8 @@ function CharArchiveView({
           )}
 
         </div>
+          </>
+        )}
 
         <div className="char-archive-actions">
           {!dummy && confirmDelete ? (

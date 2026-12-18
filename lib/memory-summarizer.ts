@@ -319,7 +319,9 @@ async function summarizeEntriesBatch(
                 recordedAt: now,
                 eventStartAt,
                 ...(eventEndAt ? { eventEndAt } : {}),
+                // 情绪卡必带情绪值；事件卡只在模型给出情绪时才附带，避免普通事件被塞进默认值。
                 ...(card.category === "emotion"
+                    || (card.category === "event" && (card.valence !== undefined || card.arousal !== undefined))
                     ? {
                         valence: clampRange(card.valence ?? 0, -1, 1),
                         arousal: clampRange(card.arousal ?? 0.5, 0, 1),

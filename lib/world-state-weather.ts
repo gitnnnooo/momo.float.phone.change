@@ -5,7 +5,13 @@
 import { loadCharacterWorldGroups } from "./character-world-storage";
 import { addWorldDays, formatWorldDateKey, resolveWorldNow, resolveWorldTimeMode } from "./world-state-clock";
 import { loadWorldState, saveWorldState } from "./world-state-storage";
-import type { WorldState, WorldWeather, WorldWeatherKind } from "./world-state-types";
+import {
+    isCityWeatherFresh,
+    loadCityWeather,
+    normalizeCityKey,
+    saveCityWeather,
+} from "./world-weather-city-store";
+import type { WorldState, WorldWeather, WorldWeatherHour, WorldWeatherKind } from "./world-state-types";
 
 const WEATHER_TTL_MS = 30 * 60 * 1000;
 const GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search";
@@ -51,6 +57,47 @@ function hashString(value: string): number {
         hash = Math.imul(hash, 16777619);
     }
     return hash >>> 0;
+}
+
+/**
+ * 没有真实逐小时数据时（生成/手动/旧缓存），按当天最低最高温推导一条日内曲线：
+ * 5 点最低、14 点最高，中间线性过渡。保证按小时展示永远有数据。
+ */
+export function buildHourlyCurve(tempLow: number, tempHigh: number): WorldWeatherHour[] {
+    const low = Math.min(tempLow, tempHigh);
+    const high = Math.max(tempLow, tempHigh);
+    const mid = Math.round((low + high) / 2);
+    const anchors: Array<[number, number]> = [
+        [0, low + 1],
+        [5, low],
+        [9, mid],
+        [14, high],
+        [19, mid - 1],
+        [24, low + 1],
+    ];
+    return Array.from({ length: 24 }, (_, hour) => {
+        let from = anchors[0];
+        let to = anchors[anchors.length - 1];
+        for (let index = 0; index < anchors.length - 1; index += 1) {
+            if (hour >= anchors[index][0] && hour <= anchors[index + 1][0]) {
+                from = anchors[index];
+                to = anchors[index + 1];
+                break;
+            }
+        }
+        const span = to[0] - from[0] || 1;
+        const ratio = (hour - from[0]) / span;
+        return { hour, temp: Math.round(from[1] + (to[1] - from[1]) * ratio) };
+    });
+}
+
+/** 取某一天的逐小时温度：有真实数据用真实数据，否则按最低最高温推导。 */
+export function resolveHourlyWeather(weather: WorldWeather | null | undefined): WorldWeatherHour[] {
+    if (!weather) return [];
+    if (weather.hourly && weather.hourly.length > 0) {
+        return [...weather.hourly].sort((a, b) => a.hour - b.hour);
+    }
+    return buildHourlyCurve(weather.tempLow, weather.tempHigh);
 }
 
 function pickFrom<T>(items: T[], seed: number): T {
@@ -152,7 +199,9 @@ async function fetchRealWeather(city: string): Promise<WorldWeather[] | null> {
     const place = await geocodeCity(city);
     if (!place) return null;
     const url = `${FORECAST_URL}?latitude=${place.latitude}&longitude=${place.longitude}`
-        + "&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=8";
+        + "&daily=weather_code,temperature_2m_max,temperature_2m_min"
+        + "&hourly=temperature_2m,weather_code"
+        + "&timezone=auto&forecast_days=8";
     const res = await fetch(url);
     if (!res.ok) return null;
     const data = await res.json() as {
@@ -162,10 +211,30 @@ async function fetchRealWeather(city: string): Promise<WorldWeather[] | null> {
             temperature_2m_max?: number[];
             temperature_2m_min?: number[];
         };
+        hourly?: {
+            time?: string[];
+            temperature_2m?: number[];
+            weather_code?: number[];
+        };
     };
     const daily = data.daily;
     if (!daily?.time?.length) return null;
     const placeLabel = [place.name, place.admin1, place.country].filter(Boolean).join(" · ");
+
+    // 逐小时数据按日期分组，挂到对应那天的天气上
+    const hoursByDate = new Map<string, WorldWeatherHour[]>();
+    const hourlyTimes = data.hourly?.time ?? [];
+    hourlyTimes.forEach((time, index) => {
+        const [datePart, timePart] = time.split("T");
+        const hour = Number(timePart?.slice(0, 2));
+        const temp = Number(data.hourly?.temperature_2m?.[index]);
+        if (!datePart || !Number.isFinite(hour) || !Number.isFinite(temp)) return;
+        const meta = WMO_MAP[Number(data.hourly?.weather_code?.[index])];
+        const list = hoursByDate.get(datePart) ?? [];
+        list.push({ hour, temp: Math.round(temp), kind: meta?.kind });
+        hoursByDate.set(datePart, list);
+    });
+
     const results: WorldWeather[] = [];
     for (let index = 0; index < daily.time.length; index += 1) {
         const date = daily.time[index];
@@ -173,6 +242,7 @@ async function fetchRealWeather(city: string): Promise<WorldWeather[] | null> {
         const meta = WMO_MAP[code] ?? { kind: "cloudy" as WorldWeatherKind, text: "多云" };
         const high = Number(daily.temperature_2m_max?.[index]);
         const low = Number(daily.temperature_2m_min?.[index]);
+        const hourly = hoursByDate.get(date);
         results.push({
             date,
             kind: meta.kind,
@@ -182,6 +252,7 @@ async function fetchRealWeather(city: string): Promise<WorldWeather[] | null> {
             source: "real",
             place: placeLabel,
             feel: meta.feel,
+            hourly: hourly && hourly.length > 0 ? hourly.sort((a, b) => a.hour - b.hour).slice(0, 24) : undefined,
             fetchedAt: new Date().toISOString(),
         });
     }
@@ -194,6 +265,26 @@ function isFresh(weather: WorldWeather | null | undefined): boolean {
     const fetched = new Date(weather.fetchedAt).getTime();
     if (!Number.isFinite(fetched)) return false;
     return Date.now() - fetched < WEATHER_TTL_MS;
+}
+
+/**
+ * 把某城市的最新真实天气同步给所有使用同一城市的世界。
+ * 手动覆盖（manualWeather）各自独立，不受影响。
+ */
+function broadcastCityWeather(
+    city: string,
+    days: Record<string, WorldWeather>,
+    sourceGroupId?: string,
+): void {
+    const cityKey = normalizeCityKey(city);
+    if (!cityKey) return;
+    for (const group of loadCharacterWorldGroups()) {
+        if (group.id === sourceGroupId) continue;
+        const target = loadWorldState(group.id);
+        const targetCity = target.weatherCity?.trim() || group.city?.trim() || "";
+        if (normalizeCityKey(targetCity) !== cityKey) continue;
+        saveWorldState({ ...target, weather: { ...target.weather, ...days } });
+    }
 }
 
 export type WorldWeatherRefreshResult = {
@@ -235,10 +326,30 @@ export async function refreshWorldWeather(
 
     if (weatherCity && resolveWorldTimeMode() === "real") {
         try {
-            const real = await fetchRealWeather(weatherCity);
+            // 同城共用一份城市天气：缓存新鲜就直接复用，不再重复请求
+            const cached = loadCityWeather(weatherCity);
+            const useCache = Boolean(cached)
+                && !options?.force
+                && isCityWeatherFresh(cached)
+                && dates.every(date => Boolean(cached && cached.days[date]));
+            const real = useCache && cached
+                ? dates.map(date => cached.days[date])
+                : await fetchRealWeather(weatherCity);
             if (real && real.length > 0) {
                 for (const weather of real) nextWeather[weather.date] = weather;
                 mode = "real";
+                if (!useCache) {
+                    const days: Record<string, WorldWeather> = {};
+                    for (const weather of real) days[weather.date] = weather;
+                    // 写回城市级数据，并同步给所有使用同一城市的世界
+                    saveCityWeather(weatherCity, {
+                        city: weatherCity,
+                        place: real[0].place,
+                        fetchedAt: new Date().toISOString(),
+                        days,
+                    });
+                    broadcastCityWeather(weatherCity, days, groupId);
+                }
             } else {
                 error = "地理编码或天气接口没有返回结果";
             }

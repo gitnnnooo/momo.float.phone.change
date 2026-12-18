@@ -6109,6 +6109,11 @@
   padding: 10px 0 2px;
 }
 
+/* 「未闭环」下面的待办 / 线索二级选项，紧贴上一行 */
+.mem-category-picker.is-sub {
+  padding-top: 2px;
+}
+
 .mem-category-badge,
 .mem-status-badge {
   display: inline-flex;
@@ -6456,6 +6461,15 @@
   transform: scale(0.98);
 }
 
+/* 数量为 0 的分类入口弱化，避免占满首屏 */
+.mem-category-card[data-empty] {
+  opacity: 0.55;
+}
+
+.mem-category-card[data-empty] .mem-category-count {
+  color: var(--c-text-secondary, #625c74);
+}
+
 /* 核心档案并入长期记忆页，作为整行入口卡片 */
 
 .mem-category-icon {
@@ -6527,6 +6541,7 @@
 .mem-detail-title.cat-fact { color: #15804C; }
 .mem-detail-title.cat-event { color: #4B5563; }
 .mem-detail-title.cat-thread { color: #5B41C0; }
+.mem-detail-title.cat-open { color: #5B41C0; }
 .mem-detail-title.cat-core { color: #4B3BA8; }
 
 .mem-list-bottom-spacer {
@@ -6599,89 +6614,6 @@
   text-align: right;
   font-size: calc(12px * var(--app-text-scale, 1));
   font-weight: 700;
-}
-
-/* 情绪波动曲线 */
-.mem-emotion-chart {
-  padding: 12px 14px 6px;
-}
-
-.mem-emotion-chart-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 2px;
-}
-
-.mem-emotion-legend {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: calc(10px * var(--app-text-scale, 1));
-  color: var(--c-text-secondary, #8a8496);
-}
-
-.mem-emotion-legend i {
-  display: inline-block;
-  width: 10px;
-  height: 3px;
-  border-radius: 2px;
-}
-
-.mem-emotion-legend i.is-valence { background: #6b7cff; }
-.mem-emotion-legend i.is-arousal { background: #f0a04b; }
-
-.mem-emotion-chart-svg {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-
-.mem-emotion-zero {
-  stroke: var(--c-panel-border);
-  stroke-width: 1;
-  stroke-dasharray: 3 3;
-}
-
-.mem-emotion-line {
-  fill: none;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.mem-emotion-line.is-valence { stroke: #6b7cff; }
-.mem-emotion-line.is-arousal { stroke: #f0a04b; }
-.mem-emotion-dot.is-valence { fill: #6b7cff; }
-.mem-emotion-dot.is-arousal { fill: #f0a04b; }
-
-.mem-emotion-axis {
-  font-size: 9px;
-  fill: var(--c-text-secondary, #8a8496);
-}
-
-/* 曲线下方逐条数值，避免只能靠点位猜数值 */
-.mem-emotion-values {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  margin-top: 2px;
-  padding-top: 7px;
-  border-top: 1px dashed var(--c-panel-border);
-}
-
-.mem-emotion-value {
-  font-size: calc(9.5px * var(--app-text-scale, 1));
-  color: var(--c-text-secondary, #8a8496);
-  white-space: nowrap;
-}
-
-.mem-emotion-value em {
-  font-style: normal;
-  opacity: 0.7;
-  margin-right: 4px;
 }
 
 .mem-entry-toolbar.is-compact {

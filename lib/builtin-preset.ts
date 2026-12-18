@@ -2,11 +2,50 @@
 // Factory function for the built-in default preset.
 // Contains all standard chat functionality entries that were previously hardcoded.
 
-import type { PresetConfig } from "./settings-types";
+import type { PresetConfig, Prompt } from "./settings-types";
 import { getCheckPhonePromptTags } from "./checkphone-config";
 
 export const BUILTIN_PRESET_ID = "builtin_default_v1";
 export const BUILTIN_PRESET_VERSION = 267; // 升版本会用出厂内容重写用户的内置预设副本（自定义会丢），非必要不升
+
+/** 角色情绪注入位（marker）：内容由情绪系统在组装时填入，没有数据就整段不注入。 */
+export function createEmotionStatePrompt(): Prompt {
+    return {
+        identifier: "emotionState",
+        name: "◇ 角色情绪",
+        role: "system",
+        content: "",
+        injection_position: 0,
+        injection_depth: 0,
+        enabled: true,
+        marker: true,
+    };
+}
+
+/** 线上聊天的情绪标签契约：正文之外单独一行 [情绪:标签|强度|原因]。 */
+export function createChatEmotionTagPrompt(): Prompt {
+    return {
+        identifier: "chat_emotion_tag",
+        name: "▸ 情绪标签（正文外一行）",
+        role: "system",
+        content: [
+            "<chat_emotion_tag>",
+            "【情绪标签】每轮回复的最后，在正文之外单独输出一行：",
+            "[情绪:标签|强度|原因]",
+            "- 标签从这份表里选一个：雀跃、安心、平静、松弛、紧绷、倦、低落、烦躁；心动、害羞、得意、骄傲、心疼、不平、自责、委屈、失落、舍不得、生气、吃醋、想念、不安",
+            "- 强度是 0-100 的整数，表示这一刻情绪的强弱；原因不超过 20 字，写清是什么把你推到这个情绪里",
+            "- 这一行会被系统在发出前取走，{{user}}看不到；不要解释它，不要写进正文，也不要在正文里说出数值",
+            "- 每轮只输出一行；这一轮确实没有起伏时，用「平静」或「安心」配一个较低的强度",
+            "</chat_emotion_tag>",
+        ].join("\n"),
+        injection_position: 0,
+        injection_depth: 0,
+        enabled: true,
+        tags: ["chat", "text"],
+        // 群聊线上也用同一份契约（群聊的 activeTags 是 group_chat + text）
+        scopeTags: [["group_chat", "text"]],
+    };
+}
 
 export function createBuiltinPreset(): PresetConfig {
     const now = Date.now();
@@ -40,6 +79,7 @@ export function createBuiltinPreset(): PresetConfig {
             { identifier: "dwellingContext", enabled: true },
             { identifier: "calendarSchedule", enabled: true },
             { identifier: "worldState", enabled: true },
+            { identifier: "emotionState", enabled: true },
             { identifier: "memoryCore", enabled: true },
             { identifier: "memoryLongTerm", enabled: true },
 
@@ -53,6 +93,7 @@ export function createBuiltinPreset(): PresetConfig {
             { identifier: "vn_output_format", enabled: true },
             { identifier: "vn_story_beats", enabled: true },
             { identifier: "chat_output_format", enabled: true },
+            { identifier: "chat_emotion_tag", enabled: true },
             { identifier: "chat_blacklist", enabled: true },
             { identifier: "chat_offline_format", enabled: true },
             { identifier: "chat_optional_actions", enabled: true },
@@ -231,6 +272,7 @@ export function createBuiltinPreset(): PresetConfig {
                 enabled: true,
                 marker: true,
             },
+            createEmotionStatePrompt(),
             {
                 identifier: "memoryCore",
                 name: "◇ 核心记忆",
@@ -482,6 +524,7 @@ export function createBuiltinPreset(): PresetConfig {
                 enabled: true,
                 tags: ["chat", "text"],
             },
+            createChatEmotionTagPrompt(),
             {
                 identifier: "chat_blacklist",
                 name: "▸ 拉黑状态规则",
@@ -607,17 +650,21 @@ export function createBuiltinPreset(): PresetConfig {
                     "- 必须只输出两个 XML 字段：<content> 和 <{{offlineSummaryTag}}>。",
                     "- <content> 中写本轮线下互动正文，可以是较长的连续段落，可以包含动作、环境、对话与心理描写，但必须自然可读。",
                     "- <{{offlineSummaryTag}}> 中写本轮互动的摘要：2–4 句、40–120 字，一段连续文字；只写本轮，不复述前文，不罗列多条事件。",
+                    "- 摘要之前必须单独输出一行 [内心]…[/内心]：以{{char}}第一人称写本轮没说出口的心理（60–120 字），要具体、有拉扯感，不要写成对措辞的解释或回复计划。",
                     "- 不要在 XML 外输出任何解释、标题、Markdown 或额外文本。",
+                    "- 在 <content> 正文的最后另起一行输出情绪标签行 [情绪:标签|强度|原因]（标签、强度、原因的写法同线上聊天）；这一行会被系统取走，不要写进摘要，也不要解释它。",
                     "{{offlineBilingualInstruction}}",
                     "",
                     "## 线下模式规则",
                     "- 线下模式不是微信体，不要输出聊天气泡格式，不要拆成多条短消息。",
                     "- 禁止输出红包、转账、礼物、名片、拍一拍、引用、位置、照片、表情包、语音条、语音通话、视频通话、工具调用或跨场景动作标签。",
-                    "- 禁止输出 [好感度:X]、[内心]...[/内心]、[表情包:...] 等方括号协议或状态标签。",
+                    "- 除 [内心]…[/内心] 外，禁止输出 [好感度:X]、[占有欲:X]、[焦虑值:X]、[表情包:...] 等方括号协议或状态标签（线下不读取状态值）。",
                     "- <{{offlineSummaryTag}}> 必须写清：谁做了什么、说了什么，本轮出现的关键信息（约定、承诺、透露的事实、做出的决定），情绪或关系的变化，以及留下的悬念或未完成的事。",
                     "- 保留具体细节（地点、物品、称呼、数字、约定内容），不要用「聊了聊」「气氛变好了」这类空泛概括代替。",
-                    "- 摘要里提到的日期或星期必须写成带星期的绝对日期，例如「2026-12-12（周六）」；不能只写「周二」「周末」「明天」，否则离开当前上下文就无法判断是哪一天。",
-                    "- 不写环境描写、不写角色独白、不做评价、不复述本条事件自身的时间（系统会单独标注）。",
+                    "- 摘要开头禁止出现日期或时间：本轮时间由系统单独标注，再写一遍就是重复。错误写法「2026-12-16（周三）23:54，主卧里…」，正确写法「主卧里…」。",
+                    "- 摘要里出现的其它日期或时刻（约定、安排、回忆、几天后的事）必须同时写绝对日期与时间点，例如「2026-12-12（周六）15:00」，不能只写「周六」「明天」「三点」。",
+                    "- 以本轮为基准的相对说法（当天、前一天、两天后）可以保留；跨时段用「从深夜到凌晨」这类描述，不要补写具体时刻。",
+                    "- 不写环境描写、不写角色独白、不做评价。",
                     "",
                     "## 篇幅与节奏",
                     "- <content> 正文控制在 400-600 字（只算正文，不含 XML 标签和摘要）。",
@@ -1083,6 +1130,7 @@ export function createBuiltinPreset(): PresetConfig {
                     "",
                     "## 输出格式",
                     "{{statusRegionSection}}",
+                    "- 每个发言角色在自己那块消息的最后另起一行输出 [情绪:标签|强度|原因]（标签取白名单词、强度 0-100、原因不超过 20 字）；这一行会被系统取走，不要写进摘要或状态值，也不要解释它。",
                     "",
                     "### 消息",
                     "【格式】",
@@ -1274,6 +1322,7 @@ export function createBuiltinPreset(): PresetConfig {
                     "- 必须只输出两个 XML 字段：<content> 和 <{{offlineSummaryTag}}>。",
                     "- <content> 中写本轮群成员互动正文，可以包含多个角色的动作、对话、环境和氛围，但必须是连续线下叙事文本。",
                     "- <{{offlineSummaryTag}}> 中写本轮群体互动的共享摘要：2–4 句、40–120 字，一段连续文字；不要按角色分别罗列，不总结前文。",
+                    "- 摘要之前必须单独输出一行 [内心]…[/内心]：以本轮主要出场角色第一人称写没说出口的心理（60–120 字），只写一位主视角角色，不要为每个成员各写一份。",
                     "- 不要在 XML 外输出任何解释、标题、Markdown 或额外文本。",
                     "{{offlineBilingualInstruction}}",
                     "",
@@ -1282,11 +1331,13 @@ export function createBuiltinPreset(): PresetConfig {
                     "- 不需要每个成员都发言；根据情境自然决定谁参与、谁旁观、谁沉默。",
                     "- 每个角色的语气、行为和信息边界必须符合各自人设。不要让角色知道自己不应知道的信息。",
                     "- 禁止输出红包、转账、礼物、名片、拍一拍、引用、位置、照片、表情包、语音条、语音通话、视频通话、工具调用或跨场景动作标签。",
-                    "- 禁止输出 [好感度:X]、[内心]...[/内心]、[表情包:...] 等方括号协议或状态标签。",
+                    "- 除 [内心]…[/内心] 外，禁止输出 [好感度:X]、[占有欲:X]、[焦虑值:X]、[表情包:...] 等方括号协议或状态标签（线下不读取状态值）。",
                     "- <{{offlineSummaryTag}}> 必须写清：谁主导做了什么、说了什么，本轮出现的关键信息（约定、承诺、透露的事实、做出的决定），谁旁观或沉默，群体气氛或冲突的变化，以及留下的悬念。",
                     "- 保留具体细节（地点、物品、称呼、数字、约定内容），不要用「聊了聊」「气氛变好了」这类空泛概括代替。",
-                    "- 摘要里提到的日期或星期必须写成带星期的绝对日期，例如「2026-12-12（周六）」；不能只写「周二」「周末」「明天」，否则离开当前上下文就无法判断是哪一天。",
-                    "- 系统会把这一条共享事件写入每个群成员的短期记忆事件流；不写环境描写、不做评价、不复述本条事件自身的时间。",
+                    "- 摘要开头禁止出现日期或时间：本轮时间由系统单独标注，再写一遍就是重复。错误写法「2026-12-16（周三）23:54，客厅里…」，正确写法「客厅里…」。",
+                    "- 摘要里出现的其它日期或时刻（约定、安排、回忆、几天后的事）必须同时写绝对日期与时间点，例如「2026-12-12（周六）15:00」，不能只写「周六」「明天」「三点」。",
+                    "- 以本轮为基准的相对说法（当天、前一天、两天后）可以保留；跨时段用「从深夜到凌晨」这类描述，不要补写具体时刻。",
+                    "- 系统会把这一条共享事件写入每个群成员的短期记忆事件流；不写环境描写、不做评价。",
                     "",
                     "## 篇幅与节奏",
                     "- <content> 正文控制在 500-800 字（只算正文，不含 XML 标签和摘要）。",

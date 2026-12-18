@@ -25,8 +25,10 @@ export const WORLD_DIRECTORY_TTL_MS = 30 * 60 * 1000;
 function resolveApiConfig(): ApiConfig | null {
     const configs = loadApiConfigs();
     if (configs.length === 0) return null;
-    const binding = resolveBinding(loadBindingConfig());
-    return configs.find(config => config.id === binding.apiConfigId) ?? configs[0] ?? null;
+    const bindingConfig = loadBindingConfig();
+    const binding = resolveBinding(bindingConfig);
+    // 世界动态专用 API 优先，没配就回退到全局文本 API
+    return configs.find(config => config.id === (bindingConfig.worldStateApiConfigId || binding.apiConfigId)) ?? configs[0] ?? null;
 }
 
 function toText(value: unknown): string {

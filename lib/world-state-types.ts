@@ -17,6 +17,15 @@ export type WorldWeatherKind =
 
 export type WorldWeatherSource = "real" | "generated" | "manual";
 
+/** 某一天的逐小时天气；真实天气由接口返回，其它来源按日内曲线推导。 */
+export type WorldWeatherHour = {
+    /** 0-23 点 */
+    hour: number;
+    temp: number;
+    /** 该小时的天气类型（只有真实天气才有） */
+    kind?: WorldWeatherKind;
+};
+
 export type WorldWeather = {
     /** 世界日期 YYYY-MM-DD */
     date: string;
@@ -30,6 +39,8 @@ export type WorldWeather = {
     place?: string;
     /** 体感补充，例如「风大，体感偏冷」 */
     feel?: string;
+    /** 逐小时温度，最多 24 条 */
+    hourly?: WorldWeatherHour[];
     fetchedAt: string;
 };
 

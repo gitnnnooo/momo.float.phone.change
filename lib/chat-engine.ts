@@ -82,6 +82,8 @@ import { buildCalendarScheduleMarker, getCurrentCalendarScheduleForPrompt } from
 import { getWeekStartIso } from "./calendar-utils";
 import { resolveActiveWorldGroup } from "./character-world-storage";
 import { buildWorldStateBrief, resolveWorldBriefScene } from "./world-state-brief";
+import { buildMemoryEmotionBias, getEmotionPromptSection, noteMemoriesSurfaced, SOLO_EMOTION_SCOPE } from "./emotion-service";
+import { getRelationshipPromptSection } from "./relationship-service";
 import { buildCharacterTimeContext } from "./character-time";
 import { getPromptTimestampOptionsForTimeContext } from "./prompt-time";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
@@ -97,7 +99,7 @@ import {
     DEFAULT_OFFLINE_CHAT_BILINGUAL_PROMPT,
     resolveBilingualPrompt,
 } from "./bilingual-prompt-defaults";
-import { parseOfflineResponse, extractThinkingTag, type ParsedOfflineResponse } from "./chat-offline-storage";
+import { parseOfflineResponse, extractThinkingTag, extractOfflineInnerMonologue, type ParsedOfflineResponse } from "./chat-offline-storage";
 import { buildDanmakuInstruction, dispatchDanmakuGenerated, parseDanmakuBlock } from "./danmaku-engine";
 import { throwIfAborted } from "./abort-utils";
 import { armShortcutContinuation, SHORTCUT_VISION_OFF_NOTE, type ShortcutContinuationHandle, type ShortcutContinuationStyle } from "./shortcut-continuation-client";
@@ -1981,12 +1983,16 @@ export async function buildChatPromptMessages(
 
     // 会话还没有任何助手回复 = 对话开头，自动浮现高权重记忆（带冷却）；定时唤醒不算开头。
     const isOpeningTurn = !options?.timedWakeIntent && !history.some(message => message.role === "assistant");
+    // 记忆联动：按当前情绪给检索加一点偏置（关闭联动时返回 undefined，行为不变）。
+    const emotionScopeId = session.isGroup ? session.id : SOLO_EMOTION_SCOPE;
+    const memoryBias = buildMemoryEmotionBias(emotionScopeId, character.id);
     const [memResults, coreResults, openingResults, musicLocal, musicCloud] = await Promise.all([
-        retrieveMemoriesForPrompt(character.id, wbActivationContext, memConfig).catch(() => null),
+        retrieveMemoriesForPrompt(character.id, wbActivationContext, memConfig, memoryBias).catch(() => null),
         retrieveCoreMemoriesForPrompt(character.id, memConfig).catch(() => null),
         isOpeningTurn
             ? retrieveOpeningMemoriesForPrompt(character.id, memConfig, {
                 markSurfaced: options?.previewMode !== true,
+                bias: memoryBias,
             }).catch(() => null)
             : Promise.resolve(null),
         buildMusicLocalMacro(),
@@ -1995,6 +2001,13 @@ export async function buildChatPromptMessages(
 
     const openingMemories = openingResults ?? [];
     const openingIds = new Set(openingMemories.map(entry => entry.id));
+    // 记忆联动：这些记忆真的进了提示词，才轻轻推一点牵挂（六小时冷却、每日封顶）。
+    if (options?.previewMode !== true) {
+        noteMemoriesSurfaced(emotionScopeId, character.id, [
+            ...(memResults ?? []).map(entry => entry.id),
+            ...openingMemories.map(entry => entry.id),
+        ]);
+    }
     const longTermMemories = [
         memResults ? formatLongTermMemories(memResults.filter(entry => !openingIds.has(entry.id))) : "",
         openingMemories.length > 0
@@ -2022,6 +2035,11 @@ export async function buildChatPromptMessages(
                 currentSchedule,
             })
             : "";
+    // 城市指南的内容走「设置 → 世界书」，由世界书绑定与关键词激活负责注入。
+    // 角色情绪：没有情绪档案时返回空串，不注入空段。
+    const emotionState = getEmotionPromptSection(session.isGroup ? session.id : SOLO_EMOTION_SCOPE, character.id);
+    // 关系更新：关系化人设补丁（长期），没有关系档案时不注入。
+    const relationshipPersona = session.isGroup ? "" : getRelationshipPromptSection(character.id);
     const musicOnlineHint = isNeteaseConfigured() ? "- 你可以推荐任何歌曲，系统会在线搜索并播放。不局限于用户本地音乐库。\n" : "\n";
     const pluginPrompt = await runChatPluginTransform("prompt.system", {
         sessionId: session.id,
@@ -2063,7 +2081,8 @@ export async function buildChatPromptMessages(
         scheduleSummary,
         currentSchedule,
         worldState,
-        coreMemories,
+        emotionState,
+        relationshipPersona,
         longTermMemories,
         worldBookActivationContext: options?.worldBookActivationContext || wbActivationContext,
         activateAllWorldBooks: options?.activateAllWorldBooks,
@@ -2250,6 +2269,8 @@ export type OfflineChatCompletionResult = ParsedOfflineResponse & {
     presetName: string;
     /** 模型思维链（reasoning）内容，供线下记录展示 */
     reasoning?: string;
+    /** 本轮 [内心] 内容，线下以独立卡片展示（不显示数值） */
+    innerMonologue?: string;
 };
 
 export async function generateOfflineChatCompletion(
@@ -2342,7 +2363,7 @@ export async function generateOfflineChatCompletion(
             { role: "assistant", content: rawOutput },
             {
                 role: "user",
-                content: `刚才的回复里没有输出 <${summaryTag}> 摘要。请只针对上面这段对话补一段第三人称摘要：2–4 句、40–120 字，写清谁做了什么、关键信息（约定、承诺、透露的事实、做出的决定）、情绪或关系变化、未完成的事；保留具体细节，不要空泛概括。摘要里提到的日期或星期必须写成带星期的绝对日期（如 2026-12-12（周六）），不要只写「周二」「周末」「明天」；不要复述本条事件自身的时间。严格按以下格式输出，不要输出任何其他内容：\n<${summaryTag}>摘要</${summaryTag}>`,
+                content: `刚才的回复里没有输出 <${summaryTag}> 摘要。请只针对上面这段对话补一段第三人称摘要：2–4 句、40–120 字，写清谁做了什么、关键信息（约定、承诺、透露的事实、做出的决定）、情绪或关系变化、未完成的事；保留具体细节，不要空泛概括。摘要开头不要出现日期或时间（本轮时间系统已单独标注，再写就是重复）；正文里提到的其它日期或时刻必须写成带星期的绝对日期与时间点（如 2026-12-12（周六）15:00），不能只写「周二」「明天」「三点」。严格按以下格式输出，不要输出任何其他内容：\n<${summaryTag}>摘要</${summaryTag}>`,
             },
         ];
         throwIfAborted(options?.signal);
@@ -2358,8 +2379,13 @@ export async function generateOfflineChatCompletion(
     // 解析到弹幕才广播，没有则静默忽略，不影响聊天与摘要
     dispatchDanmakuGenerated(session.id, danmaku.items, "offline");
 
+    // 线下内心独白：从正文里抽出 [内心]，正文只留叙事内容
+    const offlineInner = extractOfflineInnerMonologue(parsed.content);
+
     return {
         ...parsed,
+        content: offlineInner.content,
+        innerMonologue: offlineInner.innerMonologue,
         // 标签解析开启时补 thinking/thinkingTag（供离线记录展示）；关闭时保持 undefined，思维链走 reasoning（模型原生）
         ...(offlineTagEnabled ? {
             thinking: extractThinkingTag(rawOutput, thinkingTag) || undefined,

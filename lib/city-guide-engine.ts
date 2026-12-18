@@ -29,8 +29,10 @@ import {
 function resolveApiConfig(): ApiConfig | null {
     const configs = loadApiConfigs();
     if (configs.length === 0) return null;
-    const binding = resolveBinding(loadBindingConfig());
-    return configs.find(config => config.id === binding.apiConfigId) ?? configs[0] ?? null;
+    const bindingConfig = loadBindingConfig();
+    const binding = resolveBinding(bindingConfig);
+    // 世界动态专用 API 优先，没配就回退到全局文本 API
+    return configs.find(config => config.id === (bindingConfig.worldStateApiConfigId || binding.apiConfigId)) ?? configs[0] ?? null;
 }
 
 function toText(value: unknown): string {
@@ -258,17 +260,18 @@ async function requestCityGuideSpots(
         "5. reason：一句推荐理由，30 字内。",
         "6. confidence：口碑用 reputed，推广用 promoted，疑似买榜用 suspicious。",
         "7. tags：对象，包含 relation（关系阶段数组，如「暧昧」「恋爱」「独处」）、mood（情绪动机数组，如「放松」「逃离」「仪式感」）、people（人数）、budget（预算）、duration（时长）、weather（天气数组）、indoor（室内/室外/半室内）、distance（交通）、personality（性格适配数组，如「社恐友好」「文艺」）、energy（低能量/中能量/高能量）、season（季节数组）、reservation（是否需要预约）。",
-        "8. hook：剧情钩子，一句「在这里可能发生什么」，要有画面感，例如「在旧书里翻到一封没寄出的信」。",
-        "9. opener：对话开场，一句角色可以自然说出口的话，例如「你会在书里偷偷写字吗？」。",
         "",
         "要求：",
         "- 地点必须符合这个情境榜的动机，不要混入无关的店。",
+        scene.id === "leisure"
+            ? "- 休闲娱乐要覆盖不同玩法：影院、演出、桌游/KTV/密室、游乐园或主题乐园、电玩或运动娱乐，不要 6 个全是同一种。"
+            : "",
         "- 标签要具体，不要都写「适合所有人」。",
         "- 如果世界设定是古代、仙侠或科幻，地点与活动要符合该世界的时代与风格。",
         "- 不要出现真实人物姓名。",
         "",
         "只输出 JSON，不要任何解释、不要 Markdown 代码块：",
-        '{"spots":[{"name":"","rating":4.6,"priceLabel":"","areaLabel":"","reason":"","confidence":"reputed","tags":{"relation":[""],"mood":[""],"people":"","budget":"","duration":"","weather":[""],"indoor":"","distance":"","personality":[""],"energy":"","season":[""],"reservation":""},"hook":"","opener":""}]}',
+        '{"spots":[{"name":"","rating":4.6,"priceLabel":"","areaLabel":"","reason":"","confidence":"reputed","tags":{"relation":[""],"mood":[""],"people":"","budget":"","duration":"","weather":[""],"indoor":"","distance":"","personality":[""],"energy":"","season":[""],"reservation":""}}]}',
     ].filter(Boolean).join("\n");
 
     const result = await simpleLLMCall(apiConfig, [{ role: "user", content: prompt }], {
@@ -404,9 +407,34 @@ const PLAN_KIND_IDS = CITY_GUIDE_PLAN_KINDS.map(item => item.id);
 const plansInflight = new Map<string, Promise<CityGuidePlanCard[]>>();
 const planDetailInflight = new Map<string, Promise<CityGuidePlanDetail>>();
 
+/** 模型常写近义词，这里统一折回固定场景 id。 */
+const PLAN_KIND_ALIASES: Record<string, CityGuidePlanKind> = {
+    trip: "outing",
+    daytrip: "outing",
+    travel: "outing",
+    weekend: "outing",
+    dating: "date",
+    couple: "date",
+    anniversary: "date",
+    present: "gift",
+    gifts: "gift",
+    parents: "family",
+    elder: "family",
+    elderly: "family",
+    friend: "friends",
+    party: "friends",
+    alone: "solo",
+    single: "solo",
+    rain: "rainy",
+    food: "foodie",
+    eat: "foodie",
+};
+
 function toPlanKind(value: unknown): CityGuidePlanKind | null {
-    if (typeof value !== "string" || !PLAN_KIND_IDS.includes(value as CityGuidePlanKind)) return null;
-    return value as CityGuidePlanKind;
+    if (typeof value !== "string") return null;
+    const key = value.trim().toLowerCase();
+    if (PLAN_KIND_IDS.includes(key as CityGuidePlanKind)) return key as CityGuidePlanKind;
+    return PLAN_KIND_ALIASES[key] ?? null;
 }
 
 function normalizePlanCards(raw: unknown): CityGuidePlanCard[] {
@@ -536,18 +564,45 @@ async function requestCityGuidePlans(
     const apiConfig = resolveApiConfig();
     if (!apiConfig) throw new Error("还没有配置可用的 API，请先在设置里添加模型");
 
-    const kindLines = CITY_GUIDE_PLAN_KINDS
+    let cards = await requestPlanCards(apiConfig, city, worldName, worldDescription, CITY_GUIDE_PLAN_KINDS);
+
+    // 一次没给够就只补缺的几种：单次输出少一点，成功率更高
+    const missing = CITY_GUIDE_PLAN_KINDS.filter(item => !cards.some(card => card.kind === item.id));
+    if (missing.length > 0) {
+        try {
+            const extra = await requestPlanCards(apiConfig, city, worldName, worldDescription, missing);
+            cards = [...cards, ...extra.filter(card => !cards.some(item => item.kind === card.kind))];
+        } catch {
+            // 补生成失败就用第一轮已经拿到的
+        }
+    }
+
+    if (cards.length === 0) throw new Error("攻略内容不足，请重试");
+    // 固定按场景顺序展示，缺的跳过
+    return CITY_GUIDE_PLAN_KINDS
+        .map(kind => cards.find(card => card.kind === kind.id))
+        .filter((card): card is CityGuidePlanCard => Boolean(card));
+}
+
+async function requestPlanCards(
+    apiConfig: ApiConfig,
+    city: string,
+    worldName: string,
+    worldDescription: string,
+    kinds: typeof CITY_GUIDE_PLAN_KINDS,
+): Promise<CityGuidePlanCard[]> {
+    const kindLines = kinds
         .map(item => `- ${item.id}（${item.label}）：${item.hint}`)
         .join("\n");
     const prompt = [
         "你正在为虚拟手机应用「城市指南」设计这座城市的路线攻略。",
         ...buildCityLines(city, worldName, worldDescription),
         "",
-        "请为下面 8 种场景各生成一张攻略卡：",
+        `请为下面 ${kinds.length} 种场景各生成一张攻略卡：`,
         kindLines,
         "",
         "每张卡包含：",
-        "1. kind：场景 id，必须是上面 8 个之一，每个只出现一次。",
+        "1. kind：场景 id，必须是上面列出的之一，每个只出现一次。",
         "2. title：10-14 字，像本地人给的攻略标题，例如「西湖边慢一天」「第一次约会不踩雷」。",
         "3. subtitle：一句话说明，25 字内。",
         "4. durationLabel：所需时间，例如「半天」「1 天」「2-3 小时」。",
@@ -566,15 +621,23 @@ async function requestCityGuidePlans(
 
     const result = await simpleLLMCall(apiConfig, [{ role: "user", content: prompt }], {
         temperature: 0.8,
-        max_tokens: 2600,
+        max_tokens: Math.min(3600, 800 + kinds.length * 320),
         label: "城市指南",
     });
     if (!result.content) throw new Error(result.error || "模型没有返回内容");
 
     const parsed = parseJsonObject(result.content);
-    const plans = normalizePlanCards(parsed?.plans);
-    if (plans.length < 4) throw new Error("攻略内容不足，请重试");
-    return plans;
+    return normalizePlanCards(pickPlansArray(parsed));
+}
+
+/** 模型偶尔换个键名或嵌一层，取 plans 或第一个数组值兜底。 */
+function pickPlansArray(parsed: Record<string, unknown> | null): unknown {
+    if (!parsed) return null;
+    if (Array.isArray(parsed.plans)) return parsed.plans;
+    for (const value of Object.values(parsed)) {
+        if (Array.isArray(value)) return value;
+    }
+    return null;
 }
 
 export function generateCityGuidePlanDetail(
@@ -602,48 +665,103 @@ async function requestCityGuidePlanDetail(
     if (!apiConfig) throw new Error("还没有配置可用的 API，请先在设置里添加模型");
 
     const isGift = card.kind === "gift";
-    const taskLines = isGift
-        ? [
-            "要求（送礼清单）：",
-            "1. giftTiers：3 个预算档，budgetLabel 例如「100 元以内」「300 元左右」「800 元以上」。",
-            "2. 每个档位 3 件礼物，每件包含 name、priceLabel、why（为什么适合送）、where（在哪里买）。",
-            "3. 礼物要具体、有本地特色，覆盖不同关系（朋友、恋人、长辈、同事）。",
-            "4. stops 输出空数组。",
-        ]
-        : [
-            "要求（路线安排）：",
-            "1. stops：5-7 个环节，按时间顺序排，包含 timeLabel（如「09:30」）、title（环节名）、place（地点/店名）、description（40-70 字怎么玩）、tip（一句提醒）、costLabel（花费）。",
-            "2. 路线要顺路，考虑交通和营业时间，不要来回折返。",
-            "3. giftTiers 输出空数组。",
-        ];
-    const prompt = [
-        "你正在为虚拟手机应用「城市指南」写一条完整的路线攻略。",
-        ...buildCityLines(city, worldName, worldDescription),
-        "",
-        `攻略：${card.title}（${card.subtitle || card.summary}）`,
-        `场景：${CITY_GUIDE_PLAN_KINDS.find(item => item.id === card.kind)?.label ?? card.kind}；时长：${card.durationLabel || "未标注"}；预算：${card.budgetLabel || "未标注"}`,
-        "",
-        ...taskLines,
-        "5. intro：80-120 字开头，说明这条攻略的取舍和亮点。",
-        "6. tips：3-5 条本地人提醒（排队、预约、避坑、天气等）。",
-        "7. alternatives：2-3 个备选方案，每个包含 title 和 description。",
-        "8. 内容要具体到这座城市的真实区域、地标或可信的店名；不要出现真实人物姓名。",
-        "9. 如果世界设定是古代、仙侠或科幻，地点与活动要符合该世界的时代与风格。",
-        "",
-        "只输出 JSON，不要任何解释、不要 Markdown 代码块：",
-        '{"intro":"","stops":[{"timeLabel":"","title":"","place":"","description":"","tip":"","costLabel":""}],"giftTiers":[{"budgetLabel":"","items":[{"name":"","priceLabel":"","why":"","where":""}]}],"tips":[""],"alternatives":[{"title":"","description":""}]}',
-    ].filter(Boolean).join("\n");
 
-    const result = await simpleLLMCall(apiConfig, [{ role: "user", content: prompt }], {
+    /** 正常版与精简版共用一套结构，精简版用于输出被截断后的第二次尝试。 */
+    const buildPrompt = (compact: boolean): string => {
+        const taskLines = isGift
+            ? compact
+                ? [
+                    "要求（送礼清单）：",
+                    "1. giftTiers：2 个预算档，每档 2 件礼物（name、priceLabel、why、where）。",
+                    "2. stops 输出空数组。",
+                ]
+                : [
+                    "要求（送礼清单）：",
+                    "1. giftTiers：3 个预算档，budgetLabel 例如「100 元以内」「300 元左右」「800 元以上」。",
+                    "2. 每个档位 3 件礼物，每件包含 name、priceLabel、why（为什么适合送）、where（在哪里买）。",
+                    "3. 礼物要具体、有本地特色，覆盖不同关系（朋友、恋人、长辈、同事）。",
+                    "4. stops 输出空数组。",
+                ]
+            : compact
+                ? [
+                    "要求（路线安排）：",
+                    "1. stops：4 个环节（timeLabel、title、place、description 25-40 字、tip、costLabel）。",
+                    "2. giftTiers 输出空数组。",
+                ]
+                : [
+                    "要求（路线安排）：",
+                    "1. stops：5-7 个环节，按时间顺序排，包含 timeLabel（如「09:30」）、title（环节名）、place（地点/店名）、description（40-70 字怎么玩）、tip（一句提醒）、costLabel（花费）。",
+                    "2. 路线要顺路，考虑交通和营业时间，不要来回折返。",
+                    "3. giftTiers 输出空数组。",
+                ];
+        const tailLines = compact
+            ? [
+                "5. intro：50 字以内。",
+                "6. tips：2 条。",
+                "7. alternatives：1 条。",
+                "8. 内容要具体，不要出现真实人物姓名。",
+            ]
+            : [
+                "5. intro：80-120 字开头，说明这条攻略的取舍和亮点。",
+                "6. tips：3-5 条本地人提醒（排队、预约、避坑、天气等）。",
+                "7. alternatives：2-3 个备选方案，每个包含 title 和 description。",
+                "8. 内容要具体到这座城市的真实区域、地标或可信的店名；不要出现真实人物姓名。",
+                "9. 如果世界设定是古代、仙侠或科幻，地点与活动要符合该世界的时代与风格。",
+            ];
+        return [
+            "你正在为虚拟手机应用「城市指南」写一条完整的路线攻略。",
+            ...buildCityLines(city, worldName, worldDescription),
+            "",
+            `攻略：${card.title}（${card.subtitle || card.summary}）`,
+            `场景：${CITY_GUIDE_PLAN_KINDS.find(item => item.id === card.kind)?.label ?? card.kind}；时长：${card.durationLabel || "未标注"}；预算：${card.budgetLabel || "未标注"}`,
+            "",
+            ...taskLines,
+            ...tailLines,
+            "",
+            "只输出 JSON，不要任何解释、不要 Markdown 代码块：",
+            '{"intro":"","stops":[{"timeLabel":"","title":"","place":"","description":"","tip":"","costLabel":""}],"giftTiers":[{"budgetLabel":"","items":[{"name":"","priceLabel":"","why":"","where":""}]}],"tips":[""],"alternatives":[{"title":"","description":""}]}',
+        ].filter(Boolean).join("\n");
+    };
+
+    const result = await simpleLLMCall(apiConfig, [{ role: "user", content: buildPrompt(false) }], {
         temperature: 0.82,
-        max_tokens: isGift ? 2200 : 3000,
+        max_tokens: isGift ? 2600 : 3600,
         label: "城市指南",
     });
     if (!result.content) throw new Error(result.error || "模型没有返回内容");
 
-    const parsed = parseJsonObject(result.content);
+    let parsed = parseJsonObject(result.content);
+    // 输出被截断或格式坏了：用更短的内容要求再要一次，避免整页直接失败
+    if (!parsed || result.wasTruncated || result.finishReason === "length") {
+        const retry = await simpleLLMCall(apiConfig, [{ role: "user", content: buildPrompt(true) }], {
+            temperature: 0.6,
+            max_tokens: isGift ? 3000 : 4000,
+            label: "城市指南",
+        });
+        if (retry.content) parsed = parseJsonObject(retry.content) ?? parsed;
+    }
     if (!parsed) throw new Error("攻略数据格式不正确");
-    return normalizePlanDetail(parsed, card);
+
+    try {
+        return normalizePlanDetail(unwrapPlanDetail(parsed), card);
+    } catch (error) {
+        // 结构能解析但内容是空的（stops / giftTiers 没给全）：再用精简版要一次
+        const retry = await simpleLLMCall(apiConfig, [{ role: "user", content: buildPrompt(true) }], {
+            temperature: 0.55,
+            max_tokens: isGift ? 3000 : 4000,
+            label: "城市指南",
+        });
+        const retryParsed = retry.content ? parseJsonObject(retry.content) : null;
+        if (!retryParsed) throw error;
+        return normalizePlanDetail(unwrapPlanDetail(retryParsed), card);
+    }
+}
+
+/** 模型有时把内容包一层 {plan:{...}}，取里面的对象。 */
+function unwrapPlanDetail(parsed: Record<string, unknown>): Record<string, unknown> {
+    return parsed.plan && typeof parsed.plan === "object" && !Array.isArray(parsed.plan)
+        ? parsed.plan as Record<string, unknown>
+        : parsed;
 }
 
 // ── 限时事件 ─────────────────────────────────────────────
@@ -681,8 +799,9 @@ function normalizeEvents(raw: unknown): CityGuideEvent[] {
             areaLabel: toText(item.areaLabel),
             priceLabel: toText(item.priceLabel),
             reason: toText(item.reason),
-            hook: toText(item.hook),
-            opener: toText(item.opener),
+            // 钩子与开场已从事件里去掉，留空以兼容旧存档结构
+            hook: "",
+            opener: "",
             urgency: toUrgency(item.urgency),
             tags: toStringList(item.tags, 3),
         });
@@ -738,19 +857,18 @@ async function requestCityGuideEvents(
         "7. areaLabel：区域/商圈。",
         "8. priceLabel：如「免费」「门票 40」。",
         "9. reason：40 字内，为什么值得去。",
-        "10. hook：剧情钩子，说明在这里可能发生什么。",
-        "11. opener：角色可以自然说出口的一句话。",
-        "12. urgency：today（今天）/ weekend（本周末）/ limited（限时）。",
-        "13. tags：2-3 个标签，例如「雨天备选」「适合两个人」「免费」。",
+        "10. urgency：today（今天）/ weekend（本周末）/ limited（限时）。",
+        "11. tags：2-3 个标签，例如「雨天备选」「适合两个人」「免费」。",
         "",
         "要求：",
-        "- 事件要能制造「必须出门」的理由，不要都是普通展览。",
+        "- 事件要是「值得专门去一趟」的：在城市另一头或跨区、单程半小时以上、要花掉半天到一天、通常需要提前规划或预约买票。",
+        "- 不要写校园里、宿舍楼下、顺路遛弯就能碰到的小活动——那类属于世界动态的生活圈活动，不要重复。",
         "- 活动名可以虚构，但地点和区域要可信。",
         "- 如果世界设定是古代、仙侠或科幻，事件要符合该世界的时代与风格（庙会、灯会、比武、论道等）。",
         "- 不要出现真实人物姓名，也不要冒充真实官方活动。",
         "",
         "只输出 JSON，不要任何解释、不要 Markdown 代码块：",
-        '{"periodLabel":"未来一周","events":[{"kind":"market","title":"","subtitle":"","dateLabel":"","timeLabel":"","place":"","areaLabel":"","priceLabel":"","reason":"","hook":"","opener":"","urgency":"weekend","tags":[""]}]}',
+        '{"periodLabel":"未来一周","events":[{"kind":"market","title":"","subtitle":"","dateLabel":"","timeLabel":"","place":"","areaLabel":"","priceLabel":"","reason":"","urgency":"weekend","tags":[""]}]}',
     ].filter(Boolean).join("\n");
 
     const result = await simpleLLMCall(apiConfig, [{ role: "user", content: prompt }], {

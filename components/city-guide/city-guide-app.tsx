@@ -1,13 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, Clock, MapPin, RefreshCw, Wallet } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Cloud, CloudFog, CloudLightning, CloudRain, CloudSun, Clock, Haze, MapPin, MapPinCheck, MapPinPlus, RefreshCw, Settings, Snowflake, Sun, Wallet, Wind, X } from "lucide-react";
 import { PageShell } from "@/components/ui/page-shell";
 import {
+    ACTIVE_WORLD_KEY,
     CHARACTER_WORLDS_UPDATED_EVENT,
-    DEFAULT_CHARACTER_WORLD_ID,
     loadCharacterWorldGroups,
-    updateCharacterWorldCity,
     type CharacterWorldGroup,
 } from "@/lib/character-world-storage";
 import {
@@ -16,6 +15,7 @@ import {
     clearCityGuidePlans,
     clearCityGuideRankingSpots,
     clearCityGuideScene,
+    findCityGuideSpotById,
     findCityGuideSpotByName,
     getCityGuideEventKindLabel,
     getCityGuidePlanKindLabel,
@@ -34,7 +34,6 @@ import {
     saveCityGuideEvents,
     type CityGuideCommentStance,
     type CityGuideConfidence,
-    type CityGuideEvent,
     type CityGuideEventBoard,
     type CityGuidePlanCard,
     type CityGuidePlanDetail,
@@ -51,9 +50,20 @@ import {
     generateCityGuideSpotDetail,
     generateCityGuideSpots,
 } from "@/lib/city-guide-engine";
-import { kvGet, kvSet } from "@/lib/kv-db";
-
-const CITY_GUIDE_WORLD_KEY = "ai_phone_city_guide_world_v1";
+import { kvGet } from "@/lib/kv-db";
+import { formatWorldDateKey, resolveWorldNow } from "@/lib/world-state-clock";
+import { loadWorldState, resolveWorldWeather } from "@/lib/world-state-storage";
+import type { WorldWeather, WorldWeatherKind } from "@/lib/world-state-types";
+import {
+    findMappedGuideSpots,
+    importGuideSpotToMap,
+    listGuideTargetWorlds,
+    markGuideSpotVisit,
+    readGuideSpotVisit,
+    removeGuideSpotFromMap,
+    suggestDistrictId,
+} from "@/lib/world-map-guide";
+import { syncCityGuideWorldbook } from "@/lib/city-guide-worldbook";
 
 const CONFIDENCE_META: Record<CityGuideConfidence, { label: string; tone: string }> = {
     reputed: { label: "口碑", tone: "good" },
@@ -69,6 +79,19 @@ const STANCE_META: Record<CityGuideCommentStance, { label: string; tone: string 
 };
 
 type HomeTab = "scenes" | "routes" | "events";
+
+/** 天气图标：和世界动态里用同一套。 */
+const WEATHER_ICONS: Record<WorldWeatherKind, typeof Sun> = {
+    clear: Sun,
+    cloudy: CloudSun,
+    overcast: Cloud,
+    rain: CloudRain,
+    thunder: CloudLightning,
+    snow: Snowflake,
+    fog: CloudFog,
+    wind: Wind,
+    haze: Haze,
+};
 
 function formatError(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -91,26 +114,72 @@ function getRecommendPercent(recommend: number, notRecommend: number): number {
     return Math.round((recommend / total) * 100);
 }
 
-export function CityGuideApp({ onClose }: { onClose: () => void }) {
+export function CityGuideApp({
+    onClose,
+    onOpenSettings,
+    initialSpot,
+    initialTab,
+}: {
+    onClose: () => void;
+    /** 打开世界动态的设置页（城市、世界都在那里改）。 */
+    onOpenSettings?: () => void;
+    /** 从世界动态点「查看全部」时，直接落到某个页签。 */
+    initialTab?: HomeTab;
+    /** 从世界地图点「看指南详情」进来时，直接定位到这家店。 */
+    initialSpot?: {
+        city: string;
+        rankingId: string;
+        spotId: string;
+        sceneId?: CityGuideSceneId;
+    };
+}) {
+    // 世界与城市统一取「世界动态」设置里的数据，指南内不再提供选择
     const [worlds, setWorlds] = useState<CharacterWorldGroup[]>(() => loadCharacterWorldGroups());
-    const [worldId, setWorldId] = useState<string>(() => kvGet(CITY_GUIDE_WORLD_KEY) || DEFAULT_CHARACTER_WORLD_ID);
-    const [showWorldPicker, setShowWorldPicker] = useState(false);
-    const [cityDraft, setCityDraft] = useState("");
-    const [editingCity, setEditingCity] = useState(false);
-    const [homeTab, setHomeTab] = useState<HomeTab>("scenes");
+    const [activeWorldId, setActiveWorldId] = useState<string>(() => kvGet(ACTIVE_WORLD_KEY) || "");
+    const [homeTab, setHomeTab] = useState<HomeTab>(initialTab ?? "scenes");
 
-    const world = worlds.find(item => item.id === worldId) ?? worlds[0] ?? null;
+    const world = worlds.find(item => item.id === activeWorldId) ?? worlds[0] ?? null;
     const city = world?.city?.trim() ?? "";
 
-    // 场景 → 情境榜 → 地点
+    // 今天的世界天气（来自世界动态）：给指南一句提示，并把室外地点排到后面
+    const todayWeather = useMemo<WorldWeather | null>(() => {
+        if (!world) return null;
+        const state = loadWorldState(world.id);
+        if (!state) return null;
+        return resolveWorldWeather(state, formatWorldDateKey(resolveWorldNow(state)));
+    }, [world?.id, city]);
+
+    const wetWeather = !!todayWeather && ["rain", "thunder", "snow"].includes(todayWeather.kind);
+    const WeatherIcon = todayWeather ? WEATHER_ICONS[todayWeather.kind] : null;
+
+    /** 指南数据有更新就同步给世界书：新条目写入、旧条目删除。 */
+    const refreshWorldbook = () => {
+        if (world?.id) syncCityGuideWorldbook(world.id);
+    };
+
+    // 场景 → 地点（情境榜只在内部承接，不再单独展示一层）
     const [activeSceneId, setActiveSceneId] = useState<CityGuideSceneId | null>(null);
     const [activeRanking, setActiveRanking] = useState<CityGuideRanking | null>(null);
+    /** 直接从场景进店：跳过错开的情境选择，自动落到该场景的第一条榜单 */
+    const [directScene, setDirectScene] = useState(false);
     const [activeSpot, setActiveSpot] = useState<CityGuideSpot | null>(null);
     const [activeSpotSceneId, setActiveSpotSceneId] = useState<CityGuideSceneId | null>(null);
     const scene = activeSceneId ? getCityGuideScene(activeSceneId) : null;
     const activeSpotScene = activeSpotSceneId ? getCityGuideScene(activeSpotSceneId) : null;
     const [confirmRegenerate, setConfirmRegenerate] = useState<null | { kind: "scene" | "ranking" | "plans" }>(null);
-    const [copiedOpener, setCopiedOpener] = useState(false);
+
+    // 收进地图：选世界 → 选圈子 → 写入世界地图
+    const [saveTarget, setSaveTarget] = useState<null | { spot: CityGuideSpot; rankingId: string; sceneId?: CityGuideSceneId }>(null);
+    const [saveDistrictId, setSaveDistrictId] = useState("");
+    const [saving, setSaving] = useState(false);
+    const [saveNotice, setSaveNotice] = useState("");
+    /** 哪些店已经收进地图：spotId → 地图位置，用于切换「收进 / 移除」 */
+    const [mappedSpots, setMappedSpots] = useState<Map<string, { created: boolean; placeName: string }>>(new Map());
+    const [saveError, setSaveError] = useState("");
+
+    // 打卡：这家店在世界地图里的到访状态（去过 / 常去）
+    const [visitStatus, setVisitStatus] = useState<"wanted" | "visited" | "regular" | null>(null);
+    const [visitMessage, setVisitMessage] = useState("");
 
     const [rankings, setRankings] = useState<CityGuideRanking[] | null>(null);
     const [rankingsLoading, setRankingsLoading] = useState(false);
@@ -118,6 +187,8 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
     const [rankingsRetry, setRankingsRetry] = useState(0);
 
     const [spots, setSpots] = useState<CityGuideSpot[] | null>(null);
+    /** 换一批时临时存下已收进地图的店，生成完再放回来 */
+    const pinnedKeepRef = useRef<CityGuideSpot[]>([]);
     const [spotsLoading, setSpotsLoading] = useState(false);
     const [spotsError, setSpotsError] = useState("");
     const [spotsRetry, setSpotsRetry] = useState(0);
@@ -125,7 +196,6 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
     const [spotDetail, setSpotDetail] = useState<CityGuideSpotDetail | null>(null);
     const [spotDetailLoading, setSpotDetailLoading] = useState(false);
     const [spotDetailError, setSpotDetailError] = useState("");
-    const [spotDetailRetry, setSpotDetailRetry] = useState(0);
 
     // 路线攻略
     const [plans, setPlans] = useState<CityGuidePlanCard[] | null>(null);
@@ -143,32 +213,45 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
     const [eventsLoading, setEventsLoading] = useState(false);
     const [eventsError, setEventsError] = useState("");
     const [eventsRetry, setEventsRetry] = useState(0);
-    const [copiedEventId, setCopiedEventId] = useState<string | null>(null);
 
     useEffect(() => {
-        const refresh = () => setWorlds(loadCharacterWorldGroups());
+        const refresh = () => {
+            setWorlds(loadCharacterWorldGroups());
+            setActiveWorldId(kvGet(ACTIVE_WORLD_KEY) || "");
+        };
         window.addEventListener(CHARACTER_WORLDS_UPDATED_EVENT, refresh);
         return () => window.removeEventListener(CHARACTER_WORLDS_UPDATED_EVENT, refresh);
     }, []);
 
+    // 换城市后回到场景入口；首次挂载不重置，允许外部指定页签
+    const mountedCityRef = useRef(city);
     useEffect(() => {
-        kvSet(CITY_GUIDE_WORLD_KEY, worldId);
-    }, [worldId]);
-
-    useEffect(() => {
-        setCityDraft(world?.city?.trim() ?? "");
-        setEditingCity(false);
-    }, [world?.id, world?.city]);
-
-    // 换城市后回到场景入口
-    useEffect(() => {
+        if (mountedCityRef.current === city) return;
+        mountedCityRef.current = city;
         setActiveSceneId(null);
         setActiveRanking(null);
+        setDirectScene(false);
         setActiveSpot(null);
         setActiveSpotSceneId(null);
         setActivePlan(null);
         setHomeTab("scenes");
     }, [city]);
+
+    // 从地图进来：按 guideRef 找到对应的店，直接打开它的详情
+    useEffect(() => {
+        if (!initialSpot || !city) return;
+        const found = findCityGuideSpotById(city, initialSpot.spotId);
+        if (!found) return;
+        setActiveSpot(found.spot);
+        setActiveSpotSceneId(initialSpot.sceneId ?? found.sceneId);
+    }, [city, initialSpot?.spotId, initialSpot?.sceneId]);
+
+    // 直接看店：场景的榜单一到位就自动进入第一条，不再让用户挑情境
+    useEffect(() => {
+        if (!directScene || activeRanking) return;
+        if (!rankings || rankings.length === 0) return;
+        setActiveRanking(rankings[0]);
+    }, [directScene, activeRanking, rankings]);
 
     // 场景 → 情境榜
     useEffect(() => {
@@ -226,9 +309,17 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
         setSpotsError("");
         generateCityGuideSpots(city, world?.name ?? "", world?.description ?? "", scene, activeRanking)
             .then(result => {
-                saveCityGuideSpots(city, activeRanking.id, result);
+                // 换一批时把已收进地图的店接回来：收进地图就等于固定，放在前面
+                const kept = pinnedKeepRef.current;
+                pinnedKeepRef.current = [];
+                const merged = [
+                    ...kept,
+                    ...result.filter(spot => !kept.some(item => item.name === spot.name)),
+                ];
+                saveCityGuideSpots(city, activeRanking.id, merged);
+                refreshWorldbook();
                 if (cancelled) return;
-                setSpots(result);
+                setSpots(merged);
             })
             .catch(error => {
                 if (cancelled) return;
@@ -240,40 +331,44 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
         return () => { cancelled = true; };
     }, [city, scene?.id, activeRanking, world?.name, world?.description, spotsRetry]);
 
-    // 地点详情：测评与评论
+    // 地点详情：只读取已经生成过的测评，进入页面不自动生成
     useEffect(() => {
-        let cancelled = false;
-        if (!city || !activeSpotScene || !activeSpot) {
+        if (!city || !activeSpot) {
             setSpotDetail(null);
             setSpotDetailLoading(false);
             setSpotDetailError("");
             return;
         }
         const cached = loadCityGuideSpotDetail(city, activeSpot.id);
-        if (cached) {
-            setSpotDetail(cached);
-            setSpotDetailLoading(false);
-            setSpotDetailError("");
+        setSpotDetail(cached ?? null);
+        setSpotDetailLoading(false);
+        setSpotDetailError("");
+    }, [city, activeSpot]);
+
+    /** 手动生成这家店的测评与评论（标题下方按钮触发）。 */
+    const generateSpotDetailNow = () => {
+        if (!city || !activeSpot || spotDetailLoading) return;
+        if (!activeSpotScene) {
+            // 从地图跳进来时可能只带了店名，缺场景就退回指南首页再选一次
+            setSpotDetailError("这家店缺少场景信息，请回指南首页按场景重新打开");
             return;
         }
-        setSpotDetail(null);
+        const spot = activeSpot;
+        const sceneForDetail = activeSpotScene;
         setSpotDetailLoading(true);
         setSpotDetailError("");
-        generateCityGuideSpotDetail(city, world?.name ?? "", world?.description ?? "", activeSpotScene, activeSpot)
+        generateCityGuideSpotDetail(city, world?.name ?? "", world?.description ?? "", sceneForDetail, spot)
             .then(result => {
-                saveCityGuideSpotDetail(city, activeSpot.id, result);
-                if (cancelled) return;
+                saveCityGuideSpotDetail(city, spot.id, result);
                 setSpotDetail(result);
             })
             .catch(error => {
-                if (cancelled) return;
                 setSpotDetailError(formatError(error));
             })
             .finally(() => {
-                if (!cancelled) setSpotDetailLoading(false);
+                setSpotDetailLoading(false);
             });
-        return () => { cancelled = true; };
-    }, [city, activeSpotScene?.id, activeSpot, world?.name, world?.description, spotDetailRetry]);
+    };
 
     // 路线攻略列表：切到路线页签才生成
     useEffect(() => {
@@ -295,6 +390,7 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
         generateCityGuidePlans(city, world?.name ?? "", world?.description ?? "")
             .then(result => {
                 saveCityGuidePlans(city, result);
+                refreshWorldbook();
                 if (cancelled) return;
                 setPlans(result);
             })
@@ -330,6 +426,7 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
         generateCityGuidePlanDetail(city, world?.name ?? "", world?.description ?? "", activePlan)
             .then(result => {
                 saveCityGuidePlanDetail(city, activePlan.id, result);
+                refreshWorldbook();
                 if (cancelled) return;
                 setPlanDetail(result);
             })
@@ -363,6 +460,7 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
         generateCityGuideEvents(city, world?.name ?? "", world?.description ?? "")
             .then(board => {
                 saveCityGuideEvents(city, board);
+                refreshWorldbook();
                 if (cancelled) return;
                 setEventBoard(board);
             })
@@ -376,28 +474,27 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
         return () => { cancelled = true; };
     }, [city, world?.name, world?.description, homeTab, eventsRetry]);
 
-    const saveCity = () => {
-        if (!world) return;
-        updateCharacterWorldCity(world.id, cityDraft.trim());
-        setEditingCity(false);
-        setWorlds(loadCharacterWorldGroups());
-    };
-
-    const selectWorld = (nextWorldId: string) => {
-        setWorldId(nextWorldId);
-        setShowWorldPicker(false);
-        setActiveSceneId(null);
-        setActiveRanking(null);
-        setActiveSpot(null);
-        setActiveSpotSceneId(null);
-        setActivePlan(null);
-        setHomeTab("scenes");
-    };
+    /** 雨天/雪天把室外地点排到后面，其余保持原顺序（sort 稳定）。 */
+    const displaySpots = useMemo(() => {
+        if (!spots || !wetWeather) return spots;
+        const rank = (spot: CityGuideSpot) =>
+            spot.tags.indoor === "室外" ? 2 : spot.tags.indoor === "半室内" ? 1 : 0;
+        return [...spots].sort((a, b) => rank(a) - rank(b));
+    }, [spots, wetWeather]);
 
     const backAction = activeSpot
         ? () => { setActiveSpot(null); setActiveSpotSceneId(null); }
         : activeRanking
-            ? () => { setActiveSpot(null); setActiveSpotSceneId(null); setActiveRanking(null); }
+            ? () => {
+                setActiveSpot(null);
+                setActiveSpotSceneId(null);
+                setActiveRanking(null);
+                // 直接看店没有情境层，返回直接回场景列表
+                if (directScene) {
+                    setActiveSceneId(null);
+                    setDirectScene(false);
+                }
+            }
             : scene
                 ? () => { setActiveSpot(null); setActiveSpotSceneId(null); setActiveRanking(null); setActiveSceneId(null); }
                 : activePlan
@@ -407,7 +504,7 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
     const title = activeSpot
         ? "地点详情"
         : activeRanking
-            ? "情境榜"
+            ? (directScene && scene ? scene.label : "情境榜")
             : scene
                 ? scene.label
                 : activePlan
@@ -444,31 +541,6 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
     const openSpot = (spot: CityGuideSpot, sceneId: CityGuideSceneId) => {
         setActiveSpot(spot);
         setActiveSpotSceneId(sceneId);
-        setCopiedOpener(false);
-    };
-
-    const copyOpener = async () => {
-        if (!activeSpot?.opener) return;
-        try {
-            await navigator.clipboard.writeText(activeSpot.opener);
-            setCopiedOpener(true);
-            window.setTimeout(() => setCopiedOpener(false), 1600);
-        } catch {
-            setCopiedOpener(false);
-        }
-    };
-
-    const copyEventOpener = async (event: CityGuideEvent) => {
-        if (!event.opener) return;
-        try {
-            await navigator.clipboard.writeText(event.opener);
-            setCopiedEventId(event.id);
-            window.setTimeout(() => {
-                setCopiedEventId(current => (current === event.id ? null : current));
-            }, 1600);
-        } catch {
-            setCopiedEventId(null);
-        }
     };
 
     const regenerateEvents = () => {
@@ -504,75 +576,146 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
         setConfirmRegenerate(null);
     };
 
+    // 店或世界变化时刷新「已收进地图」标记
+    useEffect(() => {
+        setMappedSpots(findMappedGuideSpots(city));
+    }, [city, spots, activeWorldId]);
+
+    /** 换一批地点：清掉当前榜单的缓存后重新生成，已收进地图的店保留。 */
+    const regenerateSpotsNow = () => {
+        if (!city || !activeRanking) return;
+        pinnedKeepRef.current = (spots ?? []).filter(spot => mappedSpots.has(spot.id));
+        clearCityGuideRankingSpots(city, activeRanking.id);
+        setSpots(null);
+        setActiveSpot(null);
+        setActiveSpotSceneId(null);
+        setSpotsRetry(value => value + 1);
+    };
+
+    // 打卡状态跟着店走：换店就重新读一次地图
+    useEffect(() => {
+        setVisitMessage("");
+        if (!activeSpot || !activeWorldId) {
+            setVisitStatus(null);
+            return;
+        }
+        setVisitStatus(readGuideSpotVisit(activeWorldId, activeSpot.name));
+    }, [activeSpot, activeWorldId]);
+
+    /** 去过 / 常去，再点一次取消；状态写进世界地图，地图和简报都会跟着变。 */
+    const toggleVisit = (status: "visited" | "regular") => {
+        if (!activeSpot) return;
+        const next = visitStatus === status ? "wanted" : status;
+        const result = markGuideSpotVisit({
+            groupId: world?.id ?? activeWorldId,
+            city,
+            sceneId: activeSpotSceneId ?? undefined,
+            rankingId: activeSpot.rankingId,
+            spot: activeSpot,
+            status: next,
+        });
+        if (!result.ok) {
+            setVisitMessage(result.error);
+            return;
+        }
+        setVisitStatus(next);
+        setVisitMessage(next === "regular"
+            ? `已把「${result.placeName}」标为常去，会写进世界地图的「常去」里`
+            : next === "visited"
+                ? `已把「${result.placeName}」标为去过`
+                : `已取消「${result.placeName}」的打卡`);
+    };
+
+    /** 只在打开「收进地图」时读世界与圈子，避免每次渲染都扫存档。 */
+    const saveWorlds = useMemo(() => (saveTarget ? listGuideTargetWorlds(city) : []), [saveTarget, city]);
+    /** 收进地图也统一落到设置里的当前世界，不再让用户另选。 */
+    const saveWorld = saveWorlds.find(item => item.groupId === activeWorldId) ?? saveWorlds[0] ?? null;
+
+    /** 打开「收进地图」：按当前世界的城市，并按场景推荐一个圈子。 */
+    const openSaveToMap = (spot: CityGuideSpot, rankingId: string, sceneId?: CityGuideSceneId) => {
+        const possibilities = listGuideTargetWorlds(city);
+        const target = possibilities.find(item => item.groupId === activeWorldId) ?? possibilities[0] ?? null;
+        setSaveTarget({ spot, rankingId, sceneId });
+        setSaveDistrictId(target ? suggestDistrictId(target, sceneId) : "");
+        setSaveError("");
+        setSaveNotice("");
+    };
+
+    const closeSaveToMap = () => {
+        setSaveTarget(null);
+        setSaveError("");
+        setSaving(false);
+    };
+
+    const confirmSaveToMap = () => {
+        if (!saveTarget) return;
+        if (!saveWorld) {
+            setSaveError("当前世界还没有城市地图，先去「世界动态 → 城市地图」生成圈子");
+            return;
+        }
+        if (!saveDistrictId) {
+            setSaveError("请选择要放进的圈子");
+            return;
+        }
+        setSaving(true);
+        const result = importGuideSpotToMap({
+            groupId: saveWorld.groupId,
+            districtId: saveDistrictId,
+            city,
+            sceneId: saveTarget.sceneId,
+            rankingId: saveTarget.rankingId,
+            spot: saveTarget.spot,
+        });
+        setSaving(false);
+        if (!result.ok) {
+            setSaveError(result.error);
+            return;
+        }
+        setSaveNotice(result.duplicated
+            ? `「${result.placeName}」已经在 ${result.worldName} 的地图里，已补上收藏标记`
+            : `已把「${result.placeName}」收进 ${result.worldName} · ${result.districtName}`);
+        setSaveTarget(null);
+        setMappedSpots(findMappedGuideSpots(city));
+    };
+
+    /** 已经收进地图的店：再点一次就撤出来。 */
+    const removeFromMap = (spot: CityGuideSpot) => {
+        const result = removeGuideSpotFromMap(city, spot.id);
+        setMappedSpots(findMappedGuideSpots(city));
+        setSaveNotice(result.ok ? `已从地图移除「${result.placeName}」` : "这家店不在任何地图里");
+    };
+
     return (
         <section className="city-guide-app">
             <PageShell
                 title={title}
                 onBack={backAction}
-                rightAction={(
+                rightAction={onOpenSettings ? (
                     <button
                         type="button"
-                        className="cg-world-btn"
-                        onClick={() => setShowWorldPicker(true)}
-                        aria-label="切换世界"
+                        className="cg-icon-btn"
+                        onClick={onOpenSettings}
+                        aria-label="设置"
+                        title="设置"
                     >
-                        <span>{world?.name ?? "选择世界"}</span>
-                        <ChevronDown size={14} />
+                        <Settings size={17} />
                     </button>
-                )}
+                ) : null}
             >
                 <div className="cg-body">
-                    {city && (
-                        <div className="cg-city-bar">
-                            <div className="cg-city-main">
-                                <MapPin size={15} />
-                                <span className="cg-city-name">{city}</span>
-                                <span className="cg-city-world">{world?.name}</span>
-                            </div>
-                            <button
-                                type="button"
-                                className="cg-text-btn"
-                                onClick={() => setEditingCity(value => !value)}
-                            >
-                                {editingCity ? "取消" : "修改城市"}
-                            </button>
+                    {saveNotice && (
+                        <div className="cg-map-notice">
+                            <span>{saveNotice}</span>
+                            <button type="button" className="cg-text-btn" onClick={() => setSaveNotice("")}>知道了</button>
                         </div>
                     )}
-
-                    {editingCity && city && (
-                        <div className="cg-city-edit">
-                            <input
-                                className="cg-input"
-                                value={cityDraft}
-                                onChange={event => setCityDraft(event.target.value)}
-                                placeholder="输入城市名，例如：杭州"
-                                onKeyDown={event => { if (event.key === "Enter") saveCity(); }}
-                            />
-                            <button type="button" className="cg-primary-btn" onClick={saveCity} disabled={!cityDraft.trim()}>
-                                保存
-                            </button>
-                        </div>
-                    )}
-
                     {!city && (
                         <div className="cg-setup">
                             <span className="cg-setup-icon" aria-hidden>
                                 <MapPin size={22} />
                             </span>
                             <h2>「{world?.name ?? "当前世界"}」还没有设置城市</h2>
-                            <p>填一个城市后，城市指南会按场景给出情境榜、具体地点和路线攻略，同一世界的角色共用。</p>
-                            <div className="cg-city-edit">
-                                <input
-                                    className="cg-input"
-                                    value={cityDraft}
-                                    onChange={event => setCityDraft(event.target.value)}
-                                    placeholder="输入城市名，例如：杭州"
-                                    onKeyDown={event => { if (event.key === "Enter") saveCity(); }}
-                                />
-                                <button type="button" className="cg-primary-btn" onClick={saveCity} disabled={!cityDraft.trim()}>
-                                    保存
-                                </button>
-                            </div>
+                            <p>城市统一取「世界动态 → 设置」里的数据。先去那里填好城市，指南会按场景给出情境榜、具体地点和路线攻略。</p>
                         </div>
                     )}
 
@@ -611,7 +754,15 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
                     {/* 第一层：生活场景 */}
                     {city && homeTab === "scenes" && !scene && !activeSpot && (
                         <div className="cg-scenes">
-                            <p className="cg-section-hint">先选一个生活场景，再挑情境，不用一家家翻</p>
+                            <div className="cg-scenes-head">
+                                <p className="cg-section-hint">选一个生活场景，直接看具体的店和去处</p>
+                                {todayWeather && (
+                                    <span className="cg-weather-chip">
+                                        {WeatherIcon && <WeatherIcon size={12} />}
+                                        {todayWeather.text} · {Math.round(todayWeather.tempLow)}~{Math.round(todayWeather.tempHigh)}°C
+                                    </span>
+                                )}
+                            </div>
                             {CITY_GUIDE_SCENE_GROUPS.map(group => (
                                 <section className="cg-scene-group" key={group.label}>
                                     <h3 className="cg-scene-group-title">{group.label}</h3>
@@ -627,7 +778,9 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
                                                     onClick={() => {
                                                         setActiveSceneId(sceneId);
                                                         setActiveRanking(null);
+                                                        setDirectScene(true);
                                                         setActiveSpot(null);
+                                                        setActiveSpotSceneId(null);
                                                     }}
                                                 >
                                                     <strong>{item.label}</strong>
@@ -659,7 +812,7 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
                             {rankingsLoading && (
                                 <div className="cg-loading">
                                     <span className="cg-spinner" aria-hidden />
-                                    <p>正在整理「{scene.label}」的情境…</p>
+                                    <p>正在挑「{scene.label}」的具体地点…</p>
                                     <span>首次打开需要一点时间，生成后会固定保存</span>
                                 </div>
                             )}
@@ -674,7 +827,7 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
                                 </div>
                             )}
 
-                            {!rankingsLoading && !rankingsError && rankings && (
+                            {!rankingsLoading && !rankingsError && rankings && !directScene && (
                                 <div className="cg-rankings">
                                     {rankings.map(ranking => (
                                         <button
@@ -701,28 +854,9 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
                         </>
                     )}
 
-                    {/* 第三层：地点列表 */}
+                    {/* 第三层：地点列表（只列具体地点，不再展示情境卡片） */}
                     {city && scene && activeRanking && !activeSpot && (
                         <>
-                            <div className="cg-detail-hero">
-                                <span className="cg-plan-kind">{scene.label}</span>
-                                <h2 className="cg-plan-detail-title">{activeRanking.title}</h2>
-                                {activeRanking.subtitle && <p className="cg-plan-detail-subtitle">{activeRanking.subtitle}</p>}
-                                {activeRanking.tags.length > 0 && (
-                                    <div className="cg-tags">
-                                        {activeRanking.tags.map(tag => <i key={tag}>{tag}</i>)}
-                                    </div>
-                                )}
-                                <button
-                                    type="button"
-                                    className="cg-text-btn cg-inline-action"
-                                    onClick={() => setConfirmRegenerate({ kind: "ranking" })}
-                                    disabled={spotsLoading}
-                                >
-                                    换一批地点
-                                </button>
-                            </div>
-
                             {spotsLoading && (
                                 <div className="cg-loading">
                                     <span className="cg-spinner" aria-hidden />
@@ -743,39 +877,63 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
 
                             {!spotsLoading && !spotsError && spots && (
                                 <div className="cg-list">
-                                    {spots.map((spot, index) => {
+                                    <div className="cg-list-head">
+                                        <span className="cg-list-count">{displaySpots?.length ?? 0} 家</span>
+                                        <button type="button" className="cg-text-btn" onClick={regenerateSpotsNow}>
+                                            换一批
+                                        </button>
+                                    </div>
+                                    {wetWeather && todayWeather && (
+                                        <div className="cg-weather-inline">
+                                            {WeatherIcon && <WeatherIcon size={12} />}
+                                            今天 {todayWeather.text}，室内地点已经排在前面
+                                        </div>
+                                    )}
+                                    {displaySpots?.map((spot, index) => {
                                         const confidence = CONFIDENCE_META[spot.confidence];
                                         return (
-                                            <button
-                                                key={spot.id}
-                                                type="button"
-                                                className="cg-entry"
-                                                onClick={() => openSpot(spot, scene.id)}
-                                            >
-                                                <span className="cg-rank" data-top={index < 3 ? "" : undefined}>
-                                                    {index + 1}
-                                                </span>
-                                                <span className="cg-entry-main">
-                                                    <span className="cg-entry-head">
-                                                        <strong>{spot.name}</strong>
-                                                        <span className={`cg-badge cg-badge-${confidence.tone}`}>
-                                                            {confidence.label}
+                                            <div key={spot.id} className="cg-entry-row">
+                                                <button
+                                                    type="button"
+                                                    className="cg-entry"
+                                                    onClick={() => openSpot(spot, scene.id)}
+                                                >
+                                                    <span className="cg-rank" data-top={index < 3 ? "" : undefined}>
+                                                        {index + 1}
+                                                    </span>
+                                                    <span className="cg-entry-main">
+                                                        <span className="cg-entry-head">
+                                                            <strong>{spot.name}</strong>
+                                                            <span className={`cg-badge cg-badge-${confidence.tone}`}>
+                                                                {confidence.label}
+                                                            </span>
+                                                        </span>
+                                                        <span className="cg-entry-meta">
+                                                            {spot.rating > 0 && <span className="cg-score">{renderStars(spot.rating)} {spot.rating.toFixed(1)}</span>}
+                                                            {spot.priceLabel && <span>{spot.priceLabel}</span>}
+                                                            {spot.areaLabel && <span>{spot.areaLabel}</span>}
+                                                        </span>
+                                                        {spot.reason && <span className="cg-reason">{spot.reason}</span>}
+                                                        <span className="cg-spot-chips">
+                                                            {spot.tags.mood.slice(0, 2).map(tag => <i key={`m-${tag}`}>{tag}</i>)}
+                                                            {spot.tags.relation.slice(0, 1).map(tag => <i key={`r-${tag}`}>{tag}</i>)}
+                                                            {spot.tags.budget && <i>{spot.tags.budget}</i>}
                                                         </span>
                                                     </span>
-                                                    <span className="cg-entry-meta">
-                                                        {spot.rating > 0 && <span className="cg-score">{renderStars(spot.rating)} {spot.rating.toFixed(1)}</span>}
-                                                        {spot.priceLabel && <span>{spot.priceLabel}</span>}
-                                                        {spot.areaLabel && <span>{spot.areaLabel}</span>}
-                                                    </span>
-                                                    {spot.reason && <span className="cg-reason">{spot.reason}</span>}
-                                                    <span className="cg-spot-chips">
-                                                        {spot.tags.mood.slice(0, 2).map(tag => <i key={`m-${tag}`}>{tag}</i>)}
-                                                        {spot.tags.relation.slice(0, 1).map(tag => <i key={`r-${tag}`}>{tag}</i>)}
-                                                        {spot.tags.budget && <i>{spot.tags.budget}</i>}
-                                                    </span>
-                                                    {spot.hook && <span className="cg-spot-hook">钩子：{spot.hook}</span>}
-                                                </span>
-                                            </button>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="cg-save-btn"
+                                                    data-active={mappedSpots.has(spot.id) ? "" : undefined}
+                                                    title={mappedSpots.has(spot.id) ? "已收进地图，点击移除" : "收进世界地图"}
+                                                    aria-label={mappedSpots.has(spot.id) ? `把 ${spot.name} 从地图移除` : `把 ${spot.name} 收进世界地图`}
+                                                    onClick={() => (mappedSpots.has(spot.id)
+                                                        ? removeFromMap(spot)
+                                                        : openSaveToMap(spot, activeRanking?.id ?? "", scene.id))}
+                                                >
+                                                    {mappedSpots.has(spot.id) ? <MapPinCheck size={14} /> : <MapPinPlus size={14} />}
+                                                </button>
+                                            </div>
                                         );
                                     })}
                                     {spots.length === 0 && <p className="cg-empty">这个情境还没有地点</p>}
@@ -812,26 +970,42 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
                                     </div>
                                 )}
                             </div>
+                            <div className="cg-detail-actions">
+                                <button
+                                    type="button"
+                                    className="cg-primary-btn"
+                                    onClick={() => (mappedSpots.has(activeSpot.id)
+                                        ? removeFromMap(activeSpot)
+                                        : openSaveToMap(activeSpot, activeSpot.rankingId, activeSpotSceneId ?? undefined))}
+                                >
+                                    {mappedSpots.has(activeSpot.id)
+                                        ? <><MapPinCheck size={14} /> 从地图移除</>
+                                        : <><MapPinPlus size={14} /> 收进地图</>}
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`cg-chip${visitStatus === "visited" ? " is-on" : ""}`}
+                                    onClick={() => toggleVisit("visited")}
+                                >
+                                    去过
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`cg-chip${visitStatus === "regular" ? " is-on" : ""}`}
+                                    onClick={() => toggleVisit("regular")}
+                                >
+                                    常去
+                                </button>
+                            </div>
+                            {visitMessage && <p className="cg-visit-note">{visitMessage}</p>}
 
-                            {(activeSpot.hook || activeSpot.opener) && (
-                                <section className="cg-card cg-hook-card">
-                                    {activeSpot.hook && (
-                                        <div className="cg-hook">
-                                            <h4>剧情钩子</h4>
-                                            <p>{activeSpot.hook}</p>
-                                        </div>
-                                    )}
-                                    {activeSpot.opener && (
-                                        <div className="cg-opener">
-                                            <div className="cg-opener-head">
-                                                <h4>对话开场</h4>
-                                                <button type="button" className="cg-text-btn" onClick={copyOpener}>
-                                                    {copiedOpener ? "已复制" : "复制"}
-                                                </button>
-                                            </div>
-                                            <p>“{activeSpot.opener}”</p>
-                                        </div>
-                                    )}
+                            {!spotDetail && !spotDetailLoading && !spotDetailError && (
+                                <section className="cg-card">
+                                    <h3>测评与评论</h3>
+                                    <p className="cg-review-summary">这家店还没有生成过测评，需要的话现在写一份。</p>
+                                    <button type="button" className="cg-primary-btn cg-inline-action" onClick={generateSpotDetailNow}>
+                                        生成测评与评论
+                                    </button>
                                 </section>
                             )}
 
@@ -846,7 +1020,7 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
                                 <div className="cg-error">
                                     <p>测评生成失败</p>
                                     <span>{spotDetailError}</span>
-                                    <button type="button" className="cg-primary-btn" onClick={() => setSpotDetailRetry(value => value + 1)}>
+                                    <button type="button" className="cg-primary-btn" onClick={generateSpotDetailNow}>
                                         <RefreshCw size={14} /> 重试
                                     </button>
                                 </div>
@@ -1060,21 +1234,6 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
                                                         {event.tags.map(tag => <i key={tag}>{tag}</i>)}
                                                     </div>
                                                 )}
-                                                {event.hook && (
-                                                    <div className="cg-event-hook">
-                                                        <span>钩子</span>
-                                                        <p>{event.hook}</p>
-                                                    </div>
-                                                )}
-                                                {event.opener && (
-                                                    <div className="cg-event-opener">
-                                                        <span>开场</span>
-                                                        <p>“{event.opener}”</p>
-                                                        <button type="button" className="cg-text-btn" onClick={() => copyEventOpener(event)}>
-                                                            {copiedEventId === event.id ? "已复制" : "复制"}
-                                                        </button>
-                                                    </div>
-                                                )}
                                             </article>
                                         );
                                     })}
@@ -1212,27 +1371,46 @@ export function CityGuideApp({ onClose }: { onClose: () => void }) {
                 </div>
             </PageShell>
 
-            {showWorldPicker && (
-                <div className="cg-modal" data-ui="modal" onClick={() => setShowWorldPicker(false)}>
-                    <div className="cg-sheet" onClick={event => event.stopPropagation()}>
-                        <header className="cg-sheet-head">
-                            <h3>选择世界</h3>
-                            <button type="button" className="cg-text-btn" aria-label="关闭" onClick={() => setShowWorldPicker(false)}>
-                                关闭
+            {saveTarget && (
+                <div className="cg-modal" data-ui="modal" onClick={closeSaveToMap}>
+                    <div className="cg-save-sheet" onClick={event => event.stopPropagation()}>
+                        <header className="cg-save-head">
+                            <h3>收进地图</h3>
+                            <button type="button" className="cg-text-btn" aria-label="关闭" onClick={closeSaveToMap}>
+                                <X size={16} />
                             </button>
                         </header>
-                        <div className="cg-sheet-list">
-                            {worlds.map(item => (
-                                <button
-                                    key={item.id}
-                                    type="button"
-                                    className={`cg-world-item ${item.id === world?.id ? "is-active" : ""}`}
-                                    onClick={() => selectWorld(item.id)}
-                                >
-                                    <span className="cg-world-item-name">{item.name}</span>
-                                    <span className="cg-world-item-city">{item.city?.trim() || "未设置城市"}</span>
-                                </button>
-                            ))}
+                        <p className="cg-save-spot">{saveTarget.spot.name}</p>
+                        {saveWorlds.length === 0 ? (
+                            <p className="cg-save-hint">
+                                还没有建过城市地图的世界。先去「世界动态 → 城市地图」生成圈子，再回来收藏。
+                            </p>
+                        ) : (
+                            <>
+                                <label className="cg-save-field">
+                                    <span>放进哪个圈子</span>
+                                    <select value={saveDistrictId} onChange={event => setSaveDistrictId(event.target.value)}>
+                                        {(saveWorld?.districts ?? []).map(district => (
+                                            <option key={district.id} value={district.id} disabled={!district.hasStreets}>
+                                                {district.name}{district.hasStreets ? "" : "（暂无街道）"}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                                <p className="cg-save-hint">
+                                    {saveWorld?.name ?? "当前世界"} · 先挂在圈子里，之后可以在地图里拖到具体位置。
+                                </p>
+                            </>
+                        )}
+                        {saveError && <p className="cg-save-error">{saveError}</p>}
+                        <div className="cg-save-actions">
+                            <button type="button" className="cg-secondary-btn" onClick={closeSaveToMap}>取消</button>
+                            <button
+                                type="button"
+                                className="cg-primary-btn"
+                                disabled={saving || !saveDistrictId || saveWorlds.length === 0}
+                                onClick={confirmSaveToMap}
+                            >{saving ? "写入中…" : "收进地图"}</button>
                         </div>
                     </div>
                 </div>
