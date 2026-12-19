@@ -582,16 +582,12 @@ function CharListView({
   const worldBgItems = (bgItems || []).filter(item => (item.worldId ?? DEFAULT_CHARACTER_WORLD_ID) === currentWorldId);
   const memberCounts = new Map(worldGroups.map(g => [g.id, g.memberIds.length]));
   const nameById = new Map(characters.map(c => [c.id, c.name || "未命名"]));
+  // 只显示显式绑定到这个世界的用户身份：没绑定的不出现。
   const visibleUserIdentities = (() => {
     const ids = new Set<string>([
       ...Object.keys(currentGroup?.userNodes ?? {}),
       ...(currentGroup?.userIdentityIds ?? []),
-      ...worldCharacters.map(character => resolveUserIdentity(character.id)?.id).filter((id): id is string => Boolean(id)),
     ]);
-    if (ids.size === 0) {
-      const fallbackId = resolveUserIdentity()?.id;
-      if (fallbackId) ids.add(fallbackId);
-    }
     return [...ids]
       .map(id => userIdentities.find(identity => identity.id === id))
       .filter((identity): identity is UserIdentity => Boolean(identity));
@@ -1341,15 +1337,6 @@ function CharListView({
         }
         footer={
           <div className="char-bottom-bar relative flex justify-center pb-8">
-            <button
-              type="button"
-              className="char-identity-add-button"
-              onClick={() => setShowIdentityActions(true)}
-              aria-label="添加用户身份"
-              title="添加用户身份"
-            >
-              <Plus size={20} strokeWidth={2.2} />
-            </button>
             <div className="wt-bottom-pill">
               <button className="wt-bottom-pill-btn" onClick={() => { pendingActionRef.current = 'import'; setShowStylePicker(true); }}>
                 <IconImport />

@@ -6,7 +6,7 @@ import { cleanStreamText, splitStreamPreviewSegments, stripLiteralTexts, stripXm
 import type { StateValue } from "@/lib/chat-storage";
 import { parseStateValues, mergeStateValues } from "@/lib/state-value-parser";
 import { parseAIResponse, resolveMeetingInviteTime, type ParsedMessagePart } from "@/lib/rich-message-parser";
-import { noteEmotionReply, SOLO_EMOTION_SCOPE } from "@/lib/emotion-service";
+import { noteEmotionReply, revertEmotionForMessage, SOLO_EMOTION_SCOPE } from "@/lib/emotion-service";
 import { noteRelationshipReply } from "@/lib/relationship-service";
 import { EmotionMiniBar } from "@/components/emotion/emotion-mini-bar";
 import { isKnownStickerLabel } from "@/lib/sticker-data";
@@ -3718,6 +3718,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 characterId: r.characterId,
                 userText: typeof lastGroupUserMessage?.content === "string" ? lastGroupUserMessage.content : "",
                 assistantText: groupResponseText,
+                messageId: lastGroupUserMessage?.id,
             });
             // 关系更新：按角色全局结算，群聊里的互动同样计入。
             noteRelationshipReply({
@@ -4193,6 +4194,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 characterId: session.contactId,
                 userText: typeof lastUserMessage?.content === "string" ? lastUserMessage.content : "",
                 assistantText: aiResponseText,
+                messageId: lastUserMessage?.id,
             });
             // 关系更新（自动）：这一轮互动轻推好感/信任/亲密/张力，阶段变了会自动重写关系化人设。
             noteRelationshipReply({
@@ -5106,6 +5108,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             characterId: senderInfo.characterId,
                             userText: typeof lastGroupUserMessage?.content === "string" ? lastGroupUserMessage.content : "",
                             assistantText: text,
+                            messageId: lastGroupUserMessage?.id,
                         });
                         // 关系更新：按角色全局结算，群聊里的互动同样计入。
                         noteRelationshipReply({
@@ -6493,6 +6496,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
 
         // Delete this message and everything after it
         deleteChatMessagesFrom(msgId);
+        // 重新生成前先把这一轮的情绪回滚，避免旧回复的影响叠加在新回复上
+        revertEmotionForDeletedMessages(messages.slice(msgIndex).map(m => m.id), messages);
         setMessages(prev => prev.slice(0, msgIndex));
         setActiveMessageId(null);
 
@@ -6998,6 +7003,38 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         }
     };
 
+    /**
+     * 删掉消息后回滚那一轮的情绪。
+     * 被删的是角色消息时，回滚到它前面最近的那条用户消息（情绪的锚点）。
+     */
+    const revertEmotionForDeletedMessages = (
+        deletedIds: string[],
+        pool?: ReturnType<typeof loadChatMessages>,
+    ) => {
+        if (!session) return;
+        const stored = pool ?? loadChatMessages(session.id);
+        const scopeId = session.isGroup ? session.id : SOLO_EMOTION_SCOPE;
+        const characterIds = session.isGroup ? (session.participantIds ?? []) : [session.contactId];
+        for (const messageId of deletedIds) {
+            const index = stored.findIndex(msg => msg.id === messageId);
+            const msg = index >= 0 ? stored[index] : null;
+            let anchorId = messageId;
+            if (msg && msg.role !== "user") {
+                anchorId = "";
+                for (let i = index - 1; i >= 0; i -= 1) {
+                    if (stored[i].role === "user") {
+                        anchorId = stored[i].id;
+                        break;
+                    }
+                }
+            }
+            if (!anchorId) continue;
+            for (const characterId of characterIds) {
+                revertEmotionForMessage(scopeId, characterId, anchorId);
+            }
+        }
+    };
+
     const handleDeleteMessage = (msgId: string) => {
         if (isTransientMessage(msgId)) {
             removeTransientMessage(msgId);
@@ -7005,10 +7042,12 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             return;
         }
         setActiveMessageId(null);
-        const targetMsg = loadChatMessages(session.id).find(m => m.id === msgId);
+        const pool = loadChatMessages(session.id);
+        const targetMsg = pool.find(m => m.id === msgId);
         if (!targetMsg) return;
         void deleteWeixinCloudBeforeLocal([targetMsg], () => {
             deleteChatMessage(msgId);
+            revertEmotionForDeletedMessages([msgId], pool);
             syncMessagesFromStorage();
         });
     };
@@ -7031,6 +7070,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         ));
         void deleteWeixinCloudBeforeLocal(targetMessages, () => {
             deleteChatMessagesFrom(msgId);
+            revertEmotionForDeletedMessages(targetMessages.map(m => m.id), storedMessages);
             syncMessagesFromStorage();
         });
     };
@@ -8050,6 +8090,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setShowConfirmMultiDelete(false);
         void deleteWeixinCloudBeforeLocal(targetMessages, () => {
             const deletedCount = deleteChatMessagesByIds(session.id, multiDeleteTargetIds);
+            revertEmotionForDeletedMessages(targetMessages.map(msg => msg.id), targetMessages);
             syncMessagesFromStorage();
             cancelMultiSelect();
             if (deletedCount > 0) showChatToast(`已删除 ${deletedCount} 条历史`);
@@ -8796,6 +8837,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                         const groupMsgIds = groupMessages.map(m => m.id);
                                         void deleteWeixinCloudBeforeLocal(groupMessages, () => {
                                             groupMsgIds.forEach(id => deleteChatMessage(id));
+                                            revertEmotionForDeletedMessages(groupMsgIds, groupMessages);
                                             setMessages(prev => prev.filter(m => !groupMsgIds.includes(m.id)));
                                         });
                                     })}

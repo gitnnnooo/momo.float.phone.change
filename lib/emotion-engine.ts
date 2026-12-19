@@ -345,7 +345,7 @@ function applyMoodDelta(current: number, baseline: number, delta: number): numbe
 export function applyEmotionEvent(
     state: EmotionState,
     type: EmotionEventType,
-    options?: { now?: number; summary?: string; id?: string; effectScale?: number },
+    options?: { now?: number; summary?: string; id?: string; effectScale?: number; messageId?: string },
 ): EmotionState {
     const now = options?.now ?? Date.now();
     const effect = EMOTION_EVENT_EFFECTS[type];
@@ -439,6 +439,13 @@ export function applyEmotionEvent(
         type,
         summary: options?.summary,
         deltas,
+        // 记下这一笔把两根轴推了多少，删消息时可以按量回退
+        moodDeltas: {
+            valence: Math.round((valence - mood.valence) * 10) / 10,
+            arousal: Math.round((arousal - mood.arousal) * 10) / 10,
+            intensity: nextIntensity - mood.intensity,
+        },
+        messageId: options?.messageId,
     };
 
     // 强烈事件留一个浮标，时间线里能点开看到起因。
@@ -449,6 +456,7 @@ export function applyEmotionEvent(
             label: EVENT_MARKER_LABELS[type] ?? nextMood.label,
             intensity: Math.round(nextMood.intensity),
             cause: options?.summary || formatDriveDeltas(deltas) || undefined,
+            messageId: options?.messageId,
         })
         : (state.markers ?? []);
 
@@ -471,6 +479,7 @@ export function applyEmotionTag(
     tag: EmotionTag,
     now = Date.now(),
     snippet?: string,
+    messageId?: string,
 ): EmotionState {
     const intensity = clamp(Math.round(tag.intensity), 0, 100);
     const prev = state.mood;
@@ -488,6 +497,7 @@ export function applyEmotionTag(
             intensity,
             cause: tag.cause?.trim(),
             snippet: snippet?.trim().slice(0, 40) || undefined,
+            messageId,
         })
         : (state.markers ?? []);
     return {

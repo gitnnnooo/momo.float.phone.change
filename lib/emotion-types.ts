@@ -249,6 +249,10 @@ export type EmotionEventRecord = {
     summary?: string;
     /** 本次事件对驱力的实际改动（点数）。 */
     deltas?: Partial<Record<DriveId, number>>;
+    /** 这次事件改动的情绪两根轴与强度（删消息回滚用）。 */
+    moodDeltas?: { valence?: number; arousal?: number; intensity?: number };
+    /** 触发这一笔的那条用户消息 id：删除该消息时按它回滚。 */
+    messageId?: string;
 };
 
 /** 按小时采样的潮汐快照，供曲线使用（最多保留 7 天）。 */
@@ -269,6 +273,8 @@ export type EmotionMarker = {
     cause?: string;
     /** 触发这一下的原文片段（≤40 字）。 */
     snippet?: string;
+    /** 触发这一下的用户消息 id：删消息时一起清掉。 */
+    messageId?: string;
 };
 
 /** 潮汐快照上限：约 7 天的小时采样。 */
@@ -281,6 +287,8 @@ export type EmotionPendingExchange = {
     at: number;
     userText: string;
     assistantText: string;
+    /** 这一轮的用户消息 id；删消息时把还没判定的互动一起丢掉。 */
+    messageId?: string;
 };
 
 /** 误操作回滚点：手动事件前的一整份状态。 */

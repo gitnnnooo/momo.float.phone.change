@@ -3,7 +3,7 @@ import { loadChatContacts } from "./chat-storage";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import type { Character } from "./character-types";
 import type { MomentComment, MomentLike, MomentPost } from "./moments-types";
-import { loadUserIdentities, resolveUserIdentity } from "./settings-storage";
+import { getCharacterBinding, loadBindingConfig, loadUserIdentities, resolveUserIdentity, saveBindingConfig, setCharacterBinding } from "./settings-storage";
 
 const CHARACTER_WORLDS_KEY = "ai_phone_character_worlds_v1";
 export const CHARACTER_WORLDS_UPDATED_EVENT = "character-worlds-updated";
@@ -117,22 +117,22 @@ function normalizeGroups(groups: CharacterWorldGroup[], characters: Character[])
                 userNodes?: CharacterWorldGroup["userNodes"];
             };
             if (!Array.isArray(rawGroup.userIdentityIds) || !rawGroup.userNodes) changed = true;
-            const userIdentityIds = Array.from(new Set(
-                (Array.isArray(rawGroup.userIdentityIds) ? rawGroup.userIdentityIds : [])
-                    .filter(identityId => validIdentityIds.has(identityId))
-            ));
-            const boundIdentityIds = members
-                .map(memberId => resolveUserIdentity(memberId)?.id)
-                .filter((identityId): identityId is string => Boolean(identityId));
-            const defaultIdentityId = resolveUserIdentity()?.id || identities[0]?.id;
-            const visibleIdentityIds = Array.from(new Set([
-                ...userIdentityIds,
-                ...boundIdentityIds,
-                ...(userIdentityIds.length === 0 && boundIdentityIds.length === 0 && defaultIdentityId ? [defaultIdentityId] : []),
-            ]));
-            const fallbackIdentityId = visibleIdentityIds[0] || defaultIdentityId;
+            // 只认显式绑定的身份：世界侧的名单 + 身份侧 worldIds 里写着这个世界的。
+            const storedIdentityIds = Array.isArray(rawGroup.userIdentityIds) ? rawGroup.userIdentityIds : [];
+            const identitySideIds = identities
+                .filter(identity => (identity.worldIds ?? []).includes(group.id))
+                .map(identity => identity.id);
+            const userIdentityIds = Array.from(new Set([
+                ...storedIdentityIds,
+                ...identitySideIds,
+            ].filter(identityId => validIdentityIds.has(identityId))));
+            if (userIdentityIds.length !== storedIdentityIds.length
+                || userIdentityIds.some(identityId => !storedIdentityIds.includes(identityId))) {
+                changed = true;
+            }
+            const fallbackIdentityId = userIdentityIds[0];
             const userNodes: CharacterWorldGroup["userNodes"] = {};
-            visibleIdentityIds.forEach((identityId, index) => {
+            userIdentityIds.forEach((identityId, index) => {
                 const stored = rawGroup.userNodes?.[identityId];
                 const legacy = index === 0 ? rawGroup.userNode : undefined;
                 const source = stored || legacy;
@@ -353,6 +353,90 @@ export function addUserIdentityToCharacterWorld(groupId: string, identityId: str
             updatedAt: now,
         };
     }));
+}
+
+/** 从世界移除一个身份节点（身份侧解绑时用）。 */
+export function removeUserIdentityFromCharacterWorld(groupId: string, identityId: string): void {
+    const now = new Date().toISOString();
+    saveCharacterWorldGroups(loadCharacterWorldGroups().map(group => {
+        if (group.id !== groupId || !group.userIdentityIds.includes(identityId)) return group;
+        const restNodes = { ...group.userNodes };
+        delete restNodes[identityId];
+        return {
+            ...group,
+            userIdentityIds: group.userIdentityIds.filter(id => id !== identityId),
+            userNodes: restNodes,
+            updatedAt: now,
+        };
+    }));
+}
+
+/** 身份侧保存「绑定的世界」：只同步有变化的世界，不动其它身份。 */
+export function syncUserIdentityWorlds(identityId: string, worldIds: string[]): void {
+    const wanted = new Set(worldIds.filter(Boolean));
+    const now = new Date().toISOString();
+    const boundGroups: CharacterWorldGroup[] = [];
+    const unboundGroups: CharacterWorldGroup[] = [];
+    saveCharacterWorldGroups(loadCharacterWorldGroups().map(group => {
+        const bound = group.userIdentityIds.includes(identityId);
+        const shouldBind = wanted.has(group.id);
+        const otherIdentities = group.userIdentityIds.filter(id => id !== identityId);
+        // 一个世界只挂一个身份时才自动带角色；多个身份时交给角色绑定自己决定。
+        if (shouldBind && otherIdentities.length === 0) boundGroups.push(group);
+        if (bound === shouldBind) return group;
+        if (shouldBind) {
+            const index = Object.keys(group.userNodes).length;
+            return {
+                ...group,
+                userIdentityIds: [...group.userIdentityIds, identityId],
+                userNodes: {
+                    ...group.userNodes,
+                    [identityId]: { canvasX: 70 + index * 150, canvasY: 90 + (index % 2) * 180, canvasRot: -3 + index * 2, canvasZIndex: 180 + index },
+                },
+                updatedAt: now,
+            };
+        }
+        if (otherIdentities.length === 0) unboundGroups.push(group);
+        const restNodes = { ...group.userNodes };
+        delete restNodes[identityId];
+        return {
+            ...group,
+            userIdentityIds: group.userIdentityIds.filter(id => id !== identityId),
+            userNodes: restNodes,
+            updatedAt: now,
+        };
+    }));
+    // 绑定了世界就顺带把这个世界的角色绑到这份身份上；解绑时只回退指向它的默认绑定。
+    for (const group of boundGroups) bindWorldCharactersToIdentity(group.memberIds, identityId, true);
+    for (const group of unboundGroups) bindWorldCharactersToIdentity(group.memberIds, identityId, false);
+}
+
+/**
+ * 世界 ↔ 身份联动：把世界里的角色批量绑到这份身份上（写角色默认身份）。
+ * unbind 为 false 时只清理原本指向这份身份的角色，不动其它绑定。
+ */
+function bindWorldCharactersToIdentity(characterIds: string[], identityId: string, bind: boolean): void {
+    if (characterIds.length === 0) return;
+    let config = loadBindingConfig();
+    let changed = false;
+    for (const characterId of characterIds) {
+        const binding = getCharacterBinding(config, characterId);
+        const current = binding.defaults.userIdentityId;
+        if (bind) {
+            if (current === identityId) continue;
+            config = setCharacterBinding(config, {
+                ...binding,
+                defaults: { ...binding.defaults, userIdentityId: identityId },
+            });
+            changed = true;
+            continue;
+        }
+        if (current !== identityId) continue;
+        const { userIdentityId: _removed, ...rest } = binding.defaults;
+        config = setCharacterBinding(config, { ...binding, defaults: rest });
+        changed = true;
+    }
+    if (changed) saveBindingConfig(config);
 }
 
 export function updateCharacterWorldUserNodePosition(groupId: string, identityId: string, canvasX: number, canvasY: number): void {

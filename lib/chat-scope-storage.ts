@@ -104,8 +104,17 @@ export function characterMatchesChatScope(characterId: string, scope = loadChatS
 
 export function groupMatchesChatScope(participantIds: string[] | undefined, scope = loadChatScope()): boolean {
     const ids = (participantIds || []).filter(Boolean);
-    if (!scope.chatAccountId && scope.userIdentityId && resolveBoundUserIdentityId(undefined, "group_chat") !== scope.userIdentityId) {
-        return false;
+    if (!scope.chatAccountId && scope.userIdentityId) {
+        // 群聊按成员绑定的身份判断；成员身份一致时用它，否则才回退到应用/全局默认。
+        const memberIdentityIds = new Set(
+            ids
+                .map(characterId => resolveBoundUserIdentityId(characterId, "group_chat"))
+                .filter((identityId): identityId is string => Boolean(identityId)),
+        );
+        const groupIdentityId = memberIdentityIds.size === 1
+            ? [...memberIdentityIds][0]
+            : resolveBoundUserIdentityId(undefined, "group_chat");
+        if (groupIdentityId !== scope.userIdentityId) return false;
     }
     if (scope.worldId) {
         if (ids.length === 0) return false;

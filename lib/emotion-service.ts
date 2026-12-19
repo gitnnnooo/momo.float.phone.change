@@ -9,6 +9,7 @@ import {
     createInitialEmotionState,
     explicitMakeup,
     hasReconciliationThisEpisode,
+    moodLabelFromAxes,
     moodTrendText,
     tickEmotionState,
     topDrives,
@@ -397,6 +398,8 @@ export function noteEmotionReply(params: {
     characterId: string;
     userText?: string;
     assistantText: string;
+    /** 这一轮的用户消息 id：删消息时用来回滚这条情绪。 */
+    messageId?: string;
 }): void {
     const { scopeId, characterId } = params;
     if (!characterId) return;
@@ -430,6 +433,7 @@ export function noteEmotionReply(params: {
                         at: now,
                         userText: userText.slice(-400),
                         assistantText: assistantText.slice(-600),
+                        messageId: params.messageId,
                     },
                 ].slice(-20),
                 updatedAt: now,
@@ -481,6 +485,74 @@ export function undoLastManualEmotionEvent(scopeId: string, characterId: string)
     };
     saveEmotionState(restored);
     return restored;
+}
+
+/**
+ * 删掉某条消息后，把那一轮互动造成的情绪回滚：
+ * 扣回驱力增量与情绪两根轴，移除对应的事件、浮标和还没判定的互动。
+ * 已经随时间回落掉的部分不再重复扣，所以只按记录下来的改动量做一次近似回退。
+ */
+export function revertEmotionForMessage(
+    scopeId: string,
+    characterId: string,
+    messageId: string,
+): EmotionState | null {
+    if (!characterId || !messageId) return null;
+    const existing = loadEmotionState(scopeId || SOLO_EMOTION_SCOPE, characterId);
+    if (!existing) return null;
+    const hitEvents = existing.events.filter(event => event.messageId === messageId);
+    const hitPending = existing.pending.some(item => item.messageId === messageId);
+    const hitMarkers = (existing.markers ?? []).some(marker => marker.messageId === messageId);
+    if (hitEvents.length === 0 && !hitPending && !hitMarkers) return null;
+
+    const now = Date.now();
+    const state = tickEmotionWithRelationship(
+        { ...existing, temperament: getEmotionTemperament(characterId) },
+        now,
+    );
+    const clampUnit = (value: number) => Math.min(100, Math.max(0, value));
+
+    const drives = {} as Record<DriveId, DriveState>;
+    for (const id of DRIVE_IDS) drives[id] = { ...state.drives[id] };
+    let valenceDelta = 0;
+    let arousalDelta = 0;
+    let intensityDelta = 0;
+    for (const event of hitEvents) {
+        for (const [id, delta] of Object.entries(event.deltas ?? {}) as [DriveId, number][]) {
+            const drive = drives[id];
+            if (!drive) continue;
+            drive.value = clampUnit(drive.value - delta);
+            drive.delta2h = (drive.delta2h ?? 0) - delta;
+            drive.lastChangeAt = now;
+        }
+        valenceDelta += event.moodDeltas?.valence ?? 0;
+        arousalDelta += event.moodDeltas?.arousal ?? 0;
+        intensityDelta += event.moodDeltas?.intensity ?? 0;
+    }
+
+    const valence = clampUnit(state.mood.valence - valenceDelta);
+    const arousal = clampUnit(state.mood.arousal - arousalDelta);
+    const intensity = clampUnit(state.mood.intensity - intensityDelta);
+    const next: EmotionState = {
+        ...state,
+        drives,
+        mood: {
+            ...state.mood,
+            valence,
+            arousal,
+            intensity,
+            // 有起因词时保留原词；否则让底子词跟着回退后的两根轴重新落一次
+            label: state.mood.cause?.trim() ? state.mood.label : moodLabelFromAxes(valence, arousal),
+            trend: "flat",
+            updatedAt: now,
+        },
+        events: state.events.filter(event => event.messageId !== messageId),
+        markers: (state.markers ?? []).filter(marker => marker.messageId !== messageId),
+        pending: state.pending.filter(item => item.messageId !== messageId),
+        updatedAt: now,
+    };
+    saveEmotionState(next);
+    return next;
 }
 
 /** 异步判定：每轮回复都会触发一次，失败就留在队列里等下一轮。 */
@@ -544,10 +616,12 @@ async function runPendingClassification(snapshot: EmotionState): Promise<void> {
             now: Date.now(),
             summary: response.result.summary,
             effectScale,
+            // 这一批判定对应的是最后那一轮互动，回滚时按它的消息 id 找
+            messageId: batch[batch.length - 1]?.messageId,
         });
         if (empathyDay) next = { ...next, empathyDay };
         const mood = response.result.mood;
-        if (mood) next = applyEmotionTag(next, mood, Date.now());
+        if (mood) next = applyEmotionTag(next, mood, Date.now(), undefined, batch[batch.length - 1]?.messageId);
         next = {
             ...next,
             pending: next.pending.filter(item => !batchIds.has(item.id)),

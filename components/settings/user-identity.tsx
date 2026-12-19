@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useContext } from "react";
 import { Plus, User, Trash2, FileEdit, AlertCircle } from "lucide-react";
 import { SettingsContext } from "../phone-settings-app";
 import { loadUserIdentities, saveUserIdentities } from "@/lib/settings-storage";
+import { syncUserIdentityWorlds } from "@/lib/character-world-storage";
 import { ConfirmDialog } from "@/components/ui/modal";
 import {
     createEmptyUserIdentity,
@@ -79,6 +80,8 @@ export function UserIdentitySettings() {
 
     const updateIdentity = (id: string, updates: Partial<UserIdentity>) => {
         setIdentities(identities.map(i => i.id === id ? { ...i, ...updates } : i));
+        // 改了「绑定的世界」就同步到世界画布：加进新世界，从取消的世界里移除。
+        if (updates.worldIds) syncUserIdentityWorlds(id, updates.worldIds);
     };
 
     const removeIdentity = (id: string) => {

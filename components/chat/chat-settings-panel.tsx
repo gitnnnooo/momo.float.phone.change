@@ -49,8 +49,8 @@ import { triggerDeleteFriendReaction } from "@/lib/friend-request-engine";
 import { loadCharacters, saveCharacters } from "@/lib/character-storage";
 import { isAgentComputerConfigured } from "@/lib/agent-computer";
 import { CharacterComputerPage } from "./character-computer-page";
-import { resolveUserIdentity, loadApiConfigs, loadBindingConfig, loadPresets, resolveBinding } from "@/lib/settings-storage";
-import { resolveChatAccountUserIdentity } from "@/lib/chat-scope-storage";
+import { loadApiConfigs, loadBindingConfig, loadPresets, resolveBinding } from "@/lib/settings-storage";
+import { resolveChatAccountUserIdentity, resolveChatScopeUserIdentity } from "@/lib/chat-scope-storage";
 import { removeChatAltAccountFriend } from "@/lib/chat-alt-account-storage";
 import { sendLLMRequest } from "@/lib/chat-engine";
 import { clearStatusRegionConfig, getStatusRegionConfig, hasOwnStatusRegionConfig, saveStatusRegionConfig, presetSupportsStatusRegion, isCustomStatusRegionActive, STATUS_REGION_SCHEME_TARGET, STATUS_REGION_UPDATED_EVENT, type StatusRegionConfig } from "@/lib/chat-status-region";
@@ -637,8 +637,9 @@ export function ChatSettingsPanel({
     const groupChars = session.isGroup
         ? (session.participantIds || []).map(id => characters.find(c => c.id === id)).filter(Boolean)
         : [];
+    // 群聊里的「我」跟当前面具走（没选面具才回退到应用/全局默认身份）
     const userIdentity = session.isGroup
-        ? resolveUserIdentity(undefined, "group_chat")
+        ? resolveChatScopeUserIdentity(undefined, "group_chat")
         : resolveChatAccountUserIdentity(session.chatAccountId, session.contactId, "chat");
     const effectiveUserAvatar = resolveChatUserAvatar(session, userIdentity?.avatarUrl);
     const [notifyAvatarChange, setNotifyAvatarChange] = useState(session.notifyCharacterOnUserAvatarChange !== false);

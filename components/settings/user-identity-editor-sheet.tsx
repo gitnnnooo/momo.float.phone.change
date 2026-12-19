@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Camera, Check, Link, User, X } from "lucide-react";
 import { Input } from "@/components/ui/form";
 import { AvatarCropDialog } from "@/components/ui/avatar-crop-dialog";
+import { loadCharacterWorldGroups, syncUserIdentityWorlds } from "@/lib/character-world-storage";
 
 export type UserIdentity = {
     id: string;
@@ -14,6 +15,8 @@ export type UserIdentity = {
     age: string;
     occupation: string;
     customSettings: string;
+    /** 绑定的世界：可多个；绑定后这份身份会出现在对应世界的画布上。 */
+    worldIds?: string[];
 };
 
 export function createEmptyUserIdentity(): UserIdentity {
@@ -25,6 +28,7 @@ export function createEmptyUserIdentity(): UserIdentity {
         age: "",
         occupation: "",
         customSettings: "",
+        worldIds: [],
     };
 }
 
@@ -51,6 +55,26 @@ export function UserIdentityEditorSheet({
     onConfirm: () => void;
 }) {
     const [cropSrc, setCropSrc] = useState<string | null>(null);
+    const worlds = loadCharacterWorldGroups();
+    // 身份卡上的记录 + 世界画布上已有的成员，取并集，避免把画布上加过的身份误取消。
+    const boundWorldIds = Array.from(new Set([
+        ...(identity.worldIds ?? []),
+        ...worlds.filter(world => world.userIdentityIds.includes(identity.id)).map(world => world.id),
+    ]));
+
+    // 打开时补一次：已绑定的世界，其角色应当和这份身份绑定（旧数据也补齐）。
+    useEffect(() => {
+        syncUserIdentityWorlds(identity.id, boundWorldIds);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    /** 勾选/取消一个世界；一次改一个，立刻回写。 */
+    const toggleWorld = (worldId: string) => {
+        const next = boundWorldIds.includes(worldId)
+            ? boundWorldIds.filter(id => id !== worldId)
+            : [...boundWorldIds, worldId];
+        onChange({ worldIds: next });
+    };
 
     return (
         <>
@@ -153,6 +177,28 @@ export function UserIdentityEditorSheet({
                     <div className="flex flex-col gap-1">
                         <label className="menu-desc ml-1">自定义设定 (Custom Settings)</label>
                         <textarea value={identity.customSettings} onChange={(event) => onChange({ customSettings: event.target.value })} placeholder="更深度的性格爱好描述，对话的特殊要求等..." rows={4} className="ui-textarea" />
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                        <label className="menu-desc ml-1">绑定世界 (Worlds)</label>
+                        {worlds.length === 0 ? (
+                            <div className="menu-desc ml-1">还没有世界。先去角色画布建一个世界，再回来绑定。</div>
+                        ) : (
+                            <div className="ui-chip-group">
+                                {worlds.map(world => (
+                                    <button
+                                        key={world.id}
+                                        type="button"
+                                        className="ui-chip"
+                                        data-selected={boundWorldIds.includes(world.id) || undefined}
+                                        onClick={() => toggleWorld(world.id)}
+                                    >
+                                        {world.name}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                        <div className="menu-desc ml-1">可多选；绑定的世界会把这份身份加进该世界的画布。</div>
                     </div>
                 </div>
             </div>

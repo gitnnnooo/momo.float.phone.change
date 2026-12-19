@@ -3,8 +3,7 @@
 import { StoryAutomationSettings } from "./story-automation-settings";
 import { ReversePhoneLayer } from "@/components/checkphone/reverse-phone-layer";
 import { useEffect, useId, useRef, useState } from "react";
-import { BellRing, ChevronRight, Code, Image as ImageIcon, LayoutPanelTop, ListOrdered, Moon, Play, RotateCcw, Sparkles, User, X } from "lucide-react";
-import { openChatAppearance } from "@/lib/chat-appearance";
+import { BellRing, ChevronRight, Code, Image as ImageIcon, LayoutPanelTop, ListOrdered, Play, RotateCcw, Sparkles, User, X } from "lucide-react";
 import { PageShell } from "@/components/ui/page-shell";
 import CSSSchemeBar from "@/components/ui/css-scheme-picker";
 import { normalizeChineseThinkingPromptLength } from "@/lib/chinese-thinking-prompt";
@@ -494,22 +493,6 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
                 <div className="px-4 pb-2 ts-12 text-[var(--c-text)] opacity-65">单独会话设置优先于这里；这里只改变聊天室，不会修改主页用户资料。状态栏仍仅用于私聊。</div>
                 <div className="menu-group">
                     <button className="menu-item" onClick={()=>setStoryAutomationOpen(true)}><Sparkles size={20}/><div className="menu-label-group"><span className="menu-label">自动进入剧情 · 全局设置</span><span className="menu-desc">允许角色主动带入、检测已见面、低中高强度</span></div><ChevronRight size={16}/></button>
-                    <div className="menu-item">
-                        <Moon size={20} className="text-[var(--c-icon)]" />
-                        <div className="menu-label-group">
-                            <span className="menu-label">日夜间模式</span>
-                            <span className="menu-desc">切换消息 App 日间与夜间深色主题外观</span>
-                        </div>
-                        <div className="menu-right">
-                            <button
-                                type="button"
-                                className="ui-btn ui-btn-ghost h-8 px-3 text-xs"
-                                onClick={openChatAppearance}
-                            >
-                                切换日夜模式
-                            </button>
-                        </div>
-                    </div>
                     <div className="menu-item">
                         <Play size={20} className="text-[var(--c-icon)]" />
                         <div className="menu-label-group"><span className="menu-label">剧情入口</span><span className="menu-desc">用剧情作为线下模式；旧线下记录进入时可选择迁移方式</span></div>
