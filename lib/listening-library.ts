@@ -4,7 +4,22 @@ import type { MusicTrack } from "./music-storage";
 const KEY = "listening-library-v1";
 registerKvMigration(KEY);
 export const LISTENING_LIBRARY_EVENT = "listening-library-updated";
-export type SharedListeningSong = { id: string; title: string; artist: string; source: "local" | "netease"; coverUrl?: string; addedBy: string; addedAt: number };
+export type SharedListeningSong = {
+    id: string;
+    title: string;
+    artist: string;
+    /** local=本地曲库，netease=网易云，asmr=ASMR.one 音声，otome=Otome 音声。 */
+    source: "local" | "netease" | "asmr" | "otome";
+    coverUrl?: string;
+    /** 在线音源直链（ASMR.one / Otome 都走本地代理），播放时直接用。 */
+    streamUrl?: string;
+    /** HLS 音源的起播位置（秒）：Otome 同一作品各章节共用一条流。 */
+    streamStart?: number;
+    /** 在线音源字幕地址，播放时自动转成歌词。 */
+    subtitleUrl?: string;
+    addedBy: string;
+    addedAt: number;
+};
 export type SharedListeningPlaylist = { id: string; sessionId: string; name: string; songs: SharedListeningSong[]; updatedBy: string; updatedAt: number };
 type RankFact = { eventId: string; sessionId: string; characterId: string; text: string; at: number };
 export type ListeningLibrary = { version: 1; totals: Record<string, number>; playlists: SharedListeningPlaylist[]; sampled: string[]; facts: RankFact[]; history: { roomId: string; sessionId: string; characterIds: string[]; endedAt: number }[] };
@@ -98,7 +113,27 @@ export function editListeningPlaylist(sessionId: string, playlistId: string, act
 }
 
 export function songForListeningLibrary(track: MusicTrack, actorId: string): SharedListeningSong {
-    return { coverUrl: track.coverUrl?.startsWith("blob:") ? undefined : track.coverUrl, id: track.id, title: track.title, artist: track.artist, source: /^(netease|ncm)[_:-]/.test(track.id) ? "netease" : "local", addedBy: actorId, addedAt: Date.now() };
+    const source: SharedListeningSong["source"] = /^(netease|ncm)[_:-]/.test(track.id)
+        ? "netease"
+        : /^asmr[_:]/.test(track.id) || (!!track.streamUrl && track.streamUrl.includes("/api/music/asmr/"))
+            ? "asmr"
+            : /^otome[_:]/.test(track.id) || (!!track.streamUrl && track.streamUrl.includes("/api/music/otome/"))
+                ? "otome"
+                : "local";
+    // 两种音源都靠 streamUrl 播放；otome 还需要章节起点
+    const online = source === "asmr" || source === "otome";
+    return {
+        coverUrl: track.coverUrl?.startsWith("blob:") ? undefined : track.coverUrl,
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        source,
+        streamUrl: online ? track.streamUrl : undefined,
+        streamStart: source === "otome" ? track.streamStart : undefined,
+        subtitleUrl: source === "asmr" ? track.subtitleUrl : undefined,
+        addedBy: actorId,
+        addedAt: Date.now(),
+    };
 }
 
 export function deleteListeningPlaylist(sessionId: string, playlistId: string) {

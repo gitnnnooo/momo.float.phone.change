@@ -12,9 +12,23 @@ export async function activateListeningSong(song: SharedListeningSong, action: "
         else bridge.resume();
         return;
     }
+    if (song.source !== "local" && !song.streamUrl) {
+        throw new Error("这条在线音源缺少播放地址，请回到对应页面重新点一次");
+    }
     const track: MusicTrack | undefined = song.source === "local"
         ? (await loadAllTracks()).find(item => item.id === song.id)
-        : { id: song.id, title: song.title, artist: song.artist, coverUrl: song.coverUrl, duration: 0, liked: false, addedAt: new Date().toISOString() };
+        : {
+            id: song.id,
+            title: song.title,
+            artist: song.artist,
+            coverUrl: song.coverUrl,
+            duration: 0,
+            liked: false,
+            addedAt: new Date().toISOString(),
+            streamUrl: song.streamUrl,
+            streamStart: song.streamStart,
+            subtitleUrl: song.subtitleUrl,
+        };
     if (getMusicControlBridge() !== bridge) return;
     if (!track) throw new Error("本地歌曲已移除，请重新导入");
     const result = await bridge.playTrack(track);

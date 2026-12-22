@@ -762,10 +762,16 @@ export default function MusicPlayer() {
                 <div className="music-queue-overlay" onClick={() => setShowQueue(false)}>
                     <div className="music-queue-drawer" onClick={e => e.stopPropagation()}>
                         <div className="music-queue-header">
-                            <span>播放列表</span>
-                            <span className="music-queue-count">{player.queue.length}首</span>
-                            <button className="music-playlist-picker-close" onClick={() => setShowQueue(false)}>
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+                            <div className="music-queue-heading">
+                                <span>播放列表</span>
+                                <span className="music-queue-count">{player.queue.length}首</span>
+                            </div>
+                            <button
+                                className="music-queue-clear"
+                                disabled={player.queue.length === 0}
+                                onClick={() => { player.stop(); player.setQueue([]); setShowQueue(false); }}
+                            >
+                                清除
                             </button>
                         </div>
                         <div className="music-queue-list">

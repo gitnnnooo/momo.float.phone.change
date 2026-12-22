@@ -76,6 +76,7 @@ import { OPEN_LISTENING_MUSIC_EVENT } from "@/lib/listen-together";
 import { clearChatOfflineDraft, clearChatOnlineDraft, loadChatOfflineDraft, loadChatOnlineDraft, saveChatOfflineDraft, saveChatOnlineDraft } from "@/lib/chat-draft-storage";
 import { applyDisplayRegex, applyEditRegex } from "@/lib/llm-prompt-assembler";
 import { scheduleFollowUp, cancelFollowUp, cancelBackgroundGeneration, isBackgroundReplyGenerating } from "@/lib/follow-up-service";
+import { beginChatGeneration, clearChatGenerationPreview, finishChatGeneration, getChatGenerationSnapshot, subscribeChatGeneration, updateChatGenerationPreview } from "@/lib/chat-generation-service";
 import { useKeyboardDismissAutoSend } from "@/components/chat/use-keyboard-dismiss-auto-send";
 import { cancelBailoutKey } from "@/lib/push-bailout-client";
 import { PENDING_REPLY_PREFIX } from "@/lib/friend-request-engine";
@@ -2543,6 +2544,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const scrollRef = useRef<HTMLDivElement>(null);
     const mountedRef = useRef(true);
     const isGeneratingRef = useRef(false);
+    // 本轮生成是否由当前这个组件实例发起（用于区分「自己收尾」与「接续别人的生成」）
+    const generationOwnerRef = useRef(false);
     const visibleMessagesRef = useRef<ChatMessage[]>([]);
     const hasMoreRef = useRef(false);
     const offlineGenerationInputRef = useRef("");
@@ -2791,6 +2794,23 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         };
         window.addEventListener(CHAT_BG_COMPLETE, handler);
         return () => window.removeEventListener(CHAT_BG_COMPLETE, handler);
+    }, [session.id, syncMessagesFromStorage]);
+
+    // --- 常驻生成服务（单聊）：组件被卸载时生成仍在跑，回来靠它续上预览与「正在输入」 ---
+    useEffect(() => {
+        return subscribeChatGeneration(session.id, snapshot => {
+            if (snapshot.running) {
+                setStreamPreview(snapshot.preview);
+                return;
+            }
+            // 自己发起的那一轮，收尾流程已经刷新过界面，这里不重复打扰
+            if (generationOwnerRef.current) return;
+            setStreamPreview(null);
+            syncMessagesFromStorage();
+            isGeneratingRef.current = false;
+            setIsGenerating(false);
+            clearGenerationLock(session.id);
+        });
     }, [session.id, syncMessagesFromStorage]);
 
 
@@ -3050,7 +3070,11 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
 
         // If a background generation is still in progress, show loading indicator.
         // Old or expired locks are cleared so the room cannot stay frozen forever.
-        if (hasActiveGenerationLock(session.id)) {
+        // 生成也可能是在本组件卸载期间跑的：先问常驻服务要运行状态与流式预览，
+        // 让「正在输入」和已经生成的部分文案在重新进入时立刻续上。
+        const generationSnapshot = getChatGenerationSnapshot(session.id);
+        if (generationSnapshot.preview) setStreamPreview(generationSnapshot.preview);
+        if (generationSnapshot.running || hasActiveGenerationLock(session.id)) {
             isGeneratingRef.current = true;
             setIsGenerating(true);
         } else {
@@ -4665,6 +4689,11 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         isGeneratingRef.current = true;
         setIsGenerating(true);
         setGenerationLock(session.id);
+        // 单聊：把「生成中 + 流式预览」挂到常驻服务上，聊天室被卸载也不丢
+        if (!session.isGroup) {
+            generationOwnerRef.current = true;
+            beginChatGeneration(session.id);
+        }
 
         try {
             // 先让输入区与生成状态完成绘制，再开始本地上下文装配。
@@ -4755,7 +4784,10 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             streamParseFrameRef.current = window.requestAnimationFrame(() => {
                                 streamParseFrameRef.current = 0;
                                 if (!isCurrentGeneration()) return;
-                                setStreamPreview({ texts: splitStreamPreviewSegments(cleanStreamText(stripForcedStoryPreview(streamAccumRef.current), { stripXmlTags: streamPreviewTagConfig.online, stripLiterals: streamPreviewTagConfig.stripTexts })) });
+                                const preview = { texts: splitStreamPreviewSegments(cleanStreamText(stripForcedStoryPreview(streamAccumRef.current), { stripXmlTags: streamPreviewTagConfig.online, stripLiterals: streamPreviewTagConfig.stripTexts })) };
+                                // 同步到常驻服务：聊天室被卸载后重新进入能直接续上这段预览
+                                updateChatGenerationPreview(session.id, preview);
+                                setStreamPreview(preview);
                             });
                         },
                         onTextPart: () => {
@@ -4764,6 +4796,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                 streamParseFrameRef.current = 0;
                             }
                             streamAccumRef.current = "";
+                            clearChatGenerationPreview(session.id);
                             setStreamPreview(null);
                         },
                     },
@@ -4789,6 +4822,12 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 isGeneratingRef.current = false;
                 setIsGenerating(false);
                 clearGenerationLock(session.id);
+                if (!session.isGroup) {
+                    // 常驻服务收尾：即使聊天室已经卸载，也会广播完成，重新进入即可补齐落库内容
+                    setStreamPreview(null);
+                    finishChatGeneration(session.id);
+                    generationOwnerRef.current = false;
+                }
                 if (!mountedRef.current) {
                     window.dispatchEvent(new CustomEvent(CHAT_BG_COMPLETE, { detail: { sessionId: session.id } }));
                 }
@@ -4798,6 +4837,11 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 isGeneratingRef.current = false;
                 setIsGenerating(false);
                 clearGenerationLock(session.id);
+                if (!session.isGroup) {
+                    setStreamPreview(null);
+                    finishChatGeneration(session.id);
+                    generationOwnerRef.current = false;
+                }
             }
         }
 
@@ -5043,6 +5087,11 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setGenerationLock(session.id);
         streamAccumRef.current = "";
         setStreamPreview(null);
+        // 单聊：把「生成中 + 流式预览」挂到常驻服务上，聊天室被卸载也不丢
+        if (!session.isGroup) {
+            generationOwnerRef.current = true;
+            beginChatGeneration(session.id);
+        }
         try {
             let latestMessages = loadChatMessages(session.id);
             const latestSession = loadChatSessions().find((item) => item.id === session.id);
@@ -5262,7 +5311,10 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                         streamParseFrameRef.current = window.requestAnimationFrame(() => {
                             streamParseFrameRef.current = 0;
                             if (!isCurrentGeneration()) return;
-                            setStreamPreview({ texts: splitStreamPreviewSegments(cleanStreamText(stripForcedStoryPreview(streamAccumRef.current), { stripXmlTags: streamPreviewTagConfig.online, stripLiterals: streamPreviewTagConfig.stripTexts })) });
+                            const preview = { texts: splitStreamPreviewSegments(cleanStreamText(stripForcedStoryPreview(streamAccumRef.current), { stripXmlTags: streamPreviewTagConfig.online, stripLiterals: streamPreviewTagConfig.stripTexts })) };
+                            // 同步到常驻服务：聊天室被卸载后重新进入能直接续上这段预览
+                            updateChatGenerationPreview(session.id, preview);
+                            setStreamPreview(preview);
                         });
                     },
                     onTextPart: async (text, _senderInfo, options) => {
@@ -5274,6 +5326,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             streamParseFrameRef.current = 0;
                         }
                         streamAccumRef.current = "";
+                        clearChatGenerationPreview(session.id);
                         setStreamPreview(null);
                         if (text.trim()) {
                             const reasoningText = pendingReasoning;
@@ -5366,6 +5419,12 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 isGeneratingRef.current = false;
                 setIsGenerating(false);
                 clearGenerationLock(session.id);
+                if (!session.isGroup) {
+                    // 常驻服务收尾：即使聊天室已经卸载，也会广播完成，重新进入即可补齐落库内容
+                    setStreamPreview(null);
+                    finishChatGeneration(session.id);
+                    generationOwnerRef.current = false;
+                }
                 if (!mountedRef.current) {
                     window.dispatchEvent(new CustomEvent(CHAT_BG_COMPLETE, { detail: { sessionId: session.id } }));
                 }
@@ -5389,6 +5448,11 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 isGeneratingRef.current = false;
                 setIsGenerating(false);
                 clearGenerationLock(session.id);
+                if (!session.isGroup) {
+                    setStreamPreview(null);
+                    finishChatGeneration(session.id);
+                    generationOwnerRef.current = false;
+                }
             }
         }
         if (shouldRunDeclineReply) await triggerReply();

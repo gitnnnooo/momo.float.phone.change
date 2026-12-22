@@ -14,6 +14,12 @@ export type MusicTrack = {
     liked: boolean;
     addedAt: string;         // ISO timestamp
     lastPlayedAt?: string;   // ISO timestamp
+    /** 在线音源（如 ASMR.one）的直链，播放队列里轮到时直接用。 */
+    streamUrl?: string;
+    /** 在线音源是 HLS 时，从这个位置开始播（秒）：Otome 的章节共用一条流。 */
+    streamStart?: number;
+    /** 在线音源的字幕地址，播放时自动取来当歌词。 */
+    subtitleUrl?: string;
 };
 
 // ── IndexedDB Setup ──

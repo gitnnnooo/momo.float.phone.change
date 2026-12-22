@@ -33,11 +33,13 @@ import {
 } from "@/lib/music-bg";
 import ListeningLibrary from "./listening-library";
 import { ListeningChatPicker } from "./listening-chat-picker";
+import { AsmrPage } from "./asmr-page";
+import { OtomePage } from "./otome-page";
 import { LISTEN_TOGETHER_REQUEST_EVENT, setPendingListenTogether, requestListenTogether, neteaseSongToMusicTrack } from "@/lib/listening-play-scope";
 import { inviteListeningRoom, requestListeningReply } from "@/lib/listen-together";
 import { pushChatMessage, type ChatSession } from "@/lib/chat-storage";
 import type { Character } from "@/lib/character-types";
-import { ChevronLeft, ChevronRight, Settings, Headphones, Search, Music, Sun, Moon, Monitor } from "lucide-react";
+import { ChevronLeft, ChevronRight, Settings, Headphones, Search, Music, Mic2, Radio, Sun, Moon, Monitor } from "lucide-react";
 import {
     loadMusicThemeMode, saveMusicThemeMode, resolveMusicTheme,
     MUSIC_THEME_EVENT, type MusicThemeMode, type ResolvedMusicTheme,
@@ -46,7 +48,7 @@ import privateStyles from "./music-private.module.css";
 import { MUSIC_HOME_EVENT, consumeMusicHomeRequest } from "@/lib/music-navigation";
 
 type Props = { onClose: () => void; headerAccessory?: ReactNode; initialTogether?: boolean; listeningSessionId?: string };
-type TabId = "recommend" | "mine" | "search" | "local" | "together";
+type TabId = "recommend" | "mine" | "search" | "local" | "together" | "asmr" | "otome";
 
 export default function MusicApp({ onClose, headerAccessory, initialTogether = false, listeningSessionId }: Props) {
     const [tracks, setTracks] = useState<MusicTrack[]>([]);
@@ -70,6 +72,9 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
     const [themeMode, setThemeMode] = useState<MusicThemeMode>(() => loadMusicThemeMode());
     const [resolvedTheme, setResolvedTheme] = useState<ResolvedMusicTheme>(() => resolveMusicTheme(loadMusicThemeMode()));
     const player = useMusicControls();
+    // 播放小窗常驻：没有正在播的曲目时（刚进 APP、上次会话恢复）用播放列表第一首兜底，
+    // 保证小窗一直显示，点播放就能从这首开始
+    const nowBarTrack = player.currentTrack ?? player.queue[0] ?? null;
 
     useEffect(() => {
         const handleBgChange = () => setBgCfg(loadMusicBg());
@@ -280,6 +285,14 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
         if (fileInputRef.current) fileInputRef.current.value = "";
     };
 
+    /** 把曲目并进播放列表：只追加列表里还没有的，绝不替换用户已经排好的列表 */
+    const appendTracksToQueue = (tracks: MusicTrack[]) => {
+        const existing = new Set(player.queue.map(t => t.id));
+        const missing = tracks.filter(t => t.id && !existing.has(t.id));
+        if (missing.length === 0) return;
+        player.setQueue([...player.queue, ...missing]);
+    };
+
     const handlePlay = (track: MusicTrack) => {
         // Add this single track to front of queue (if not already in it)
         if (!player.queue.some(t => t.id === track.id)) {
@@ -396,7 +409,7 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
             data-theme={resolvedTheme}
             data-music-theme={resolvedTheme}
             style={appBgStyle(bgCfg, resolvedTheme)}
-            {...(player.currentTrack ? { "data-nowbar": "" } : {})}
+            {...(nowBarTrack ? { "data-nowbar": "" } : {})}
         >
             {customCss && <SessionCustomCSS css={customCss} scope=".music-app" />}
             {musicToast && (
@@ -433,7 +446,7 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
                     </button>
                 </div>
                 <div className="music-header-title">
-                    {dailyView ? "每日推荐" : activePlaylist && tab === "recommend" ? "歌单详情" : tab === "recommend" ? "发现" : tab === "search" ? "搜索" : tab === "mine" ? "我的" : tab === "together" ? "一起听" : "本地音乐"}
+                    {dailyView ? "每日推荐" : activePlaylist && tab === "recommend" ? "歌单详情" : tab === "recommend" ? "发现" : tab === "search" ? "搜索" : tab === "mine" ? "我的" : tab === "together" ? "一起听" : tab === "asmr" ? "ASMR" : tab === "otome" ? "Otome" : "本地音乐"}
                 </div>
                 <div className="music-header-right">
                     <button className="music-header-action" onClick={() => setShowSettings(true)} title="设置" aria-label="设置">
@@ -443,6 +456,35 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
             </div>
 
             {/* Tab content */}
+            {tab === "asmr" && (
+                <AsmrPage
+                    onPlayWork={(queue, index) => {
+                        if (queue.length === 0) return;
+                        // 点某一首：整部作品的曲目并入播放列表，不替换已有列表
+                        appendTracksToQueue(queue);
+                        // 必须走 playTrack：loadAndPlay 里才会顺带取 .vtt 字幕转成歌词
+                        player.playTrack(queue[index]);
+                    }}
+                />
+            )}
+            {tab === "otome" && (
+                <OtomePage
+                    onPlayWork={(queue, index) => {
+                        if (queue.length === 0) return;
+                        const track = queue[index];
+                        // 点某一部作品：先把这条音频并进播放列表，不替换已有列表
+                        appendTracksToQueue(queue);
+                        // Otome 一部作品只有一条音频：已在播时再点，直接从开头续播，不重复拉流
+                        if (player.currentTrack?.id === track.id) {
+                            player.seek(track.streamStart ?? 0);
+                            player.resume();
+                            return;
+                        }
+                        // Otome 是 HLS，必须交给播放器的 loadAndPlay 走 hls.js 分支
+                        player.playTrack(track);
+                    }}
+                />
+            )}
             {tab === "together" && <ListeningLibrary heroActions={headerAccessory} heroSessionId={listeningSessionId} />}
             {tab === "recommend" && hasNetease && (dailyView ? (
                 <DailySongsPage
@@ -547,11 +589,12 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
 
             {/* Bottom dock: mini player + tab bar share one glass slab */}
             <div className="music-bottom-dock">
-            {player.currentTrack && (
-                <div className="music-now-bar" onClick={player.openFullPlayer}>
+            {/* 小窗常驻：有当前曲目就一直显示，暂停/停止也不收起；没有当前曲目时显示列表第一首 */}
+            {nowBarTrack && (
+                <div className="music-now-bar" onClick={() => { if (player.currentTrack) player.openFullPlayer(); else player.playTrack(nowBarTrack); }}>
                     <div className="music-now-bar-cover" {...(player.isPlaying ? { "data-playing": "" } : {})}>
-                        {player.currentTrack.coverUrl ? (
-                            <img src={player.currentTrack.coverUrl} alt="" />
+                        {nowBarTrack.coverUrl ? (
+                            <img src={nowBarTrack.coverUrl} alt="" />
                         ) : (
                             <div className="music-now-bar-cover-placeholder">
                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--c-music-accent)" strokeWidth="1.2">
@@ -561,14 +604,14 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
                         )}
                     </div>
                     <div className="music-now-bar-info">
-                        <div className="music-now-bar-title">{player.currentTrack.title}</div>
-                        <div className="music-now-bar-artist">{player.currentTrack.artist}</div>
+                        <div className="music-now-bar-title">{nowBarTrack.title}</div>
+                        <div className="music-now-bar-artist">{nowBarTrack.artist}</div>
                     </div>
                     <div className="music-now-bar-controls">
                         <button className="music-now-bar-btn" onClick={(e) => { e.stopPropagation(); player.prev(); }}>
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" /></svg>
                         </button>
-                        <button className="music-now-bar-btn" onClick={(e) => { e.stopPropagation(); player.togglePlay(); }}>
+                        <button className="music-now-bar-btn" onClick={(e) => { e.stopPropagation(); if (player.currentTrack) player.togglePlay(); else player.playTrack(nowBarTrack); }}>
                             {player.isPlaying ? (
                                 <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zm8 0h4v16h-4z" /></svg>
                             ) : (
@@ -583,8 +626,8 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
             )}
 
             {/* Three primary destinations; search and local remain child pages. */}
-            <nav className={"music-tabbar " + privateStyles.dockGlass} aria-label="音乐导航" data-selection={tab === "together" ? "1" : tab === "mine" || tab === "local" ? "2" : "0"}>
-                {([{ id: "recommend", name: "发现", icon: <Search size={20} /> }, { id: "together", name: "一起听", icon: <Headphones size={20} /> }, { id: "mine", name: "我的", icon: <Music size={20} /> }] as const).map(item => (
+            <nav className={"music-tabbar " + privateStyles.dockGlass} aria-label="音乐导航" data-selection={tab === "asmr" ? "1" : tab === "otome" ? "2" : tab === "together" ? "3" : tab === "mine" || tab === "local" ? "4" : "0"}>
+                {([{ id: "recommend", name: "发现", icon: <Search size={20} /> }, { id: "asmr", name: "ASMR", icon: <Mic2 size={20} /> }, { id: "otome", name: "Otome", icon: <Radio size={20} /> }, { id: "together", name: "一起听", icon: <Headphones size={20} /> }, { id: "mine", name: "我的", icon: <Music size={20} /> }] as const).map(item => (
                     <button key={item.id} className="music-tabbar-item" aria-current={(tab === item.id || (item.id === "recommend" && tab === "search") || (item.id === "mine" && tab === "local")) ? "page" : undefined}
                         {...((tab === item.id || (item.id === "recommend" && tab === "search") || (item.id === "mine" && tab === "local")) ? { "data-active": "" } : {})}
                         onClick={() => { setTab(item.id); setActivePlaylist(null); setDailyView(null); }}>{item.icon}<span>{item.name}</span></button>

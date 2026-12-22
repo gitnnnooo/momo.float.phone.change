@@ -5,11 +5,12 @@ import { createContext, useContext, useState, useRef, useCallback, useEffect, us
 import type { MusicTrack } from "./music-storage";
 import { getAudioBlob, markTrackPlayed } from "./music-storage";
 import { findPlayableMatch, getNeteaseLyrics, getNeteaseLyricData, getNeteasePlayUrl, getNeteasePlayInfo, getNeteaseSongDetail } from "./music-service";
-import { kvGet, kvSet, registerKvMigration } from "./kv-db";
+import { isKvHydrated, kvGet, kvRemove, kvSet, registerKvMigration } from "./kv-db";
 import { registerMusicControlBridge } from "./music-control-bridge";
 import { getListeningPlayScope, clearListeningPlayScope, type ListeningPlayScope } from "./listening-play-scope";
 import { getListeningRoom, leaveListeningRoom } from "./listen-together";
 import { pushChatMessage } from "./chat-storage";
+import { loadAsmrSubtitle } from "./asmr-service";
 
 /** 一起听的播放范围播完后：结束一起听并告知聊天 */
 function endListeningScope(scope: ListeningPlayScope) {
@@ -102,17 +103,76 @@ function persistQueue(q: MusicTrack[]): void {
     try { kvSet(QUEUE_STORAGE_KEY, JSON.stringify(q.slice(0, QUEUE_MAX_SIZE))); } catch { /* ignore */ }
 }
 
+// ── 上次播放的曲目与进度（关掉音乐再打开，默认还是这首，并从原位置续播） ──
+const CURRENT_TRACK_STORAGE_KEY = "ai_phone_music_current_v1";
+const PLAYBACK_POSITION_STORAGE_KEY = "ai_phone_music_position_v1";
+/** 进度落盘节流：timeupdate 很频繁，不必每帧都写库 */
+const POSITION_PERSIST_INTERVAL_MS = 3000;
+
+type PersistedPosition = { id: string; time: number };
+
+function loadPersistedCurrentTrack(): MusicTrack | null {
+    if (typeof window === "undefined") return null;
+    try {
+        const raw = kvGet(CURRENT_TRACK_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as MusicTrack | null;
+        return parsed && typeof parsed.id === "string" ? parsed : null;
+    } catch { return null; }
+}
+
+function persistCurrentTrack(track: MusicTrack | null): void {
+    try {
+        if (!track) { kvRemove(CURRENT_TRACK_STORAGE_KEY); return; }
+        kvSet(CURRENT_TRACK_STORAGE_KEY, JSON.stringify(track));
+    } catch { /* 存储失败不影响播放 */ }
+}
+
+function loadPersistedPosition(): PersistedPosition | null {
+    if (typeof window === "undefined") return null;
+    try {
+        const raw = kvGet(PLAYBACK_POSITION_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as Partial<PersistedPosition> | null;
+        if (!parsed || typeof parsed.id !== "string") return null;
+        const time = Number(parsed.time);
+        return Number.isFinite(time) && time > 0 ? { id: parsed.id, time } : null;
+    } catch { return null; }
+}
+
+function persistPosition(id: string, time: number): void {
+    try { kvSet(PLAYBACK_POSITION_STORAGE_KEY, JSON.stringify({ id, time })); } catch { /* ignore */ }
+}
+
+function clearPersistedPosition(): void {
+    try { kvRemove(PLAYBACK_POSITION_STORAGE_KEY); } catch { /* ignore */ }
+}
+
 // ── Provider ──
 
 export function MusicProvider({ children }: { children: ReactNode }) {
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const blobUrlRef = useRef<string | null>(null);
+    /** HLS 实例（Otome 这类 m3u8 音源）：同一个 <audio> 只能挂一个，换曲前要销毁。 */
+    const hlsRef = useRef<{ destroy: () => void } | null>(null);
     const queueRef = useRef<MusicTrack[]>([]);
     const loadAndPlayRef = useRef<((track: MusicTrack) => void) | null>(null);
+    /** 当前曲目 id（供 timeupdate / loadedmetadata 这类原生监听读取最新值） */
+    const currentTrackIdRef = useRef<string | null>(null);
+    const lastPositionSaveRef = useRef(0);
 
-    const [currentTrack, setCurrentTrack] = useState<MusicTrack | null>(null);
+    // 上次退出的曲目与进度：恢复成「待播放」，点播放从原位置续播
+    const [restoredPlayback] = useState(() => {
+        const track = loadPersistedCurrentTrack();
+        const position = loadPersistedPosition();
+        return { track, position: track && position && position.id === track.id ? position : null };
+    });
+    /** 恢复出来的进度：等音源加载完再 seek 过去，只用一次 */
+    const pendingResumeRef = useRef<PersistedPosition | null>(restoredPlayback.position);
+
+    const [currentTrack, setCurrentTrack] = useState<MusicTrack | null>(restoredPlayback.track);
     const [isPlaying, setIsPlaying] = useState(false);
-    const [currentTime, setCurrentTime] = useState(0);
+    const [currentTime, setCurrentTime] = useState(restoredPlayback.position?.time ?? 0);
     const [duration, setDuration] = useState(0);
     const [playMode, setPlayMode] = useState<PlayMode>("sequence");
     const [queue, setQueueRaw] = useState<MusicTrack[]>(() => loadPersistedQueue());
@@ -123,8 +183,17 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     // Persist queue on change.
     useEffect(() => {
         queueRef.current = queue;
+        // 本地库还没水合时读到的队列一定是空的：这时候写回会把上次的播放列表清掉，
+        // 关掉音乐再打开就「列表没了」。水合完成前只同步内存，不落盘。
+        if (!isKvHydrated() && queue.length === 0) return;
         persistQueue(queue);
     }, [queue]);
+
+    // 记住当前曲目：关掉音乐再打开，小窗默认还是这首
+    useEffect(() => {
+        currentTrackIdRef.current = currentTrack?.id ?? null;
+        persistCurrentTrack(currentTrack);
+    }, [currentTrack]);
 
     // 自动补全网易云当前歌曲的歌词与译文（解决从外部/一起听选歌播放时无歌词问题）
     useEffect(() => {
@@ -162,27 +231,55 @@ export function MusicProvider({ children }: { children: ReactNode }) {
 
         audio.addEventListener("timeupdate", () => {
             setCurrentTime(audio.currentTime);
+            // 进度节流落盘：关掉音乐再打开能从原位置续播
+            const trackId = currentTrackIdRef.current;
+            if (!trackId) return;
+            const now = Date.now();
+            if (now - lastPositionSaveRef.current < POSITION_PERSIST_INTERVAL_MS) return;
+            lastPositionSaveRef.current = now;
+            persistPosition(trackId, audio.currentTime);
         });
         audio.addEventListener("loadedmetadata", () => {
             setDuration(audio.duration || 0);
+            const pending = pendingResumeRef.current;
+            if (!pending) return;
+            // 换成了别的歌：丢弃这份恢复进度
+            if (pending.id !== currentTrackIdRef.current) { pendingResumeRef.current = null; return; }
+            if (pending.time <= 0) { pendingResumeRef.current = null; return; }
+            pendingResumeRef.current = null;
+            // 音源就绪后再 seek 回上次位置（末尾几秒则从头开始，避免一进来就结束）
+            const limit = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : pending.time;
+            const target = Math.min(pending.time, Math.max(0, limit - 1));
+            try {
+                audio.currentTime = target;
+                setCurrentTime(target);
+            } catch { /* 个别音源不允许立刻跳转，忽略 */ }
         });
         audio.addEventListener("ended", () => {
             handleTrackEnd();
         });
-        audio.addEventListener("pause", () => setIsPlaying(false));
+        audio.addEventListener("pause", () => {
+            setIsPlaying(false);
+            const trackId = currentTrackIdRef.current;
+            if (trackId) persistPosition(trackId, audio.currentTime);
+        });
         audio.addEventListener("play", () => setIsPlaying(true));
         audio.addEventListener("error", () => {
             setIsPlaying(false);
             setCurrentTime(0);
             setDuration(0);
+            const src = audio.src || "";
+            const isAsmr = src.includes("/api/music/asmr/");
             window.dispatchEvent(new CustomEvent("music-playback-failed", {
-                detail: { message: "音频加载失败，可能是 VIP 歌曲或版权限制" }
+                detail: { message: isAsmr ? "音频链接已失效，请回到 ASMR 页面重新点一次" : "音频加载失败，可能是 VIP 歌曲或版权限制" }
             }));
         });
 
         return () => {
             audio.pause();
             audio.src = "";
+            hlsRef.current?.destroy();
+            hlsRef.current = null;
             if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
         };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -252,10 +349,19 @@ export function MusicProvider({ children }: { children: ReactNode }) {
         }
     }, []);
 
+    /** 销毁当前 HLS 实例（换曲、卸载时都要，避免多个实例抢同一个 audio）。 */
+    const destroyHls = useCallback(() => {
+        if (hlsRef.current) {
+            hlsRef.current.destroy();
+            hlsRef.current = null;
+        }
+    }, []);
+
     const loadAndPlay = useCallback(async (track: MusicTrack) => {
         const audio = audioRef.current;
         if (!audio) return;
 
+        destroyHls();
         cleanupBlobUrl();
         audio.pause();
 
@@ -281,6 +387,33 @@ export function MusicProvider({ children }: { children: ReactNode }) {
             const playUrl = await getNeteasePlayUrl(nid);
             if (!playUrl) { skipScopedTrack(track.id); return; }
             audio.src = playUrl;
+        } else if (track.streamUrl) {
+            // 在线音源（ASMR.one / Otome）：streamUrl 已经是本地代理地址
+            let decoded = track.streamUrl;
+            try { decoded = decodeURIComponent(track.streamUrl); } catch { /* 解不开就用原地址判断 */ }
+            if (decoded.includes(".m3u8")) {
+                // HLS（Otome）：Chrome 不原生支持 m3u8，交给 hls.js；章节靠 startPosition 定位
+                const { default: Hls } = await import("hls.js");
+                if (Hls.isSupported()) {
+                    const hls = new Hls({ startPosition: track.streamStart ?? 0 });
+                    hls.loadSource(track.streamUrl);
+                    hls.attachMedia(audio);
+                    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+                        // 清单解析完才有可播媒体，这时再播
+                        audio.play().catch(() => {});
+                    });
+                    hlsRef.current = hls;
+                } else {
+                    audio.src = track.streamUrl;
+                }
+            } else {
+                audio.src = track.streamUrl;
+            }
+            // 有字幕就顺手取来当歌词（VTT 转 LRC），取不到不影响播放
+            if (track.subtitleUrl && !track.lyrics) {
+                const lyrics = await loadAsmrSubtitle(track.subtitleUrl);
+                if (lyrics) track = { ...track, lyrics };
+            }
         } else {
             // Local tracks: load blob from IndexedDB
             const blob = await getAudioBlob(track.id);
@@ -301,7 +434,7 @@ export function MusicProvider({ children }: { children: ReactNode }) {
         } catch {
             // Autoplay blocked — user interaction needed
         }
-    }, [cleanupBlobUrl]);
+    }, [cleanupBlobUrl, destroyHls]);
 
     const playTrack = useCallback((track: MusicTrack) => {
         setFloatDismissed(false);
@@ -315,28 +448,35 @@ export function MusicProvider({ children }: { children: ReactNode }) {
         const audio = audioRef.current;
         if (!audio) return;
         setFloatDismissed(false);
+        destroyHls();
         cleanupBlobUrl();
         audio.pause();
         audio.src = url;
         setCurrentTrack(track);
         setCurrentTime(0);
         audio.play().catch(() => {});
-    }, [cleanupBlobUrl]);
+    }, [cleanupBlobUrl, destroyHls]);
 
     const pause = useCallback(() => {
         audioRef.current?.pause();
     }, []);
 
     const resume = useCallback(() => {
-        audioRef.current?.play().catch(() => {});
-    }, []);
+        const audio = audioRef.current;
+        if (!audio) return;
+        // 恢复出来的曲目还没有音源：重新加载后再从上次位置续播
+        if (!audio.src && !hlsRef.current && currentTrack) { void loadAndPlay(currentTrack); return; }
+        audio.play().catch(() => {});
+    }, [currentTrack, loadAndPlay]);
 
     const togglePlay = useCallback(() => {
         const audio = audioRef.current;
         if (!audio) return;
+        // 恢复出来的曲目还没有音源：点播放时重新加载，并从上次位置续播
+        if (!audio.src && !hlsRef.current && currentTrack) { void loadAndPlay(currentTrack); return; }
         if (audio.paused) audio.play().catch(() => {});
         else audio.pause();
-    }, []);
+    }, [currentTrack, loadAndPlay]);
 
     const next = useCallback(() => {
         if (queue.length === 0 || !currentTrack) return;
@@ -396,6 +536,10 @@ export function MusicProvider({ children }: { children: ReactNode }) {
         setCurrentTime(0);
         setDuration(0);
         setShowFullPlayer(false);
+        // 主动停止：清掉记住的曲目与进度，下次打开不再默认这首
+        pendingResumeRef.current = null;
+        persistCurrentTrack(null);
+        clearPersistedPosition();
     }, [cleanupBlobUrl]);
 
     const removeFromQueue = useCallback((trackId: string) => {

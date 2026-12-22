@@ -159,3 +159,5 @@
   .albumDetail .songList{border-color:#ffffff16}
   .page[data-listening-home]{background:linear-gradient(var(--c-music-bg) 0px,color-mix(in srgb,var(--c-music-bg) 95%,#d6a9bc) 180px,color-mix(in srgb,var(--c-music-bg) 89%,#d6a9bc) 100%)}
 }
+
+/* 一起听页的播放列表入口已移除 */
