@@ -26,6 +26,8 @@ import { ListeningPlayerPresence, useListeningPresence } from "./listening-prese
 import MusicCommentsPage from "./music-comments";
 import MusicArtistPage from "./music-artist";
 import { loadMusicBg, playerBgStyle, MUSIC_BG_EVENT, type MusicBgConfig } from "@/lib/music-bg";
+import { loadFavorites, toggleFavorite } from "@/lib/music-favorites";
+import type { MusicTrack } from "@/lib/music-storage";
 import {
     loadMusicThemeMode, resolveMusicTheme, MUSIC_THEME_EVENT, type ResolvedMusicTheme,
 } from "@/lib/music-theme";
@@ -80,6 +82,18 @@ export default function MusicPlayer() {
         (typeof window !== "undefined" && kvGet("music-player-style") === "vinyl") ? "vinyl" : "modern");
     const [showQueue, setShowQueue] = useState(false);
     const [showComments, setShowComments] = useState(false);
+    const [showFavorites, setShowFavorites] = useState(false);
+    /** 本地收藏夹：喜欢过的曲目 */
+    const [favoriteTracks, setFavoriteTracks] = useState<MusicTrack[]>(() => loadFavorites());
+    const favoriteIdSet = useMemo(() => new Set(favoriteTracks.map(item => item.id)), [favoriteTracks]);
+
+    const refreshFavorites = useCallback(() => setFavoriteTracks(loadFavorites()), []);
+
+    /** 收藏 / 取消收藏；收藏夹与播放列表里的心形共用这一处逻辑 */
+    const handleToggleFavorite = useCallback((track: MusicTrack) => {
+        toggleFavorite(track);
+        refreshFavorites();
+    }, [refreshFavorites]);
 
     // 外部（聊天里的一起听卡片等）请求打开播放列表
     useEffect(() => {
@@ -354,6 +368,10 @@ export default function MusicPlayer() {
     };
 
     const [liked, setLiked] = useState(false);
+    /** 当前曲目是否已在本地收藏夹里 */
+    const isCurrentFavorite = !!player.currentTrack && favoriteIdSet.has(player.currentTrack.id);
+    /** 桃心：收藏到歌单 或 已在收藏夹，都显示成红色实心 */
+    const likedNow = liked || isCurrentFavorite;
     const listening = useListeningPresence();
     const [playlistSource, setPlaylistSource] = useState<"shared" | "cloud">("shared");
     const [, refreshLibrary] = useState(0);
@@ -390,6 +408,16 @@ export default function MusicPlayer() {
         setShowPlaylistPicker(true);
     }, []);
     const handleLike = openPlaylistPicker;
+    /** 「喜欢 / 已喜欢」：点一下收进本地收藏夹，再点一下从收藏夹移除 */
+    const toggleCurrentFavorite = () => {
+        const current = player.currentTrack;
+        if (!current) return;
+        const wasFavorite = favoriteIdSet.has(current.id);
+        toggleFavorite(current);
+        refreshFavorites();
+        setShowPlaylistPicker(false);
+        setAddResult({ ok: true, message: wasFavorite ? "已从收藏夹移除" : "已加入收藏夹" });
+    };
     const saveSharedSong = (playlistId: string) => {
         try {
             const room=getListeningRoom();
@@ -692,7 +720,7 @@ export default function MusicPlayer() {
 
                 <div className="mp-track-actions">
                 <button className="mp-icon-button" aria-label={"歌曲评论" + (commentTotal ? "，" + formatCount(commentTotal) + "条" : "")} onClick={() => { if (!isNeteaseTrack) { showMusicToast("本地歌曲暂无评论区"); return; } setShowComments(true); }}><MessageCircle size={20} strokeWidth={1.7} /></button>
-                    <button className="mp-icon-button" aria-label="收藏到歌单" aria-pressed={liked} onClick={handleLike}><Heart size={22} fill={liked ? "currentColor" : "none"} strokeWidth={1.7} /></button>
+                    <button className="mp-icon-button" aria-label="收藏到歌单" aria-pressed={likedNow} onClick={handleLike} style={likedNow ? { color: "var(--c-music-primary)" } : undefined}><Heart size={22} fill={likedNow ? "currentColor" : "none"} strokeWidth={1.7} /></button>
                     <button className="mp-icon-button" onClick={cyclePlayMode} aria-label={modeInfo.label} title={modeInfo.label}>
                         <svg width="22" height="22" viewBox="0 0 24 24" dangerouslySetInnerHTML={{ __html: modeInfo.svg }} />
                     </button>
@@ -746,6 +774,14 @@ export default function MusicPlayer() {
                 <button className="music-player-ctrl-btn mp-ctrl-side mp-share-button" aria-label="分享到聊天" title="分享到聊天" onClick={openShareViaChat}><svg aria-hidden="true" width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M5.5 20a11 11 0 1 1 17 0M8.2 17.6a7.5 7.5 0 1 1 11.6 0M10.8 15.2a4 4 0 1 1 6.4 0" /><path d="m14 15 7.5 10H6.5z" fill="currentColor" stroke="none" /></svg></button>
                 <button
                     className="music-player-ctrl-btn mp-ctrl-side"
+                    aria-label="我的收藏"
+                    title="我的收藏"
+                    onClick={() => { refreshFavorites(); setShowFavorites(true); }}
+                >
+                    <Heart size={26} strokeWidth={1.6} />
+                </button>
+                <button
+                    className="music-player-ctrl-btn mp-ctrl-side"
                     onClick={() => setShowQueue(true)}
                     disabled={player.queue.length === 0}
                     title="播放列表"
@@ -794,6 +830,13 @@ export default function MusicPlayer() {
                                         {isCurrent && player.isPlaying && (
                                             <div className="music-wave music-queue-wave">{[0, 1, 2].map(i => <span key={i} className="music-wave-bar" style={{ animationDelay: `${i * 0.15}s` }} />)}</div>
                                         )}
+                                        <button
+                                            className="music-queue-item-fav"
+                                            aria-label={favoriteIdSet.has(t.id) ? "取消收藏" : "收藏"}
+                                            onClick={e => { e.stopPropagation(); handleToggleFavorite(t); }}
+                                        >
+                                            <Heart size={13} fill={favoriteIdSet.has(t.id) ? "currentColor" : "none"} strokeWidth={1.6} />
+                                        </button>
                                         {!isCurrent && (
                                             <button
                                                 className="music-queue-item-del"
@@ -810,12 +853,73 @@ export default function MusicPlayer() {
                 </div>
             )}
 
+            {/* Favorites drawer */}
+            {showFavorites && (
+                <div className="music-queue-overlay" onClick={() => setShowFavorites(false)}>
+                    <div className="music-queue-drawer" onClick={e => e.stopPropagation()}>
+                        <div className="music-queue-header">
+                            <div className="music-queue-heading">
+                                <span>收藏夹</span>
+                                <span className="music-queue-count">{favoriteTracks.length}首</span>
+                            </div>
+                            <button
+                                className="music-queue-clear"
+                                disabled={!player.currentTrack || favoriteIdSet.has(player.currentTrack.id)}
+                                onClick={() => { if (player.currentTrack) handleToggleFavorite(player.currentTrack); }}
+                            >
+                                {player.currentTrack && favoriteIdSet.has(player.currentTrack.id) ? "已收藏" : "收藏当前"}
+                            </button>
+                        </div>
+                        <div className="music-queue-list">
+                            {favoriteTracks.map((t, idx) => {
+                                const isCurrent = t.id === track.id;
+                                return (
+                                    <div
+                                        key={t.id}
+                                        className="music-queue-item"
+                                        role="button"
+                                        tabIndex={0}
+                                        {...(isCurrent ? { "data-current": "" } : {})}
+                                        onClick={() => {
+                                            // 收藏里没有的就并进播放列表，再切过去播
+                                            if (!player.queue.some(item => item.id === t.id)) player.setQueue([...player.queue, t]);
+                                            player.playTrack(t);
+                                        }}
+                                    >
+                                        <span className="music-queue-item-idx">{idx + 1}</span>
+                                        <div className="music-queue-item-info">
+                                            <div className="music-queue-item-title">{t.title}</div>
+                                            <div className="music-queue-item-artist">{t.artist}</div>
+                                        </div>
+                                        {isCurrent && player.isPlaying && (
+                                            <div className="music-wave music-queue-wave">{[0, 1, 2].map(i => <span key={i} className="music-wave-bar" style={{ animationDelay: `${i * 0.15}s` }} />)}</div>
+                                        )}
+                                        <button
+                                            className="music-queue-item-fav"
+                                            aria-label="取消收藏"
+                                            onClick={e => { e.stopPropagation(); toggleFavorite(t); refreshFavorites(); }}
+                                        >
+                                            <Heart size={13} fill="currentColor" strokeWidth={1.6} />
+                                        </button>
+                                    </div>
+                                );
+                            })}
+                            {favoriteTracks.length === 0 && (
+                                <div className="music-queue-empty">
+                                    还没有收藏。播放时点心形，或在播放列表里点每首歌右边的 ♡
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {/* Playlist picker overlay */}
             {showPlaylistPicker && (
                 <div className="music-playlist-picker-overlay" onClick={() => setShowPlaylistPicker(false)}>
                     <div className="music-playlist-picker" onClick={e => e.stopPropagation()}>
                         <div className="music-playlist-picker-header">
-                            <span>收藏到歌单</span><div className={privateStyles.playlistSource} role="group" aria-label="歌单来源"><button aria-pressed={playlistSource==="shared"} onClick={()=>setPlaylistSource("shared")}>一起听</button><button aria-pressed={playlistSource==="cloud"} onClick={()=>setPlaylistSource("cloud")}>云音乐</button></div>
+                            <span>收藏到歌单</span><div className={privateStyles.playlistSource} role="group" aria-label="歌单来源"><button aria-pressed={playlistSource==="shared"} onClick={()=>setPlaylistSource("shared")}>一起听</button><button aria-pressed={playlistSource==="cloud"} onClick={()=>setPlaylistSource("cloud")}>云音乐</button><button className={privateStyles.likedAction} onClick={toggleCurrentFavorite}>{player.currentTrack && favoriteIdSet.has(player.currentTrack.id) ? "已喜欢" : "喜欢"}</button></div>
                             <button className="music-playlist-picker-close" onClick={() => setShowPlaylistPicker(false)}>
                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
                             </button>

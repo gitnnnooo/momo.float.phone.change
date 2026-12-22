@@ -1,27 +1,26 @@
 "use client";
 
-// Otome（otomekoe.moe）音源页：搜索作品 → 直接播放。
-// 每个作品页只有一条音频（HLS），站点 CORS 不友好，统一走 /api/music/otome/media 代理后交给 hls.js。
+// ASMR18（asmr18.fans）音源页：搜索作品 → 直接播放。
+// 每部作品只有一条音频（HLS），CDN 允许跨域，浏览器直连播放，不需要服务器中转。
 
 import { useEffect, useState } from "react";
 import { Loader2, Mic2, Play, Search } from "lucide-react";
 import {
-    listLatestOtomeWorks,
-    loadOtomeWork,
-    otomeStreamUrl,
-    searchOtomeWorks,
-    type OtomeWork,
-    type OtomeWorkDetail,
-} from "@/lib/otome-service";
+    asmr18SectionLabel,
+    listLatestAsmr18Works,
+    searchAsmr18Works,
+    toAsmr18Detail,
+    type Asmr18Work,
+} from "@/lib/asmr18-service";
 import { requestListenTogether } from "@/lib/listening-play-scope";
 import type { MusicTrack } from "@/lib/music-storage";
 import { kvGet, kvSet } from "@/lib/kv-db";
 
-const LAST_SEARCH_KEY = "otome_last_search_v1";
-/** 上游搜索页每页条数，用来判断还能不能翻页。 */
-const PAGE_SIZE = 14;
+const LAST_SEARCH_KEY = "asmr18_last_search_v1";
+/** 上游列表页每页条数，用来判断还能不能翻页。 */
+const PAGE_SIZE = 24;
 
-type StoredSearch = { query: string; works: OtomeWork[]; page: number; hasMore: boolean };
+type StoredSearch = { query: string; works: Asmr18Work[]; page: number; hasMore: boolean };
 
 /** 上次的搜索结果整份留着，重新进来不用再搜一次。 */
 function loadLastSearch(): StoredSearch | null {
@@ -32,7 +31,7 @@ function loadLastSearch(): StoredSearch | null {
         if (!parsed || !Array.isArray(parsed.works)) return null;
         return {
             query: typeof parsed.query === "string" ? parsed.query : "",
-            works: parsed.works.filter((item): item is OtomeWork => !!item && typeof item.id === "string"),
+            works: parsed.works.filter((item): item is Asmr18Work => !!item && typeof item.slug === "string"),
             page: Number.isFinite(Number(parsed.page)) ? Number(parsed.page) : 1,
             hasMore: parsed.hasMore === true,
         };
@@ -48,16 +47,14 @@ function persistLastSearch(data: StoredSearch): void {
     } catch { /* 存储失败不影响当前结果 */ }
 }
 
-export function OtomePage({ onPlayWork }: {
+export function Asmr18Page({ onPlayWork }: {
     /** 一部作品只有一条音频：点作品就把这条单曲交给播放器。 */
     onPlayWork: (queue: MusicTrack[], index: number) => void;
 }) {
     const [query, setQuery] = useState("");
     const [searching, setSearching] = useState(false);
-    const [works, setWorks] = useState<OtomeWork[]>([]);
+    const [works, setWorks] = useState<Asmr18Work[]>([]);
     const [error, setError] = useState("");
-    const [detailsByWork, setDetailsByWork] = useState<Record<string, OtomeWorkDetail>>({});
-    const [loadingWorkId, setLoadingWorkId] = useState<string | null>(null);
     /** 当前结果页：配合「加载更多」翻页。 */
     const [page, setPage] = useState(1);
     const [hasMore, setHasMore] = useState(false);
@@ -79,7 +76,7 @@ export function OtomePage({ onPlayWork }: {
 
     /** 有关键词就搜索，没有就取站点最新作品。 */
     const fetchPage = (keyword: string, targetPage: number) => (
-        keyword ? searchOtomeWorks(keyword, targetPage) : listLatestOtomeWorks(targetPage)
+        keyword ? searchAsmr18Works(keyword, targetPage) : listLatestAsmr18Works(targetPage)
     );
 
     /** 加载第一页（搜索或最新），并整体替换列表。 */
@@ -117,11 +114,11 @@ export function OtomePage({ onPlayWork }: {
             setError(result.error);
             return;
         }
-        const seen = new Set(works.map(work => work.id));
+        const seen = new Set(works.map(work => work.slug));
         const merged = [...works];
         for (const work of result.works) {
-            if (seen.has(work.id)) continue;
-            seen.add(work.id);
+            if (seen.has(work.slug)) continue;
+            seen.add(work.slug);
             merged.push(work);
         }
         setWorks(merged);
@@ -131,49 +128,29 @@ export function OtomePage({ onPlayWork }: {
         if (result.works.length === 0) setError("没有更多了");
     };
 
-    /** 取详情（含章节目录），已取过的直接复用。 */
-    const ensureWorkDetail = async (work: OtomeWork): Promise<OtomeWorkDetail | null> => {
-        const cached = detailsByWork[work.id];
-        if (cached) return cached;
-        setLoadingWorkId(work.id);
-        setError("");
-        const result = await loadOtomeWork(work.id);
-        setLoadingWorkId(null);
-        const loaded = result.work;
-        if (result.error || !loaded) {
-            setError(result.error || "没有找到这部作品的音频");
-            return null;
-        }
-        setDetailsByWork(prev => ({ ...prev, [work.id]: loaded }));
-        return loaded;
+    /** 一部作品在站点上只有一条音频，所以作品本身就是一条曲目。 */
+    const toWorkTrack = (work: Asmr18Work): MusicTrack => {
+        const detail = toAsmr18Detail(work);
+        return {
+            id: `asmr18_${work.slug}`,
+            title: work.title.slice(0, 120),
+            artist: asmr18SectionLabel(work.section),
+            duration: 0,
+            coverUrl: detail.coverUrl,
+            liked: false,
+            addedAt: new Date().toISOString(),
+            streamUrl: detail.streamUrl,
+        };
     };
 
-    /** 一部作品在站点上只有一条音频，所以作品本身就是一条曲目。 */
-    const toWorkTrack = (work: OtomeWork, detail: OtomeWorkDetail): MusicTrack => ({
-        id: `otome_${work.id}`,
-        title: work.title.slice(0, 120),
-        artist: work.categories.join(" / ") || "Otome",
-        duration: 0,
-        coverUrl: detail.coverUrl ?? work.coverUrl,
-        liked: false,
-        addedAt: new Date().toISOString(),
-        streamUrl: otomeStreamUrl(detail.streamUrl),
-    });
-
     /** 点作品即播：队列里只有这一条音频。 */
-    const handlePlay = async (work: OtomeWork) => {
-        if (loadingWorkId) return;
-        const detail = await ensureWorkDetail(work);
-        if (!detail) return;
-        onPlayWork([toWorkTrack(work, detail)], 0);
+    const handlePlay = (work: Asmr18Work) => {
+        onPlayWork([toWorkTrack(work)], 0);
     };
 
     /** 把这部作品作为「一起听」曲目：选完聊天对象后按这首开始。 */
-    const handleListenTogether = async (work: OtomeWork) => {
-        if (loadingWorkId) return;
-        const detail = await ensureWorkDetail(work);
-        if (!detail) return;
-        requestListenTogether([toWorkTrack(work, detail)]);
+    const handleListenTogether = (work: Asmr18Work) => {
+        requestListenTogether([toWorkTrack(work)]);
     };
 
     return (
@@ -205,15 +182,15 @@ export function OtomePage({ onPlayWork }: {
             >
                 {works.map(work => (
                     <div
-                        key={work.id}
+                        key={work.slug}
                         role="button"
                         tabIndex={0}
                         className="music-song asmr-work-row"
-                        onClick={() => void handlePlay(work)}
+                        onClick={() => handlePlay(work)}
                         onKeyDown={e => {
                             if (e.key === "Enter" || e.key === " ") {
                                 e.preventDefault();
-                                void handlePlay(work);
+                                handlePlay(work);
                             }
                         }}
                     >
@@ -229,31 +206,25 @@ export function OtomePage({ onPlayWork }: {
                         <div className="music-song-info">
                             <div className="music-song-title">{work.title}</div>
                             <div className="music-song-artist">
-                                {work.categories.join(" · ") || "Otome"}
+                                {[asmr18SectionLabel(work.section), work.date].filter(Boolean).join(" · ")}
                             </div>
                         </div>
                         <div className="asmr-work-expand">
-                            {loadingWorkId === work.id ? (
-                                <Loader2 size={16} className="animate-spin" />
-                            ) : (
-                                <>
-                                    <button
-                                        type="button"
-                                        className="asmr-track-listen"
-                                        onClick={e => { e.stopPropagation(); void handleListenTogether(work); }}
-                                    >
-                                        一起听
-                                    </button>
-                                    <button
-                                        type="button"
-                                        className="asmr-work-play"
-                                        aria-label={`播放 ${work.title}`}
-                                        onClick={e => { e.stopPropagation(); void handlePlay(work); }}
-                                    >
-                                        <Play size={13} fill="currentColor" />
-                                    </button>
-                                </>
-                            )}
+                            <button
+                                type="button"
+                                className="asmr-track-listen"
+                                onClick={e => { e.stopPropagation(); handleListenTogether(work); }}
+                            >
+                                一起听
+                            </button>
+                            <button
+                                type="button"
+                                className="asmr-work-play"
+                                aria-label={`播放 ${work.title}`}
+                                onClick={e => { e.stopPropagation(); handlePlay(work); }}
+                            >
+                                <Play size={13} fill="currentColor" />
+                            </button>
                         </div>
                     </div>
                 ))}

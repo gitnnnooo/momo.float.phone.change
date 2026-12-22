@@ -20,6 +20,11 @@ import type { MusicTrack } from "@/lib/music-storage";
 import { kvGet, kvSet } from "@/lib/kv-db";
 
 const ACTIVE_TAG_KEY = "asmr_one_active_tag_v1";
+/** 点过的标签按时间倒序保留：最后点的排最前，之前的依次往后 */
+const TAG_HISTORY_KEY = "asmr_one_tag_history_v1";
+const TAG_HISTORY_MAX = 8;
+/** 顶部标签条最多显示几个（超出可横向滑动） */
+const TAG_CHIP_COUNT = 6;
 const LAST_SEARCH_KEY = "asmr_one_last_search_v1";
 const PAGE_SIZE = 20;
 
@@ -35,6 +40,24 @@ function persistActiveTag(tag: string): void {
     try {
         kvSet(ACTIVE_TAG_KEY, tag);
     } catch { /* 存不了就只影响下次打开的顺序 */ }
+}
+
+function loadTagHistory(): string[] {
+    try {
+        const raw = kvGet(TAG_HISTORY_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter((item): item is string => typeof item === "string" && item.length > 0).slice(0, TAG_HISTORY_MAX);
+    } catch {
+        return [];
+    }
+}
+
+function persistTagHistory(list: string[]): void {
+    try {
+        kvSet(TAG_HISTORY_KEY, JSON.stringify(list.slice(0, TAG_HISTORY_MAX)));
+    } catch { /* 存储失败不影响当前展示 */ }
 }
 
 type StoredSearch = { query: string; works: AsmrWork[]; page: number; hasMore: boolean };
@@ -87,6 +110,8 @@ export function AsmrPage({ onPlayWork }: {
     const [tagPanelOpen, setTagPanelOpen] = useState(false);
     /** 当前用来搜索的标签：始终排在标签列表最前面（记住上次用过的）。 */
     const [activeTag, setActiveTag] = useState(loadActiveTag);
+    /** 点过的标签记录（倒序）：点 X 显示 X，再点 Y 显示 Y、X */
+    const [tagHistory, setTagHistory] = useState<string[]>(loadTagHistory);
     /** 当前结果页：配合「加载更多」翻页。 */
     const [page, setPage] = useState(1);
     const [hasMore, setHasMore] = useState(false);
@@ -111,10 +136,32 @@ export function AsmrPage({ onPlayWork }: {
         return () => { alive = false; };
     }, []);
 
-    // 用过的标签提到最前，其余按作品数排序不变
-    const orderedTags = activeTag
-        ? [...tags].sort((a, b) => (a.name === activeTag ? -1 : b.name === activeTag ? 1 : 0))
-        : tags;
+    // 点过的标签按「最后点的在前」排好，其余标签按作品数接在后面
+    const orderedTags = (() => {
+        if (tagHistory.length === 0) {
+            return activeTag
+                ? [...tags].sort((a, b) => (a.name === activeTag ? -1 : b.name === activeTag ? 1 : 0))
+                : tags;
+        }
+        const byName = new Map(tags.map(tag => [tag.name, tag] as const));
+        const history: AsmrTag[] = [];
+        tagHistory.forEach(name => {
+            const hit = byName.get(name);
+            if (hit) history.push(hit);
+        });
+        const rest = tags.filter(tag => !tagHistory.includes(tag.name));
+        return [...history, ...rest];
+    })();
+
+    /** 把刚点的标签记到最前面（已有的去重后再放最前） */
+    const pushTagHistory = (name: string) => {
+        if (!name) return;
+        setTagHistory(prev => {
+            const next = [name, ...prev.filter(item => item !== name)].slice(0, TAG_HISTORY_MAX);
+            persistTagHistory(next);
+            return next;
+        });
+    };
 
     const handleSearch = async (keywordOverride?: string, tagName?: string) => {
         const keyword = (keywordOverride ?? query).trim();
@@ -124,6 +171,7 @@ export function AsmrPage({ onPlayWork }: {
         const matchedTag = tagName ?? (tags.some(tag => tag.name === keyword) ? keyword : "");
         setActiveTag(matchedTag);
         persistActiveTag(matchedTag);
+        pushTagHistory(matchedTag);
         setSearching(true);
         setError("");
         setExpandedId(null);
@@ -264,7 +312,7 @@ export function AsmrPage({ onPlayWork }: {
             <div className="asmr-tag-bar">
                 <span className="asmr-tag-label">标签</span>
                 <div className="asmr-tag-scroll">
-                    {orderedTags.slice(0, 4).map(tag => (
+                    {orderedTags.slice(0, TAG_CHIP_COUNT).map(tag => (
                         <button
                             key={tag.id}
                             type="button"

@@ -79,8 +79,10 @@
 .app.app :global(.music-search-input:focus-visible){outline:none}
 .app.app :global(.music-search-bar:focus-within){box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--c-music-text) 20%,transparent)}
 .playlistSource{display:flex;gap:2px;padding:3px;border-radius:999px;margin-left:auto;background:var(--c-music-surface);border:1px solid var(--c-music-surface-solid)}
-.playlistSource button{border:0;border-radius:999px;background:transparent;color:var(--c-music-accent);font:inherit;font-size:11px;padding:7px 10px;white-space:nowrap;cursor:pointer}
+.playlistSource button{border:0;border-radius:999px;background:transparent;color:var(--c-music-accent);font:inherit;font-size:10.5px;padding:6px 8px;white-space:nowrap;cursor:pointer}
 .playlistSource button[aria-pressed=true]{background:var(--c-music-panel);color:var(--c-music-text);box-shadow:0 1px 4px #0001}
+/* 「喜欢」是一次性动作，不参与选中态：始终无底色，已喜欢时用主题色文字 */
+.playlistSource .likedAction{background:transparent!important;box-shadow:none!important;color:var(--c-music-primary)}
 .sharedCover{display:grid;place-items:center;width:42px;height:42px;border-radius:9px;background:var(--c-music-surface);color:var(--c-music-accent);flex-shrink:0}
 .pickerCaption{padding:12px 20px 8px;color:var(--c-music-accent);font-size:11px;text-align:left}
 .player.player :global(.music-playlist-picker-info){display:flex;flex-direction:column;gap:4px;min-width:0}

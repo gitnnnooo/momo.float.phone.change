@@ -34,7 +34,7 @@ import {
 import ListeningLibrary from "./listening-library";
 import { ListeningChatPicker } from "./listening-chat-picker";
 import { AsmrPage } from "./asmr-page";
-import { OtomePage } from "./otome-page";
+import { Asmr18Page } from "./asmr18-page";
 import { LISTEN_TOGETHER_REQUEST_EVENT, setPendingListenTogether, requestListenTogether, neteaseSongToMusicTrack } from "@/lib/listening-play-scope";
 import { inviteListeningRoom, requestListeningReply } from "@/lib/listen-together";
 import { pushChatMessage, type ChatSession } from "@/lib/chat-storage";
@@ -446,7 +446,7 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
                     </button>
                 </div>
                 <div className="music-header-title">
-                    {dailyView ? "每日推荐" : activePlaylist && tab === "recommend" ? "歌单详情" : tab === "recommend" ? "发现" : tab === "search" ? "搜索" : tab === "mine" ? "我的" : tab === "together" ? "一起听" : tab === "asmr" ? "ASMR" : tab === "otome" ? "Otome" : "本地音乐"}
+                    {dailyView ? "每日推荐" : activePlaylist && tab === "recommend" ? "歌单详情" : tab === "recommend" ? "发现" : tab === "search" ? "搜索" : tab === "mine" ? "我的" : tab === "together" ? "一起听" : tab === "asmr" ? "ASMR" : tab === "otome" ? "乙女" : "本地音乐"}
                 </div>
                 <div className="music-header-right">
                     <button className="music-header-action" onClick={() => setShowSettings(true)} title="设置" aria-label="设置">
@@ -468,19 +468,19 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
                 />
             )}
             {tab === "otome" && (
-                <OtomePage
+                <Asmr18Page
                     onPlayWork={(queue, index) => {
                         if (queue.length === 0) return;
                         const track = queue[index];
                         // 点某一部作品：先把这条音频并进播放列表，不替换已有列表
                         appendTracksToQueue(queue);
-                        // Otome 一部作品只有一条音频：已在播时再点，直接从开头续播，不重复拉流
+                        // 一部作品只有一条音频：已在播时再点，直接从开头重播，不重复拉流
                         if (player.currentTrack?.id === track.id) {
-                            player.seek(track.streamStart ?? 0);
+                            player.seek(0);
                             player.resume();
                             return;
                         }
-                        // Otome 是 HLS，必须交给播放器的 loadAndPlay 走 hls.js 分支
+                        // HLS（m3u8）交给播放器的 loadAndPlay 走 hls.js 分支
                         player.playTrack(track);
                     }}
                 />
@@ -627,7 +627,7 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
 
             {/* Three primary destinations; search and local remain child pages. */}
             <nav className={"music-tabbar " + privateStyles.dockGlass} aria-label="音乐导航" data-selection={tab === "asmr" ? "1" : tab === "otome" ? "2" : tab === "together" ? "3" : tab === "mine" || tab === "local" ? "4" : "0"}>
-                {([{ id: "recommend", name: "发现", icon: <Search size={20} /> }, { id: "asmr", name: "ASMR", icon: <Mic2 size={20} /> }, { id: "otome", name: "Otome", icon: <Radio size={20} /> }, { id: "together", name: "一起听", icon: <Headphones size={20} /> }, { id: "mine", name: "我的", icon: <Music size={20} /> }] as const).map(item => (
+                {([{ id: "recommend", name: "发现", icon: <Search size={20} /> }, { id: "asmr", name: "ASMR", icon: <Mic2 size={20} /> }, { id: "otome", name: "乙女", icon: <Radio size={20} /> }, { id: "together", name: "一起听", icon: <Headphones size={20} /> }, { id: "mine", name: "我的", icon: <Music size={20} /> }] as const).map(item => (
                     <button key={item.id} className="music-tabbar-item" aria-current={(tab === item.id || (item.id === "recommend" && tab === "search") || (item.id === "mine" && tab === "local")) ? "page" : undefined}
                         {...((tab === item.id || (item.id === "recommend" && tab === "search") || (item.id === "mine" && tab === "local")) ? { "data-active": "" } : {})}
                         onClick={() => { setTab(item.id); setActivePlaylist(null); setDailyView(null); }}>{item.icon}<span>{item.name}</span></button>

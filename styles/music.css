@@ -2457,7 +2457,7 @@
     width: 26px;
     height: 26px;
     flex-shrink: 0;
-    margin-left: auto;
+    margin-left: 0;
     background: none;
     border: none;
     border-radius: 50%;
@@ -2469,6 +2469,42 @@
 
 .music-queue-item-del:active {
     opacity: 1;
+}
+
+/* 播放列表行内的收藏心形：和移除按钮并排靠右 */
+.music-queue-item-fav {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    flex-shrink: 0;
+    margin-left: auto;
+    background: none;
+    border: none;
+    border-radius: 50%;
+    color: var(--c-music-accent);
+    opacity: 0.6;
+    cursor: pointer;
+    transition: opacity 0.15s, color 0.15s;
+}
+
+.music-queue-item-fav:active {
+    opacity: 1;
+}
+
+.music-queue-item-fav svg[fill="currentColor"] {
+    color: var(--c-music-primary);
+}
+
+/* 收藏夹为空时的提示 */
+.music-queue-empty {
+    padding: 30px 20px;
+    text-align: center;
+    font-size: calc(11px*var(--app-text-scale,1));
+    line-height: 1.9;
+    color: var(--c-music-accent);
+    opacity: 0.75;
 }
 
 /* ── Playlist picker (add to playlist) ── */
@@ -2795,7 +2831,7 @@
     background: none;
     border: none;
     color: var(--c-music-accent);
-    font-size: calc(9.9px*var(--app-text-scale,1));
+    font-size: calc(8.4px*var(--app-text-scale,1));
     font-family: inherit;
     cursor: pointer;
     padding: 4px 0;

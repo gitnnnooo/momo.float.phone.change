@@ -117,7 +117,8 @@ export function songForListeningLibrary(track: MusicTrack, actorId: string): Sha
         ? "netease"
         : /^asmr[_:]/.test(track.id) || (!!track.streamUrl && track.streamUrl.includes("/api/music/asmr/"))
             ? "asmr"
-            : /^otome[_:]/.test(track.id) || (!!track.streamUrl && track.streamUrl.includes("/api/music/otome/"))
+            : /^(?:otome|asmr18)[_:]/.test(track.id)
+                || (!!track.streamUrl && (track.streamUrl.includes("/api/music/otome/") || track.streamUrl.includes("cloudintech.net")))
                 ? "otome"
                 : "local";
     // 两种音源都靠 streamUrl 播放；otome 还需要章节起点
