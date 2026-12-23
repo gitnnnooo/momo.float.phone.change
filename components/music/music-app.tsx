@@ -33,13 +33,11 @@ import {
 } from "@/lib/music-bg";
 import ListeningLibrary from "./listening-library";
 import { ListeningChatPicker } from "./listening-chat-picker";
-import { AsmrPage } from "./asmr-page";
-import { Asmr18Page } from "./asmr18-page";
 import { LISTEN_TOGETHER_REQUEST_EVENT, setPendingListenTogether, requestListenTogether, neteaseSongToMusicTrack } from "@/lib/listening-play-scope";
 import { inviteListeningRoom, requestListeningReply } from "@/lib/listen-together";
 import { pushChatMessage, type ChatSession } from "@/lib/chat-storage";
 import type { Character } from "@/lib/character-types";
-import { ChevronLeft, ChevronRight, Settings, Headphones, Search, Music, Mic2, Radio, Sun, Moon, Monitor } from "lucide-react";
+import { ChevronLeft, ChevronRight, Settings, Headphones, Search, Music, Sun, Moon, Monitor } from "lucide-react";
 import {
     loadMusicThemeMode, saveMusicThemeMode, resolveMusicTheme,
     MUSIC_THEME_EVENT, type MusicThemeMode, type ResolvedMusicTheme,
@@ -48,7 +46,7 @@ import privateStyles from "./music-private.module.css";
 import { MUSIC_HOME_EVENT, consumeMusicHomeRequest } from "@/lib/music-navigation";
 
 type Props = { onClose: () => void; headerAccessory?: ReactNode; initialTogether?: boolean; listeningSessionId?: string };
-type TabId = "recommend" | "mine" | "search" | "local" | "together" | "asmr" | "otome";
+type TabId = "recommend" | "mine" | "search" | "local" | "together";
 
 export default function MusicApp({ onClose, headerAccessory, initialTogether = false, listeningSessionId }: Props) {
     const [tracks, setTracks] = useState<MusicTrack[]>([]);
@@ -72,6 +70,11 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
     const [themeMode, setThemeMode] = useState<MusicThemeMode>(() => loadMusicThemeMode());
     const [resolvedTheme, setResolvedTheme] = useState<ResolvedMusicTheme>(() => resolveMusicTheme(loadMusicThemeMode()));
     const player = useMusicControls();
+    // 进入音乐 APP：把全局播放器切到「音乐」通道（与 ASMR APP 的队列/曲目/进度互不相通）
+    const activateScope = player.activateScope;
+    useEffect(() => {
+        activateScope("music");
+    }, [activateScope]);
     // 播放小窗常驻：没有正在播的曲目时（刚进 APP、上次会话恢复）用播放列表第一首兜底，
     // 保证小窗一直显示，点播放就能从这首开始
     const nowBarTrack = player.currentTrack ?? player.queue[0] ?? null;
@@ -285,14 +288,6 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
         if (fileInputRef.current) fileInputRef.current.value = "";
     };
 
-    /** 把曲目并进播放列表：只追加列表里还没有的，绝不替换用户已经排好的列表 */
-    const appendTracksToQueue = (tracks: MusicTrack[]) => {
-        const existing = new Set(player.queue.map(t => t.id));
-        const missing = tracks.filter(t => t.id && !existing.has(t.id));
-        if (missing.length === 0) return;
-        player.setQueue([...player.queue, ...missing]);
-    };
-
     const handlePlay = (track: MusicTrack) => {
         // Add this single track to front of queue (if not already in it)
         if (!player.queue.some(t => t.id === track.id)) {
@@ -446,7 +441,7 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
                     </button>
                 </div>
                 <div className="music-header-title">
-                    {dailyView ? "每日推荐" : activePlaylist && tab === "recommend" ? "歌单详情" : tab === "recommend" ? "发现" : tab === "search" ? "搜索" : tab === "mine" ? "我的" : tab === "together" ? "一起听" : tab === "asmr" ? "ASMR" : tab === "otome" ? "乙女" : "本地音乐"}
+                    {dailyView ? "每日推荐" : activePlaylist && tab === "recommend" ? "歌单详情" : tab === "recommend" ? "发现" : tab === "search" ? "搜索" : tab === "mine" ? "我的" : tab === "together" ? "一起听" : "本地音乐"}
                 </div>
                 <div className="music-header-right">
                     <button className="music-header-action" onClick={() => setShowSettings(true)} title="设置" aria-label="设置">
@@ -456,35 +451,6 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
             </div>
 
             {/* Tab content */}
-            {tab === "asmr" && (
-                <AsmrPage
-                    onPlayWork={(queue, index) => {
-                        if (queue.length === 0) return;
-                        // 点某一首：整部作品的曲目并入播放列表，不替换已有列表
-                        appendTracksToQueue(queue);
-                        // 必须走 playTrack：loadAndPlay 里才会顺带取 .vtt 字幕转成歌词
-                        player.playTrack(queue[index]);
-                    }}
-                />
-            )}
-            {tab === "otome" && (
-                <Asmr18Page
-                    onPlayWork={(queue, index) => {
-                        if (queue.length === 0) return;
-                        const track = queue[index];
-                        // 点某一部作品：先把这条音频并进播放列表，不替换已有列表
-                        appendTracksToQueue(queue);
-                        // 一部作品只有一条音频：已在播时再点，直接从开头重播，不重复拉流
-                        if (player.currentTrack?.id === track.id) {
-                            player.seek(0);
-                            player.resume();
-                            return;
-                        }
-                        // HLS（m3u8）交给播放器的 loadAndPlay 走 hls.js 分支
-                        player.playTrack(track);
-                    }}
-                />
-            )}
             {tab === "together" && <ListeningLibrary heroActions={headerAccessory} heroSessionId={listeningSessionId} />}
             {tab === "recommend" && hasNetease && (dailyView ? (
                 <DailySongsPage
@@ -626,8 +592,8 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
             )}
 
             {/* Three primary destinations; search and local remain child pages. */}
-            <nav className={"music-tabbar " + privateStyles.dockGlass} aria-label="音乐导航" data-selection={tab === "asmr" ? "1" : tab === "otome" ? "2" : tab === "together" ? "3" : tab === "mine" || tab === "local" ? "4" : "0"}>
-                {([{ id: "recommend", name: "发现", icon: <Search size={20} /> }, { id: "asmr", name: "ASMR", icon: <Mic2 size={20} /> }, { id: "otome", name: "乙女", icon: <Radio size={20} /> }, { id: "together", name: "一起听", icon: <Headphones size={20} /> }, { id: "mine", name: "我的", icon: <Music size={20} /> }] as const).map(item => (
+            <nav className={"music-tabbar " + privateStyles.dockGlass} aria-label="音乐导航" data-selection={tab === "together" ? "1" : tab === "mine" || tab === "local" ? "2" : "0"}>
+                {([{ id: "recommend", name: "发现", icon: <Search size={20} /> }, { id: "together", name: "一起听", icon: <Headphones size={20} /> }, { id: "mine", name: "我的", icon: <Music size={20} /> }] as const).map(item => (
                     <button key={item.id} className="music-tabbar-item" aria-current={(tab === item.id || (item.id === "recommend" && tab === "search") || (item.id === "mine" && tab === "local")) ? "page" : undefined}
                         {...((tab === item.id || (item.id === "recommend" && tab === "search") || (item.id === "mine" && tab === "local")) ? { "data-active": "" } : {})}
                         onClick={() => { setTab(item.id); setActivePlaylist(null); setDailyView(null); }}>{item.icon}<span>{item.name}</span></button>

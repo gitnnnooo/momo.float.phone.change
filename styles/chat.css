@@ -9151,6 +9151,69 @@
   content: none;
 }
 
+/* ── 线下模式沉浸阅读：右侧中间的「回到最上面 / 到最下面」按钮 ── */
+
+.chat-offline-jump {
+    position: fixed;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 2px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--c-panel) 78%, transparent);
+    border: 1px solid color-mix(in srgb, var(--c-text) 12%, transparent);
+    backdrop-filter: blur(16px) saturate(140%);
+    -webkit-backdrop-filter: blur(16px) saturate(140%);
+    box-shadow: 0 6px 18px #00000026;
+    /* 平时半透明隐藏，滑动时浮现，停下后慢慢淡出 */
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 600ms ease;
+    animation: chatOfflineJumpIn 160ms ease;
+}
+
+.chat-offline-jump[data-visible] {
+    opacity: 0.65;
+    pointer-events: auto;
+}
+
+.chat-offline-jump[data-visible]:active {
+    opacity: 0.9;
+}
+
+.chat-offline-jump button {
+    width: 32px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: color-mix(in srgb, var(--c-text) 78%, transparent);
+    transition: background 160ms ease, color 160ms ease;
+}
+
+.chat-offline-jump button:active {
+    background: color-mix(in srgb, var(--c-text) 12%, transparent);
+    color: var(--c-text);
+}
+
+.chat-offline-jump-divider {
+    width: 16px;
+    height: 1px;
+    flex-shrink: 0;
+    background: color-mix(in srgb, var(--c-text) 14%, transparent);
+}
+
+@keyframes chatOfflineJumpIn {
+    from { opacity: 0; transform: translateY(-50%) translateX(6px); }
+    to { opacity: 1; transform: translateY(-50%) translateX(0); }
+}
+
 /* ── 线下模式头像占位 ──
    线下模式头像已嵌入卡片左上角/右上角，不再隐藏。 */
 .chat-offline-avatar img {

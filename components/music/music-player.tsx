@@ -5,7 +5,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, Heart, MessageCircle, X, Send } from "lucide-react";
-import { requestMusicHome, MUSIC_QUEUE_EVENT, consumeMusicQueueRequest } from "@/lib/music-navigation";
+import { MUSIC_QUEUE_EVENT, consumeMusicQueueRequest } from "@/lib/music-navigation";
+import { requestAsmr18Browse, requestAsmrSearch } from "@/lib/asmr-navigation";
+import { asmrCoverUrl, asmrMediaUrl, getAsmrWorkBrief, getAsmrWorkVas, listAsmrRelatedWorks, listAsmrTracks, type AsmrRelatedWork, type AsmrTrack } from "@/lib/asmr-service";
+import { getAsmr18RelatedWorks, getAsmr18WorkTags, toAsmr18Detail, asmr18SectionLabel, type Asmr18Tag, type Asmr18Work } from "@/lib/asmr18-service";
+import { blgoSectionLabel, blgoSlugOf, blgoStreamUrl, blgoTrackId, getBlgoDetail, type BlgoDetail, type BlgoWork } from "@/lib/blgo-service";
+import { requestBlgoBrowse } from "@/lib/blgo-navigation";
 import privateStyles from "./music-private.module.css";
 import { useMusicPlayer, type PlayMode } from "@/lib/music-context";
 import { createMusicListeningContext, parseTimedLyrics, lyricTimestamp, type MusicListeningContext, type TimedLyric } from "@/lib/music-listening";
@@ -27,6 +32,7 @@ import MusicCommentsPage from "./music-comments";
 import MusicArtistPage from "./music-artist";
 import { loadMusicBg, playerBgStyle, MUSIC_BG_EVENT, type MusicBgConfig } from "@/lib/music-bg";
 import { loadFavorites, toggleFavorite } from "@/lib/music-favorites";
+import { AsmrCollectionPicker } from "@/components/asmr/asmr-collection-picker";
 import type { MusicTrack } from "@/lib/music-storage";
 import {
     loadMusicThemeMode, resolveMusicTheme, MUSIC_THEME_EVENT, type ResolvedMusicTheme,
@@ -34,8 +40,9 @@ import {
 
 const PLAY_MODE_ICONS: Record<PlayMode, { svg: string; label: string }> = {
     sequence: {
-        svg: `<path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>`,
-        label: "顺序播放",
+        // 列表循环：方形回路 + 左右箭头（参考图的方矩形观感），播到最后一首回到第一首
+        svg: `<path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z" fill="currentColor"/>`,
+        label: "列表循环",
     },
     shuffle: {
         svg: `<path d="M18 4l3 3-3 3M18 14l3 3-3 3M3 7h3a5 5 0 0 1 5 5 5 5 0 0 0 5 5h5M21 7h-5a5 5 0 0 0-3.16 1.13M3 17h3a5 5 0 0 0 3.16-1.13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,
@@ -78,22 +85,223 @@ function TrackMarquee({ text }: { text: string }) {
 export default function MusicPlayer() {
     const player = useMusicPlayer();
     const [view, setView] = useState<BodyView>("cover");
+    // 播放页默认用唱片样式（黑胶 + 封面贴纸），用户手动切过才按保存的样式来
     const [playerStyle, setPlayerStyle] = useState<PlayerStyle>(() =>
-        (typeof window !== "undefined" && kvGet("music-player-style") === "vinyl") ? "vinyl" : "modern");
+        (typeof window !== "undefined" && kvGet("music-player-style") === "modern") ? "modern" : "vinyl");
     const [showQueue, setShowQueue] = useState(false);
+    /** ASMR 通道的「加入收藏夹」弹窗 */
+    const [showCollectionPicker, setShowCollectionPicker] = useState(false);
     const [showComments, setShowComments] = useState(false);
-    const [showFavorites, setShowFavorites] = useState(false);
-    /** 本地收藏夹：喜欢过的曲目 */
-    const [favoriteTracks, setFavoriteTracks] = useState<MusicTrack[]>(() => loadFavorites());
+    /** 本地收藏夹：喜欢过的曲目（按当前播放通道 music / asmr 分开） */
+    const [favoriteTracks, setFavoriteTracks] = useState<MusicTrack[]>(() => loadFavorites(player.scope));
     const favoriteIdSet = useMemo(() => new Set(favoriteTracks.map(item => item.id)), [favoriteTracks]);
 
-    const refreshFavorites = useCallback(() => setFavoriteTracks(loadFavorites()), []);
+    const refreshFavorites = useCallback(() => setFavoriteTracks(loadFavorites(player.scope)), [player.scope]);
+
+    // 通道切换后重新读一遍该通道的收藏
+    useEffect(() => { refreshFavorites(); }, [refreshFavorites]);
+
+    /** 关联作品：当前 ASMR 作品在库内的其他语言版本 */
+    const [relatedWorks, setRelatedWorks] = useState<AsmrRelatedWork[]>([]);
+    const relatedLoadingRef = useRef(false);
+    const currentWorkId = player.currentTrack?.workId ?? null;
+    useEffect(() => {
+        if (!currentWorkId) { setRelatedWorks([]); return; }
+        let alive = true;
+        listAsmrRelatedWorks(currentWorkId)
+            .then(list => { if (alive) setRelatedWorks(list); })
+            .catch(() => { if (alive) setRelatedWorks([]); });
+        return () => { alive = false; };
+    }, [currentWorkId]);
+
+    /** ASMR18 作品的标签：曲目里没带标签时，按作品页现取（含声优 / 社团 / 类型） */
+    const [remoteTags, setRemoteTags] = useState<Asmr18Tag[]>([]);
+    const currentTrackId = player.currentTrack?.id ?? null;
+    const currentWorkSection = player.currentTrack?.workSection;
+    useEffect(() => {
+        if (!currentTrackId || !currentTrackId.startsWith("asmr18_")) {
+            setRemoteTags([]);
+            return;
+        }
+        let alive = true;
+        getAsmr18WorkTags(currentTrackId.slice("asmr18_".length), currentWorkSection)
+            .then(tags => { if (alive) setRemoteTags(tags); })
+            .catch(() => { if (alive) setRemoteTags([]); });
+        return () => { alive = false; };
+    }, [currentTrackId, currentWorkSection]);
+
+    /** ASMR18 作品的关联作品（作品页底部的「関連」） */
+    const [relatedAsmr18, setRelatedAsmr18] = useState<Asmr18Work[]>([]);
+    useEffect(() => {
+        if (!currentTrackId || !currentTrackId.startsWith("asmr18_")) {
+            setRelatedAsmr18([]);
+            return;
+        }
+        let alive = true;
+        getAsmr18RelatedWorks(currentTrackId.slice("asmr18_".length), currentWorkSection)
+            .then(list => { if (alive) setRelatedAsmr18(list); })
+            .catch(() => { if (alive) setRelatedAsmr18([]); });
+        return () => { alive = false; };
+    }, [currentTrackId, currentWorkSection]);
+
+    /** Kikoeru 作品的声优（作品页「CV」一栏）：显示在播放页标签最前面 */
+    const [kikoeruVas, setKikoeruVas] = useState<string[]>([]);
+    const isKikoeruTrack = !!currentTrackId && !currentTrackId.startsWith("asmr18_") && !currentTrackId.startsWith("blgo_");
+    useEffect(() => {
+        if (!currentWorkId || !isKikoeruTrack) { setKikoeruVas([]); return; }
+        let alive = true;
+        getAsmrWorkVas(currentWorkId)
+            .then(list => { if (alive) setKikoeruVas(list); })
+            .catch(() => { if (alive) setKikoeruVas([]); });
+        return () => { alive = false; };
+    }, [currentWorkId, isKikoeruTrack]);
+
+    /** 当前 Kikoeru 作品的全部曲目：作品里有多个条目时，播放页可直接切条目 */
+    const [workTracks, setWorkTracks] = useState<AsmrTrack[]>([]);
+    useEffect(() => {
+        if (!currentWorkId || !isKikoeruTrack) { setWorkTracks([]); return; }
+        let alive = true;
+        listAsmrTracks(currentWorkId)
+            .then(result => { if (alive) setWorkTracks(result.tracks); })
+            .catch(() => { if (alive) setWorkTracks([]); });
+        return () => { alive = false; };
+    }, [currentWorkId, isKikoeruTrack]);
+
+    /** 点作品里的其他条目：把整部作品的曲目并进播放列表，再播选中的那条 */
+    const playWorkTrack = useCallback((item: AsmrTrack) => {
+        if (!currentWorkId) return;
+        const current = player.currentTrack;
+        const queue: MusicTrack[] = workTracks.map(track => ({
+            id: track.id,
+            title: track.title.slice(0, 120),
+            artist: current?.artist || "ASMR.one",
+            duration: track.duration ?? 0,
+            coverUrl: asmrCoverUrl(currentWorkId, "main"),
+            liked: false,
+            addedAt: new Date().toISOString(),
+            streamUrl: asmrMediaUrl(track.url),
+            subtitleUrl: track.subtitleUrl,
+            tags: current?.tags,
+            workId: currentWorkId,
+        }));
+        const existing = new Set(player.queue.map(track => track.id));
+        const missing = queue.filter(track => !existing.has(track.id));
+        if (missing.length > 0) player.setQueue([...player.queue, ...missing]);
+        const target = queue.find(track => track.id === item.id);
+        if (target) player.playTrack(target);
+    }, [currentWorkId, player, workTracks]);
+
+    /** 点乙女关联作品：并进播放列表并直接播这一部 */
+    const playAsmr18Work = useCallback((work: Asmr18Work) => {
+        const detail = toAsmr18Detail(work);
+        const track: MusicTrack = {
+            id: `asmr18_${work.slug}`,
+            title: work.title.slice(0, 120),
+            artist: asmr18SectionLabel(work.section),
+            duration: 0,
+            coverUrl: detail.coverUrl,
+            liked: false,
+            addedAt: new Date().toISOString(),
+            streamUrl: detail.streamUrl,
+            workSection: work.section,
+        };
+        const existing = new Set(player.queue.map(item => item.id));
+        if (!existing.has(track.id)) player.setQueue([...player.queue, track]);
+        player.playTrack(track);
+    }, [player]);
+
+    /** BLGO 作品详情（标签 + 关联作品）：一次请求拿全 */
+    const [blgoDetail, setBlgoDetail] = useState<BlgoDetail | null>(null);
+    const blgoSlug = player.currentTrack?.id.startsWith("blgo_")
+        ? (player.currentTrack.workSlug ?? blgoSlugOf(player.currentTrack.id))
+        : null;
+    useEffect(() => {
+        if (!blgoSlug) { setBlgoDetail(null); return; }
+        let alive = true;
+        getBlgoDetail(blgoSlug, currentWorkSection)
+            .then(detail => { if (alive) setBlgoDetail(detail); })
+            .catch(() => { if (alive) setBlgoDetail(null); });
+        return () => { alive = false; };
+    }, [blgoSlug, currentWorkSection]);
+
+    /** 点 BLGO 关联作品：先取音频编号，再并进播放列表并直接播 */
+    const playBlgoWork = useCallback(async (work: BlgoWork) => {
+        const detail = await getBlgoDetail(work.slug, work.section);
+        const code = detail.codes[0];
+        if (!code) return;
+        const track: MusicTrack = {
+            id: blgoTrackId(work.slug, code),
+            title: work.title.slice(0, 120),
+            artist: work.cvs?.length ? work.cvs.join(" / ") : blgoSectionLabel(work.section),
+            duration: 0,
+            coverUrl: work.coverUrl,
+            liked: false,
+            addedAt: new Date().toISOString(),
+            streamUrl: blgoStreamUrl(code),
+            workSection: work.section,
+            workSlug: work.slug,
+        };
+        const existing = new Set(player.queue.map(item => item.id));
+        if (!existing.has(track.id)) player.setQueue([...player.queue, track]);
+        player.playTrack(track);
+    }, [player]);
+
+    /** 关联作品：ASMR.one 与乙女两种来源合成一排展示 */
+    const playRelatedWork = useCallback(async (work: AsmrRelatedWork) => {        if (relatedLoadingRef.current) return;
+        relatedLoadingRef.current = true;
+        try {
+            const [brief, trackResult] = await Promise.all([getAsmrWorkBrief(work.id), listAsmrTracks(work.id)]);
+            const tracks = trackResult.tracks;
+            if (tracks.length === 0) return;
+            const queue: MusicTrack[] = tracks.map(item => ({
+                id: item.id,
+                title: item.title.slice(0, 120),
+                artist: brief?.artist || "ASMR.one",
+                duration: item.duration ?? 0,
+                coverUrl: asmrCoverUrl(work.id, "main"),
+                liked: false,
+                addedAt: new Date().toISOString(),
+                streamUrl: asmrMediaUrl(item.url),
+                subtitleUrl: item.subtitleUrl,
+                tags: brief?.tags?.length ? brief.tags : undefined,
+                workId: work.id,
+            }));
+            const existing = new Set(player.queue.map(item => item.id));
+            const missing = queue.filter(item => !existing.has(item.id));
+            if (missing.length > 0) player.setQueue([...player.queue, ...missing]);
+            player.playTrack(queue[0]);
+        } finally {
+            relatedLoadingRef.current = false;
+        }
+    }, [player]);
+
+    /** 关联作品一排：ASMR.one、乙女、BLGO 三种来源合并展示（只显示封面） */
+    const relatedItems = [
+        ...relatedWorks.map(work => ({
+            key: `kikoeru-${work.id}`,
+            title: work.title,
+            coverUrl: work.coverUrl,
+            play: () => { void playRelatedWork(work); },
+        })),
+        ...relatedAsmr18.map(work => ({
+            key: `asmr18-${work.slug}`,
+            title: work.title,
+            coverUrl: work.coverUrl,
+            play: () => playAsmr18Work(work),
+        })),
+        ...(blgoDetail?.related ?? []).map(work => ({
+            key: `blgo-${work.slug}`,
+            title: work.title,
+            coverUrl: work.coverUrl,
+            play: () => { void playBlgoWork(work); },
+        })),
+    ];
 
     /** 收藏 / 取消收藏；收藏夹与播放列表里的心形共用这一处逻辑 */
     const handleToggleFavorite = useCallback((track: MusicTrack) => {
-        toggleFavorite(track);
+        toggleFavorite(track, player.scope);
         refreshFavorites();
-    }, [refreshFavorites]);
+    }, [player.scope, refreshFavorites]);
 
     // 外部（聊天里的一起听卡片等）请求打开播放列表
     useEffect(() => {
@@ -413,7 +621,7 @@ export default function MusicPlayer() {
         const current = player.currentTrack;
         if (!current) return;
         const wasFavorite = favoriteIdSet.has(current.id);
-        toggleFavorite(current);
+        toggleFavorite(current, player.scope);
         refreshFavorites();
         setShowPlaylistPicker(false);
         setAddResult({ ok: true, message: wasFavorite ? "已从收藏夹移除" : "已加入收藏夹" });
@@ -517,6 +725,16 @@ export default function MusicPlayer() {
 
     if (!track) return null;
 
+    /** 当前曲目的标签：Kikoeru 的声优（CV）排最前，其次曲目自带的标签，最后 ASMR18 / BLGO 现取的站点标签 */
+    const baseTags: { name: string; kind?: string; href?: string; source?: "asmr18" | "blgo" }[] = track.tags?.length
+        ? track.tags.map(name => ({ name }))
+        : remoteTags.length > 0
+            ? remoteTags.map(tag => ({ name: tag.name, kind: tag.kind, href: tag.href, source: "asmr18" as const }))
+            : (blgoDetail?.tags ?? []).map(tag => ({ name: tag.name, kind: tag.kind, href: tag.href, source: "blgo" as const }));
+    const displayTags: { name: string; kind?: string; href?: string; source?: "asmr18" | "blgo" }[] = [
+        ...kikoeruVas.map(name => ({ name, kind: "cv" as const })),
+        ...baseTags,
+    ];
     const hasLyrics = parsedLyrics.length > 0;
     const modeInfo = PLAY_MODE_ICONS[player.playMode];
     const customBg = playerBgStyle(bgCfg, resolvedTheme);
@@ -560,6 +778,9 @@ export default function MusicPlayer() {
 
             <div className="mp-top">
                 <button className="mp-dismiss" onClick={player.closeFullPlayer} aria-label="返回上一页" title="返回上一页"><ChevronLeft size={25} strokeWidth={1.8} aria-hidden="true" /></button>
+                <button className="mp-dismiss mp-top-share" aria-label="分享到聊天" title="分享到聊天" onClick={openShareViaChat}>
+                    <svg aria-hidden="true" width="23" height="23" viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M5.5 20a11 11 0 1 1 17 0M8.2 17.6a7.5 7.5 0 1 1 11.6 0M10.8 15.2a4 4 0 1 1 6.4 0" /><path d="m14 15 7.5 10H6.5z" fill="currentColor" stroke="none" /></svg>
+                </button>
             </div>
 
             <ListeningPlayerPresence />
@@ -707,6 +928,70 @@ export default function MusicPlayer() {
 
                     </div>
                 )}
+
+                {/* 关联作品与标签跟封面/唱片放在同一块里，整体居中，不往下方播放信息挤 */}
+                {view === "cover" && relatedItems.length > 0 && (
+                    <div className="mp-related" aria-label="关联作品">
+                        {relatedItems.map(item => (
+                            <button
+                                key={item.key}
+                                type="button"
+                                className="mp-related-item"
+                                title={item.title}
+                                aria-label={`播放关联作品 ${item.title}`}
+                                onClick={item.play}
+                            >
+                                <img src={item.coverUrl} alt="" loading="lazy" />
+                            </button>
+                        ))}
+                    </div>
+                )}
+
+                {view === "cover" && displayTags.length > 0 && (
+                    <div className="mp-tags" aria-label="曲目标签">
+                        {displayTags.map(item => (
+                            <button
+                                key={`${item.source ?? "local"}-${item.kind ?? "tag"}-${item.name}`}
+                                type="button"
+                                className="mp-tag"
+                                aria-label={item.href ? `按标签 ${item.name} 筛选列表` : `搜索标签 ${item.name}`}
+                                onClick={() => {
+                                    player.closeFullPlayer();
+                                    // 乙女 / BLGO 的标签带归档路径，直接回对应页筛选；Kikoeru 的标签走搜索
+                                    if (item.source === "asmr18" && item.href) requestAsmr18Browse({ name: item.name, href: item.href });
+                                    else if (item.source === "blgo" && item.href) requestBlgoBrowse({ name: item.name, href: item.href });
+                                    else requestAsmrSearch(item.name);
+                                }}
+                            >
+                                {item.kind === "cv"
+                                    ? `CV · ${item.name}`
+                                    : item.kind === "circle"
+                                        ? `社团 · ${item.name}`
+                                        : item.kind === "series" ? `系列 · ${item.name}` : item.name}
+                            </button>
+                        ))}
+                    </div>
+                )}
+                {view === "cover" && isKikoeruTrack && workTracks.length > 1 && (
+                    <div className="mp-work-tracks" aria-label="作品曲目">
+                        {workTracks.map((item, index) => {
+                            const active = item.id === currentTrackId;
+                            return (
+                                <button
+                                    key={item.id}
+                                    type="button"
+                                    className="mp-work-track"
+                                    {...(active ? { "data-current": "" } : {})}
+                                    title={item.title}
+                                    onClick={() => playWorkTrack(item)}
+                                >
+                                    <span className="mp-work-track-idx">{String(index + 1).padStart(2, "0")}</span>
+                                    <span className="mp-work-track-title">{item.title}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                )}
             </div>
 
             <div className="mp-track-row">
@@ -719,10 +1004,36 @@ export default function MusicPlayer() {
                 </div>
 
                 <div className="mp-track-actions">
-                <button className="mp-icon-button" aria-label={"歌曲评论" + (commentTotal ? "，" + formatCount(commentTotal) + "条" : "")} onClick={() => { if (!isNeteaseTrack) { showMusicToast("本地歌曲暂无评论区"); return; } setShowComments(true); }}><MessageCircle size={20} strokeWidth={1.7} /></button>
-                    <button className="mp-icon-button" aria-label="收藏到歌单" aria-pressed={likedNow} onClick={handleLike} style={likedNow ? { color: "var(--c-music-primary)" } : undefined}><Heart size={22} fill={likedNow ? "currentColor" : "none"} strokeWidth={1.7} /></button>
-                    <button className="mp-icon-button" onClick={cyclePlayMode} aria-label={modeInfo.label} title={modeInfo.label}>
-                        <svg width="22" height="22" viewBox="0 0 24 24" dangerouslySetInnerHTML={{ __html: modeInfo.svg }} />
+                    <button
+                        className="mp-icon-button mp-action-count"
+                        aria-label={player.scope === "asmr" ? "收藏到收藏夹" : "收藏到歌单"}
+                        aria-pressed={likedNow}
+                        onClick={player.scope === "asmr" ? toggleCurrentFavorite : handleLike}
+                        style={likedNow ? { color: "var(--c-music-primary)" } : undefined}
+                    >
+                        <Heart size={22} fill={likedNow ? "currentColor" : "none"} strokeWidth={1.7} />
+                        {favoriteTracks.length > 0 && <span className="mp-action-num">{formatCount(favoriteTracks.length)}</span>}
+                    </button>
+                    <button
+                        className="mp-icon-button mp-action-count"
+                        aria-label={player.scope === "asmr" ? "收藏到歌单" : "歌曲评论" + (commentTotal ? "，" + formatCount(commentTotal) + "条" : "")}
+                        onClick={() => {
+                            // ASMR 通道没有评论区：这个位置放「收藏到歌单」，点开选择歌单收进去
+                            if (player.scope === "asmr") { setShowCollectionPicker(true); return; }
+                            if (!isNeteaseTrack) { showMusicToast("本地歌曲暂无评论区"); return; }
+                            setShowComments(true);
+                        }}
+                    >
+                        {player.scope === "asmr" ? (
+                            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M7.5 3.5h9" />
+                                <rect x="4" y="7" width="16" height="13" rx="4" />
+                                <path d="M12 10.5v6M9 13.5h6" />
+                            </svg>
+                        ) : (
+                            <MessageCircle size={20} strokeWidth={1.7} />
+                        )}
+                        {player.scope !== "asmr" && commentTotal > 0 && <span className="mp-action-num">{formatCount(commentTotal)}</span>}
                     </button>
                 </div>
 
@@ -733,15 +1044,22 @@ export default function MusicPlayer() {
                     aria-label="播放进度" aria-valuetext={formatTime(currentTime) + " / " + formatTime(player.duration)}
                     style={{ "--mp-fill": Math.max(0, Math.min(100, progress * 100)) + "%" } as React.CSSProperties}
                     onChange={e => player.seek(Number(e.target.value))} />
-                <div className="mp-times"><span>{formatTime(currentTime)}</span><span>−{formatTime(Math.max(0, player.duration - currentTime))}</span></div>
+                <div className="mp-times">
+                    <span>{formatTime(currentTime)}</span>
+                    <span className="mp-time-hint">{player.scope === "asmr" ? (track.id.startsWith("asmr18_") ? "Fans" : track.id.startsWith("blgo_") ? "Blgo" : "Kikoeru") : "音乐"} · {modeInfo.label}</span>
+                    <span>−{formatTime(Math.max(0, player.duration - currentTime))}</span>
+                </div>
             </div>
 
-            {/* Controls */}
+            {/* Controls：最左播放模式、最右播放列表，中间上一首/播放/下一首 */}
             <div className="mp-controls">
 
+                <button className="music-player-ctrl-btn mp-ctrl mp-ctrl-edge" onClick={cyclePlayMode} aria-label={modeInfo.label} title={modeInfo.label}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" dangerouslySetInnerHTML={{ __html: modeInfo.svg }} />
+                </button>
                 <button className="music-player-ctrl-btn mp-ctrl" onClick={handlePrev} aria-label="上一首">
                     <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M11 5v14L1 12zm11 0v14l-10-7z" />
+                        <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
                     </svg>
                 </button>
                 <button className="music-player-ctrl-btn mp-ctrl-play" onClick={player.togglePlay} aria-label={player.isPlaying ? "暂停" : "播放"}>
@@ -757,43 +1075,26 @@ export default function MusicPlayer() {
                 </button>
                 <button className="music-player-ctrl-btn mp-ctrl" onClick={handleNext} aria-label="下一首">
                     <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M2 5v14l10-7zm11 0v14l10-7z" />
+                        <path d="M6 18l8.5-6L6 6v12zm8.5 0h2V6h-2v12z" />
                     </svg>
                 </button>
-
-            </div>
-
-
-            <div className="mp-footer">
-                <button className="music-player-ctrl-btn mp-ctrl-side" aria-label="返回音乐首页" title="返回音乐首页" onClick={() => { player.closeFullPlayer(); requestMusicHome(); }}>
-                    <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-                        <path fill="currentColor" fillRule="evenodd" d="M26 10H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h20a2 2 0 0 0 2-2V12a2 2 0 0 0-2-2ZM20.8 12.6l-7.4 1.5a.8.8 0 0 0-.6.8v7.2l-1.3.3c-1.4.3-2.1 1-1.9 2 .2 1 1.3 1.4 2.6 1.1 1.5-.3 2.2-1.1 2.2-2.4v-6.4l6-1.2v5.1l-1.3.3c-1.4.3-2.1 1-1.9 2 .2 1 1.3 1.4 2.6 1.1 1.5-.3 2.2-1.1 2.2-2.4v-8.3c0-.6-.4-.8-1.2-.7Z" />
-                        <path fill="currentColor" d="M6 6h20v2H6zm2-4h16v2H8z" />
-                    </svg>
-                </button>
-                <button className="music-player-ctrl-btn mp-ctrl-side mp-share-button" aria-label="分享到聊天" title="分享到聊天" onClick={openShareViaChat}><svg aria-hidden="true" width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M5.5 20a11 11 0 1 1 17 0M8.2 17.6a7.5 7.5 0 1 1 11.6 0M10.8 15.2a4 4 0 1 1 6.4 0" /><path d="m14 15 7.5 10H6.5z" fill="currentColor" stroke="none" /></svg></button>
                 <button
-                    className="music-player-ctrl-btn mp-ctrl-side"
-                    aria-label="我的收藏"
-                    title="我的收藏"
-                    onClick={() => { refreshFavorites(); setShowFavorites(true); }}
-                >
-                    <Heart size={26} strokeWidth={1.6} />
-                </button>
-                <button
-                    className="music-player-ctrl-btn mp-ctrl-side"
+                    className="music-player-ctrl-btn mp-ctrl mp-ctrl-edge"
                     onClick={() => setShowQueue(true)}
                     disabled={player.queue.length === 0}
+                    aria-label="播放列表"
                     title="播放列表"
                 >
-                    <svg aria-hidden="true" width="28" height="28" viewBox="1 0 22 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                        <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M16 6H3M12 12H3M12 18H3" />
+                        <path d="M21 15V6" />
+                        <circle cx="18.5" cy="15.5" r="2.5" />
                     </svg>
                 </button>
 
             </div>
 
-            {/* Queue drawer */}
+            {/* 播放列表：只列当前队列 */}
             {showQueue && (
                 <div className="music-queue-overlay" onClick={() => setShowQueue(false)}>
                     <div className="music-queue-drawer" onClick={e => e.stopPropagation()}>
@@ -853,67 +1154,6 @@ export default function MusicPlayer() {
                 </div>
             )}
 
-            {/* Favorites drawer */}
-            {showFavorites && (
-                <div className="music-queue-overlay" onClick={() => setShowFavorites(false)}>
-                    <div className="music-queue-drawer" onClick={e => e.stopPropagation()}>
-                        <div className="music-queue-header">
-                            <div className="music-queue-heading">
-                                <span>收藏夹</span>
-                                <span className="music-queue-count">{favoriteTracks.length}首</span>
-                            </div>
-                            <button
-                                className="music-queue-clear"
-                                disabled={!player.currentTrack || favoriteIdSet.has(player.currentTrack.id)}
-                                onClick={() => { if (player.currentTrack) handleToggleFavorite(player.currentTrack); }}
-                            >
-                                {player.currentTrack && favoriteIdSet.has(player.currentTrack.id) ? "已收藏" : "收藏当前"}
-                            </button>
-                        </div>
-                        <div className="music-queue-list">
-                            {favoriteTracks.map((t, idx) => {
-                                const isCurrent = t.id === track.id;
-                                return (
-                                    <div
-                                        key={t.id}
-                                        className="music-queue-item"
-                                        role="button"
-                                        tabIndex={0}
-                                        {...(isCurrent ? { "data-current": "" } : {})}
-                                        onClick={() => {
-                                            // 收藏里没有的就并进播放列表，再切过去播
-                                            if (!player.queue.some(item => item.id === t.id)) player.setQueue([...player.queue, t]);
-                                            player.playTrack(t);
-                                        }}
-                                    >
-                                        <span className="music-queue-item-idx">{idx + 1}</span>
-                                        <div className="music-queue-item-info">
-                                            <div className="music-queue-item-title">{t.title}</div>
-                                            <div className="music-queue-item-artist">{t.artist}</div>
-                                        </div>
-                                        {isCurrent && player.isPlaying && (
-                                            <div className="music-wave music-queue-wave">{[0, 1, 2].map(i => <span key={i} className="music-wave-bar" style={{ animationDelay: `${i * 0.15}s` }} />)}</div>
-                                        )}
-                                        <button
-                                            className="music-queue-item-fav"
-                                            aria-label="取消收藏"
-                                            onClick={e => { e.stopPropagation(); toggleFavorite(t); refreshFavorites(); }}
-                                        >
-                                            <Heart size={13} fill="currentColor" strokeWidth={1.6} />
-                                        </button>
-                                    </div>
-                                );
-                            })}
-                            {favoriteTracks.length === 0 && (
-                                <div className="music-queue-empty">
-                                    还没有收藏。播放时点心形，或在播放列表里点每首歌右边的 ♡
-                                </div>
-                            )}
-                        </div>
-                    </div>
-                </div>
-            )}
-
             {/* Playlist picker overlay */}
             {showPlaylistPicker && (
                 <div className="music-playlist-picker-overlay" onClick={() => setShowPlaylistPicker(false)}>
@@ -945,6 +1185,14 @@ export default function MusicPlayer() {
                         </div>
                     </div>
                 </div>
+            )}
+
+            {/* ASMR：加入收藏夹 / 喜欢 */}
+            {showCollectionPicker && (
+                <AsmrCollectionPicker
+                    tracks={player.currentTrack ? [player.currentTrack] : []}
+                    onClose={() => { setShowCollectionPicker(false); refreshFavorites(); }}
+                />
             )}
 
             {/* Comments overlay */}

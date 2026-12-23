@@ -1,0 +1,169 @@
+/* 独立 ASMR 应用的外壳：底部迷你播放条 + 悬浮 dock（延续音乐 APP 的毛玻璃风格） */
+
+.bottomDock {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+    padding: 0 16px max(12px, env(safe-area-inset-bottom));
+}
+
+/* ── 迷你播放条 ── */
+
+.nowBar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 60px;
+    padding: 8px 10px;
+    border-radius: 22px;
+    background: color-mix(in srgb, var(--c-music-panel) 82%, transparent);
+    border: 1px solid color-mix(in srgb, var(--c-music-text) 7%, transparent);
+    backdrop-filter: blur(24px) saturate(125%);
+    -webkit-backdrop-filter: blur(24px) saturate(125%);
+    box-shadow: 0 3px 14px #0000000d;
+    cursor: pointer;
+    transition: transform 160ms ease;
+}
+
+.nowBar:active {
+    transform: scale(0.985);
+}
+
+/* 队列为空时的占位态：播放条仍然常驻，只是不响应点击 */
+.nowBar[data-empty] {
+    cursor: default;
+}
+
+.nowBar[data-empty]:active {
+    transform: none;
+}
+
+.nowBar[data-empty] .nowTitle {
+    color: var(--c-music-text-dim);
+    font-weight: 400;
+}
+
+.nowCover {
+    width: 42px;
+    height: 42px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    overflow: hidden;
+    background: var(--c-music-surface-solid);
+    color: var(--c-music-accent);
+}
+
+.nowCover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.nowCover[data-playing] {
+    animation: music-vinyl-spin 8s linear infinite;
+}
+
+.nowInfo {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.nowTitle {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--c-music-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.nowArtist {
+    font-size: 10.5px;
+    color: var(--c-music-text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.nowControls {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+}
+
+.nowControls button {
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--c-music-text);
+    transition: background 160ms ease;
+}
+
+.nowControls button:active {
+    background: color-mix(in srgb, var(--c-music-text) 8%, transparent);
+}
+
+/* ── 悬浮 dock ── */
+
+/* ── 底部 dock：整条贴底的功能栏（不是悬浮胶囊） ── */
+
+.dock {
+    display: flex;
+    gap: 0;
+    flex-shrink: 0;
+    /* 左右撑满到底、吃掉父级的下内边距 */
+    margin: 0 -16px calc(-1 * max(12px, env(safe-area-inset-bottom)));
+    padding: 4px 10px max(12px, env(safe-area-inset-bottom));
+    border-radius: 0;
+    background: color-mix(in srgb, var(--c-music-surface-solid) 72%, transparent);
+    border-top: 1px solid color-mix(in srgb, var(--c-music-text) 8%, transparent);
+    backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
+}
+
+.dockItem {
+    flex: 1;
+    min-width: 0;
+    min-height: 46px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: color-mix(in srgb, var(--c-music-text) 52%, transparent);
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: -0.2px;
+    transition: color 200ms ease, transform 180ms ease;
+}
+
+.dockItem span {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.dockItem[data-active] {
+    background: transparent;
+    color: var(--c-music-text);
+    font-weight: 600;
+}
+
+.dockItem:active {
+    transform: scale(0.96);
+}

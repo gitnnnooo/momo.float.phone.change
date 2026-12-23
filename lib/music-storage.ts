@@ -20,7 +20,22 @@ export type MusicTrack = {
     streamStart?: number;
     /** 在线音源的字幕地址，播放时自动取来当歌词。 */
     subtitleUrl?: string;
+    /** 曲目标签（来自 ASMR.one 作品页），播放页封面下方展示。 */
+    tags?: string[];
+    /** ASMR.one 作品 id：用来取该作品的「关联作品」。 */
+    workId?: number;
+    /** ASMR18 作品所在分区（girls / boys / allages）：取标签时要拼作品页地址。 */
+    workSection?: string;
+    /** BLGO 作品编号：播放页据此取标签与关联作品。 */
+    workSlug?: string;
 };
+
+/** 判断一条曲目是否属于 ASMR 通道：Kikoeru 带 workId，Fans / Blgo 带固定前缀。 */
+export function isAsmrTrack(track: MusicTrack): boolean {
+    return track.workId != null
+        || track.id.startsWith("asmr18_")
+        || track.id.startsWith("blgo_");
+}
 
 // ── IndexedDB Setup ──
 

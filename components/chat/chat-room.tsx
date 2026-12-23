@@ -81,7 +81,7 @@ import { useKeyboardDismissAutoSend } from "@/components/chat/use-keyboard-dismi
 import { cancelBailoutKey } from "@/lib/push-bailout-client";
 import { PENDING_REPLY_PREFIX } from "@/lib/friend-request-engine";
 import type { UserIdentity } from "@/components/settings/user-identity";
-import { AlertCircle, Blocks, Bookmark, BookmarkCheck, CalendarDays, Check, ChevronLeft, ChevronRight, Clapperboard, Clock, Copy, CornerUpLeft, Gift, Languages, ListChecks, Loader2, MessageCircle, MoreHorizontal, Newspaper, PhoneCall, RotateCcw, SquarePen, Trash, Trash2, Undo2, User, WandSparkles, X } from "lucide-react";
+import { AlertCircle, Blocks, Bookmark, BookmarkCheck, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clapperboard, Clock, Copy, CornerUpLeft, Gift, Languages, ListChecks, Loader2, MessageCircle, MoreHorizontal, Newspaper, PhoneCall, RotateCcw, SquarePen, Trash, Trash2, Undo2, User, WandSparkles, X } from "lucide-react";
 import { extractScheduleItemsFromConversation, type ConversationScheduleDraft } from "@/lib/calendar-engine";
 import { upsertCalendarScheduleItem, loadCalendarWeekPlan, deleteCalendarScheduleItem } from "@/lib/calendar-storage";
 import { getWeekStartIso, getWeekdayLabel, formatIsoDate, timeToMinutes } from "@/lib/calendar-utils";
@@ -2030,6 +2030,27 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [showMusicPanel, setShowMusicPanel] = useState(false);
     const [isGenerating, setIsGenerating] = useState(false);
     const [offlineMode, setOfflineMode] = useState(false);
+    /** 线下模式沉浸阅读：点一下正文隐藏顶栏，右侧出现上/下直达按钮 */
+    const [offlineImmersive, setOfflineImmersive] = useState(false);
+    /** 上/下直达按钮是否可见：滑动时出现，停下 1.2s 后淡出 */
+    const [offlineJumpVisible, setOfflineJumpVisible] = useState(false);
+    const offlineJumpTimerRef = useRef<number | null>(null);
+
+    // 进入沉浸时先露一下按钮，之后由滚动触发显示、停下后淡出
+    useEffect(() => {
+        if (offlineJumpTimerRef.current !== null) {
+            window.clearTimeout(offlineJumpTimerRef.current);
+            offlineJumpTimerRef.current = null;
+        }
+        if (!offlineImmersive) { setOfflineJumpVisible(false); return; }
+        setOfflineJumpVisible(true);
+        offlineJumpTimerRef.current = window.setTimeout(() => setOfflineJumpVisible(false), 1200);
+    }, [offlineImmersive]);
+
+    // 卸载时清掉定时器
+    useEffect(() => () => {
+        if (offlineJumpTimerRef.current !== null) window.clearTimeout(offlineJumpTimerRef.current);
+    }, []);
     const [theaterMode, setTheaterMode] = useState(() => kvGet(CHAT_THEATER_MODE_PREFIX + session.id) === "1");
     const [offlineTurns, setOfflineTurns] = useState<ChatOfflineTurn[]>([]);
     const [offlineVisibleCount, setOfflineVisibleCount] = useState(OFFLINE_INITIAL_LOAD);
@@ -3036,6 +3057,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setUserIdentity(resolveChatAccountUserIdentity(session.chatAccountId, session.contactId, "chat"));
         setTransientMessages([]);
         setOfflineMode(!inspection && kvGet(CHAT_OFFLINE_MODE_PREFIX + session.id) === "1");
+        setOfflineImmersive(false);
         setOfflineVisibleCount(OFFLINE_INITIAL_LOAD);
         // 输入框按 session.id 作为 key 重新挂载，草稿由组件自身恢复，这里不要清空
         setPendingOfflineUserText("");
@@ -6036,6 +6058,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setActiveOfflineTarget(null);
         setOfflineTurns(loadChatOfflineTurns(session.id));
         setOfflineVisibleCount(OFFLINE_INITIAL_LOAD);
+        setOfflineImmersive(false);
         setOfflineMode(prev => {
             const next = !prev;
             kvSet(CHAT_OFFLINE_MODE_PREFIX + session.id, next ? "1" : "0");
@@ -8420,7 +8443,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     </section>
                 </div>
             )}
-            {/* Header */}
+            {/* Header：线下模式沉浸阅读时整条顶栏收起 */}
+            {!(offlineMode && offlineImmersive) && (
             <header className="page-header chat-room-main-pane" data-ui="header">
                 <div className="page-header-safe-area" />
                 {isQingjiao ? (
@@ -8538,6 +8562,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     </div>
                 )}
             </header>
+            )}
             {scheduleMembers.length > 0 && (
                 <CharacterScheduleCarousel
                     members={scheduleMembers}
@@ -8567,6 +8592,12 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             : Math.abs(e.currentTarget.scrollTop - openedScrollTop);
                         if (delta > 4) closeContextMenu();
                     }
+                    // 沉浸阅读的「上/下直达」按钮：滑动时出现，停下后慢慢淡出
+                    if (offlineMode && offlineImmersive) {
+                        setOfflineJumpVisible(true);
+                        if (offlineJumpTimerRef.current !== null) window.clearTimeout(offlineJumpTimerRef.current);
+                        offlineJumpTimerRef.current = window.setTimeout(() => setOfflineJumpVisible(false), 1200);
+                    }
                 }}
                 onPointerDown={(e) => {
                     if (activeMessageId || activeOfflineTarget) closeContextMenu();
@@ -8586,7 +8617,41 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     e.stopPropagation();
                     e.preventDefault();
                 }}
+                onClick={(e) => {
+                    if (!offlineMode) return;
+                    const target = e.target as HTMLElement | null;
+                    // 点到按钮、链接、输入、折叠块、音频等交互元素时不切换沉浸
+                    if (target?.closest("button, a, input, textarea, select, audio, video, details, summary, [role='button'], .chat-offline-jump")) return;
+                    setOfflineImmersive(value => !value);
+                }}
             >
+                {/* 沉浸阅读：右侧中间的「回到最上面 / 到最下面」按钮 */}
+                {offlineMode && offlineImmersive && (
+                    <div className="chat-offline-jump" role="group" aria-label="快速滚动" {...(offlineJumpVisible ? { "data-visible": "" } : {})}>
+                        <button
+                            type="button"
+                            aria-label="回到最上面"
+                            title="回到最上面"
+                            onClick={() => scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+                        >
+                            <ChevronUp size={18} strokeWidth={2} />
+                        </button>
+                        <span className="chat-offline-jump-divider" aria-hidden="true" />
+                        <button
+                            type="button"
+                            aria-label="到最下面"
+                            title="到最下面"
+                            onClick={() => {
+                                const host = scrollRef.current;
+                                if (!host) return;
+                                host.scrollTo({ top: host.scrollHeight, behavior: "smooth" });
+                            }}
+                        >
+                            <ChevronDown size={18} strokeWidth={2} />
+                        </button>
+                    </div>
+                )}
+
                 {offlineMode && (
                     <div className="chat-offline-body">
                         {offlineTurns.length === 0 && !pendingOfflineUserText ? (

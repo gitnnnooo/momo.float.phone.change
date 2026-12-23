@@ -1,0 +1,189 @@
+/* 「收藏到歌单」弹窗：一行一个歌单，中性黑白灰配色 */
+
+.overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 260;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 12px;
+    background: #00000045;
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+    animation: pickerFade 160ms ease;
+}
+
+.sheet {
+    width: 100%;
+    max-width: 420px;
+    max-height: 72vh;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 12px 10px;
+    border-radius: 22px;
+    background: color-mix(in srgb, var(--c-music-panel, var(--c-music-surface-solid)) 96%, transparent);
+    backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
+    border: 1px solid color-mix(in srgb, var(--c-music-text) 8%, transparent);
+    box-shadow: 0 18px 46px #00000026;
+    animation: pickerUp 200ms cubic-bezier(0.22, 0.9, 0.3, 1);
+}
+
+.header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 2px 2px;
+}
+
+.heading {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--c-music-text);
+    letter-spacing: -0.2px;
+}
+
+.close {
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: color-mix(in srgb, var(--c-music-text) 55%, transparent);
+}
+
+.list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.list::-webkit-scrollbar {
+    display: none;
+}
+
+.row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 7px 6px;
+    border: 0;
+    border-radius: 14px;
+    background: transparent;
+    color: var(--c-music-text);
+    text-align: left;
+}
+
+.row:active {
+    background: color-mix(in srgb, var(--c-music-text) 7%, transparent);
+}
+
+.row:disabled {
+    opacity: 0.5;
+}
+
+/* 封面：方角圆角小图，跟列表里一致；没有封面时放图标 */
+.rowCover {
+    width: 52px;
+    height: 52px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 12px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--c-music-text) 10%, transparent);
+    color: color-mix(in srgb, var(--c-music-text) 78%, transparent);
+}
+
+.rowCover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.rowInfo {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.rowTitle {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--c-music-text);
+    letter-spacing: -0.2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.rowMeta {
+    font-size: 11.5px;
+    color: color-mix(in srgb, var(--c-music-text) 55%, transparent);
+}
+
+.createRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px;
+}
+
+.createInput {
+    flex: 1;
+    min-width: 0;
+    height: 40px;
+    padding: 0 12px;
+    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--c-music-text) 12%, transparent);
+    background: color-mix(in srgb, var(--c-music-text) 6%, transparent);
+    color: var(--c-music-text);
+    font-size: 13px;
+    outline: none;
+}
+
+.createInput::placeholder {
+    color: color-mix(in srgb, var(--c-music-text) 45%, transparent);
+}
+
+.createConfirm {
+    height: 40px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--c-music-text) 16%, transparent);
+    color: var(--c-music-text);
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.createConfirm:active {
+    background: color-mix(in srgb, var(--c-music-text) 24%, transparent);
+}
+
+.message {
+    min-height: 16px;
+    font-size: 11.5px;
+    color: color-mix(in srgb, var(--c-music-text) 55%, transparent);
+    text-align: center;
+}
+
+@keyframes pickerFade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@keyframes pickerUp {
+    from { transform: translateY(16px); opacity: 0; }
+    to { transform: translateY(0); opacity: 1; }
+}

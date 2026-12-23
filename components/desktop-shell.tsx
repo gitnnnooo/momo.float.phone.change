@@ -29,6 +29,7 @@ import { EmotionApp } from "@/components/emotion/emotion-app";
 import { ensureBuiltinApps } from "@/lib/builtin-apps";
 import { FavoritesApp } from "@/components/favorites/favorites-app";
 import MusicApp from "@/components/music/music-app";
+import { AsmrApp } from "@/components/asmr/asmr-app";
 import MusicPlayer from "@/components/music/music-player";
 import MiniAppWindow from "@/components/music/mini-app-window";
 import { PhoneCalendarApp } from "@/components/calendar-app";
@@ -1149,7 +1150,7 @@ const MusicShellOverlays = memo(function MusicShellOverlays({
   return (
     <>
       {musicPlayer?.showFullPlayer && musicPlayer.currentTrack && <MusicPlayer />}
-      <MusicFloat hidden={activeApp === "music" || musicPlayer?.showFullPlayer} />
+      <MusicFloat hidden={activeApp === "music" || activeApp === "asmr" || musicPlayer?.showFullPlayer} />
       <ListeningGlow />
     </>
   );
@@ -4444,6 +4445,10 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
 
     if (activeApp === "music") {
       return <MusicApp onClose={() => setActiveApp(null)} />;
+    }
+
+    if (activeApp === "asmr") {
+      return <AsmrApp onClose={() => setActiveApp(null)} />;
     }
 
     if (activeApp === "calendar") {

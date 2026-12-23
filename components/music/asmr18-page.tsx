@@ -6,13 +6,16 @@
 import { useEffect, useState } from "react";
 import { Loader2, Mic2, Play, Search } from "lucide-react";
 import {
+    ASMR18_CATEGORIES,
     asmr18SectionLabel,
-    listLatestAsmr18Works,
+    listAsmr18ByPath,
+    listAsmr18Works,
     searchAsmr18Works,
     toAsmr18Detail,
+    type Asmr18Category,
     type Asmr18Work,
 } from "@/lib/asmr18-service";
-import { requestListenTogether } from "@/lib/listening-play-scope";
+import type { Asmr18BrowseRequest } from "@/lib/asmr-navigation";
 import type { MusicTrack } from "@/lib/music-storage";
 import { kvGet, kvSet } from "@/lib/kv-db";
 
@@ -20,7 +23,15 @@ const LAST_SEARCH_KEY = "asmr18_last_search_v1";
 /** 上游列表页每页条数，用来判断还能不能翻页。 */
 const PAGE_SIZE = 24;
 
-type StoredSearch = { query: string; works: Asmr18Work[]; page: number; hasMore: boolean };
+type BrowseTag = { name: string; href: string };
+
+type StoredSearch = { query: string; category: Asmr18Category; browse?: BrowseTag | null; works: Asmr18Work[]; page: number; hasMore: boolean };
+
+/** 分类 id 必须是我们支持的六个之一，防止旧数据/脏数据把请求打到别的路径。 */
+function normalizeCategory(raw: unknown): Asmr18Category {
+    const value = typeof raw === "string" ? raw : "";
+    return (ASMR18_CATEGORIES.some(item => item.id === value) ? value : "girls") as Asmr18Category;
+}
 
 /** 上次的搜索结果整份留着，重新进来不用再搜一次。 */
 function loadLastSearch(): StoredSearch | null {
@@ -31,6 +42,10 @@ function loadLastSearch(): StoredSearch | null {
         if (!parsed || !Array.isArray(parsed.works)) return null;
         return {
             query: typeof parsed.query === "string" ? parsed.query : "",
+            category: normalizeCategory(parsed.category),
+            browse: parsed.browse && typeof parsed.browse.href === "string" && typeof parsed.browse.name === "string"
+                ? { name: parsed.browse.name, href: parsed.browse.href }
+                : null,
             works: parsed.works.filter((item): item is Asmr18Work => !!item && typeof item.slug === "string"),
             page: Number.isFinite(Number(parsed.page)) ? Number(parsed.page) : 1,
             hasMore: parsed.hasMore === true,
@@ -47,14 +62,20 @@ function persistLastSearch(data: StoredSearch): void {
     } catch { /* 存储失败不影响当前结果 */ }
 }
 
-export function Asmr18Page({ onPlayWork }: {
+export function Asmr18Page({ onPlayWork, browseRequest }: {
     /** 一部作品只有一条音频：点作品就把这条单曲交给播放器。 */
     onPlayWork: (queue: MusicTrack[], index: number) => void;
+    /** 来自播放页的标签点击：按该标签（站点归档页）筛列表 */
+    browseRequest?: Asmr18BrowseRequest | null;
 }) {
     const [query, setQuery] = useState("");
     const [searching, setSearching] = useState(false);
     const [works, setWorks] = useState<Asmr18Work[]>([]);
     const [error, setError] = useState("");
+    /** 当前分类：站点头部导航的六个分类之一，默认乙女向。 */
+    const [category, setCategory] = useState<Asmr18Category>("girls");
+    /** 当前筛选的标签（声优 / 社团 / 类型）：有值时列表来自站点的标签归档页 */
+    const [browseTag, setBrowseTag] = useState<BrowseTag | null>(null);
     /** 当前结果页：配合「加载更多」翻页。 */
     const [page, setPage] = useState(1);
     const [hasMore, setHasMore] = useState(false);
@@ -65,26 +86,42 @@ export function Asmr18Page({ onPlayWork }: {
         const stored = loadLastSearch();
         if (stored && stored.works.length > 0) {
             setQuery(stored.query);
+            setCategory(stored.category);
+            if (stored.browse) setBrowseTag(stored.browse);
             setWorks(stored.works);
             setPage(stored.page);
             setHasMore(stored.hasMore);
             return;
         }
-        void loadFirstPage("");
+        void loadFirstPage("", "girls");
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    /** 有关键词就搜索，没有就取站点最新作品。 */
-    const fetchPage = (keyword: string, targetPage: number) => (
-        keyword ? searchAsmr18Works(keyword, targetPage) : listLatestAsmr18Works(targetPage)
-    );
+    // 播放页点了作品标签：清空关键词，按该标签的归档页重新取列表
+    const browseNonce = browseRequest?.nonce ?? 0;
+    useEffect(() => {
+        if (!browseRequest) return;
+        const tag = { name: browseRequest.name, href: browseRequest.href };
+        setQuery("");
+        void loadFirstPage("", category, tag);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [browseNonce]);
 
-    /** 加载第一页（搜索或最新），并整体替换列表。 */
-    const loadFirstPage = async (keyword: string) => {
+    /** 有关键词就搜索，有标签就按标签归档页，否则取该分类的列表。 */
+    const fetchPage = (keyword: string, targetPage: number, targetCategory: Asmr18Category, targetBrowse: BrowseTag | null) => {
+        if (keyword) return searchAsmr18Works(keyword, targetPage);
+        if (targetBrowse) return listAsmr18ByPath(targetBrowse.href, targetPage);
+        return listAsmr18Works(targetCategory, targetPage);
+    };
+
+    /** 加载第一页（搜索 / 标签 / 分类列表），并整体替换列表。 */
+    const loadFirstPage = async (keyword: string, targetCategory: Asmr18Category, targetBrowse: BrowseTag | null = null) => {
         if (searching) return;
         setSearching(true);
         setError("");
-        const result = await fetchPage(keyword, 1);
+        setCategory(targetCategory);
+        setBrowseTag(targetBrowse);
+        const result = await fetchPage(keyword, 1, targetCategory, targetBrowse);
         setWorks(result.works);
         setPage(1);
         setHasMore(result.hasMore);
@@ -93,12 +130,25 @@ export function Asmr18Page({ onPlayWork }: {
         } else if (result.works.length === 0) {
             setError(keyword ? "没有搜到作品，换个关键词试试" : "暂时没有取到作品");
         }
-        persistLastSearch({ query: keyword, works: result.works, page: 1, hasMore: result.hasMore });
+        persistLastSearch({ query: keyword, category: targetCategory, browse: targetBrowse, works: result.works, page: 1, hasMore: result.hasMore });
         setSearching(false);
     };
 
     const handleSearch = async () => {
-        void loadFirstPage(query.trim());
+        void loadFirstPage(query.trim(), category);
+    };
+
+    /** 切分类：清空关键词与标签筛选，直接取该分类第一页。 */
+    const handleCategory = (next: Asmr18Category) => {
+        if (next === category && !query.trim() && !browseTag) return;
+        setQuery("");
+        void loadFirstPage("", next);
+    };
+
+    /** 清掉标签筛选，回到当前分类列表 */
+    const clearBrowseTag = () => {
+        setQuery("");
+        void loadFirstPage("", category);
     };
 
     /** 列表底部「加载更多」：追加下一页并去重。 */
@@ -108,7 +158,7 @@ export function Asmr18Page({ onPlayWork }: {
         setLoadingMore(true);
         setError("");
         const nextPage = page + 1;
-        const result = await fetchPage(keyword, nextPage);
+        const result = await fetchPage(keyword, nextPage, category, browseTag);
         setLoadingMore(false);
         if (result.error) {
             setError(result.error);
@@ -124,7 +174,7 @@ export function Asmr18Page({ onPlayWork }: {
         setWorks(merged);
         setPage(nextPage);
         setHasMore(result.hasMore);
-        persistLastSearch({ query: keyword, works: merged, page: nextPage, hasMore: result.hasMore });
+        persistLastSearch({ query: keyword, category, browse: browseTag, works: merged, page: nextPage, hasMore: result.hasMore });
         if (result.works.length === 0) setError("没有更多了");
     };
 
@@ -140,17 +190,14 @@ export function Asmr18Page({ onPlayWork }: {
             liked: false,
             addedAt: new Date().toISOString(),
             streamUrl: detail.streamUrl,
+            // 记下分区：播放页要按 /<分区>/<RJ号>/ 去取作品标签
+            workSection: work.section,
         };
     };
 
     /** 点作品即播：队列里只有这一条音频。 */
     const handlePlay = (work: Asmr18Work) => {
         onPlayWork([toWorkTrack(work)], 0);
-    };
-
-    /** 把这部作品作为「一起听」曲目：选完聊天对象后按这首开始。 */
-    const handleListenTogether = (work: Asmr18Work) => {
-        requestListenTogether([toWorkTrack(work)]);
     };
 
     return (
@@ -164,11 +211,38 @@ export function Asmr18Page({ onPlayWork }: {
                     onChange={e => setQuery(e.target.value)}
                     onKeyDown={e => { if (e.key === "Enter") void handleSearch(); }}
                 />
-                {/* 关键词为空时按钮回到「最新」，方便从搜索结果退回站点最新列表 */}
+                {/* 有关键词就搜索；留空时按当前分类/标签重新取第一页 */}
                 <button className="music-search-btn" disabled={searching} onClick={() => void handleSearch()}>
-                    {searching ? <Loader2 size={16} className="animate-spin" /> : (query.trim() ? "搜索" : "最新")}
+                    {searching ? <Loader2 size={16} className="animate-spin" /> : "搜索"}
                 </button>
             </div>
+
+            {/* 分类条：与站点头部导航一致的六个分类 */}
+            <div className="asmr-tag-bar">
+                <span className="asmr-tag-label">分类</span>
+                <div className="asmr-tag-scroll">
+                    {ASMR18_CATEGORIES.map(item => (
+                        <button
+                            key={item.id}
+                            type="button"
+                            className="asmr-tag-chip"
+                            disabled={searching}
+                            {...(category === item.id && !query.trim() && !browseTag ? { "data-active": "" } : {})}
+                            onClick={() => handleCategory(item.id)}
+                        >
+                            {item.label}
+                        </button>
+                    ))}
+                </div>
+            </div>
+
+            {/* 从播放页点标签过来：显示当前筛选的标签，可一键清除 */}
+            {browseTag && (
+                <div className="asmr-browse-row">
+                    <span className="asmr-browse-label">标签：{browseTag.name}</span>
+                    <button type="button" className="asmr-browse-clear" onClick={clearBrowseTag}>清除</button>
+                </div>
+            )}
 
             {error && <div className="asmr-error">{error}</div>}
 
@@ -210,13 +284,6 @@ export function Asmr18Page({ onPlayWork }: {
                             </div>
                         </div>
                         <div className="asmr-work-expand">
-                            <button
-                                type="button"
-                                className="asmr-track-listen"
-                                onClick={e => { e.stopPropagation(); handleListenTogether(work); }}
-                            >
-                                一起听
-                            </button>
                             <button
                                 type="button"
                                 className="asmr-work-play"

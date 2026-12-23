@@ -40,6 +40,19 @@ export function asmr18StreamUrl(slug: string): string {
     return `${CDN_ORIGIN}/file/${code}/${code}.m3u8`;
 }
 
+/** 站点导航上的六个分类：三个受众向 + 三个排序榜。 */
+export type Asmr18Category = "girls" | "boys" | "allages" | "trend" | "popularity" | "rated";
+
+/** 分类条：顺序与站点头部导航一致。 */
+export const ASMR18_CATEGORIES: { id: Asmr18Category; label: string }[] = [
+    { id: "girls", label: "乙女向" },
+    { id: "boys", label: "男性向" },
+    { id: "allages", label: "全年龄" },
+    { id: "trend", label: "急上昇" },
+    { id: "popularity", label: "人气" },
+    { id: "rated", label: "高评分" },
+];
+
 /** 分区名，用作列表里的副标题。 */
 export function asmr18SectionLabel(section: string): string {
     if (section === "girls") return "乙女向";
@@ -117,11 +130,76 @@ export async function searchAsmr18Works(
     return readList(result.data as Record<string, unknown> | null);
 }
 
-/** 站点最新作品（乙女向列表）：page 从 1 开始，每页 24 条。 */
+/** 站点某个分类的作品列表：page 从 1 开始，每页 24 条。 */
+export async function listAsmr18Works(
+    category: Asmr18Category,
+    page = 1,
+): Promise<{ works: Asmr18Work[]; hasMore: boolean; error?: string }> {
+    const params = new URLSearchParams({ section: category, page: String(page) });
+    const result = await callApi(`latest?${params.toString()}`);
+    if (result.error) return { works: [], hasMore: false, error: result.error };
+    return readList(result.data as Record<string, unknown> | null);
+}
+
+/** 乙女向列表（兼容旧调用）。 */
 export async function listLatestAsmr18Works(
     page = 1,
 ): Promise<{ works: Asmr18Work[]; hasMore: boolean; error?: string }> {
-    const result = await callApi(`latest?page=${page}`);
+    return listAsmr18Works("girls", page);
+}
+
+/** 作品页标签：声优 / 社团 / 类型，href 是站点上的归档路径。 */
+export type Asmr18Tag = { name: string; kind: "cv" | "circle" | "genre"; href: string };
+
+/** 按标签筛列表：path 形如 /genre/耳舐め/、/cv/名字/、/circle/社团/。 */
+export async function listAsmr18ByPath(
+    path: string,
+    page = 1,
+): Promise<{ works: Asmr18Work[]; hasMore: boolean; error?: string }> {
+    const params = new URLSearchParams({ path, page: String(page) });
+    const result = await callApi(`browse?${params.toString()}`);
     if (result.error) return { works: [], hasMore: false, error: result.error };
     return readList(result.data as Record<string, unknown> | null);
+}
+
+/** 作品标签缓存：同一部作品来回播放不重复抓页面。 */
+const workTagsCache = new Map<string, Asmr18Tag[]>();
+
+/** 关联作品缓存：作品页底部的「関連」列表，同一部作品不重复抓。 */
+const relatedCache = new Map<string, Asmr18Work[]>();
+
+/** 取作品页底部的关联作品，失败时返回空数组。 */
+export async function getAsmr18RelatedWorks(slug: string, section?: string): Promise<Asmr18Work[]> {
+    const key = `${section || "girls"}:${slug}`;
+    const cached = relatedCache.get(key);
+    if (cached) return cached;
+    const params = new URLSearchParams({ slug, section: section || "girls" });
+    const result = await callApi(`related?${params.toString()}`);
+    if (result.error) return [];
+    const works = readList(result.data as Record<string, unknown> | null).works;
+    relatedCache.set(key, works);
+    return works;
+}
+
+/** 取作品页上的标签（声优 / 社团 / 类型），失败时返回空数组。 */
+export async function getAsmr18WorkTags(slug: string, section?: string): Promise<Asmr18Tag[]> {
+    const key = `${section || "girls"}:${slug}`;
+    const cached = workTagsCache.get(key);
+    if (cached) return cached;
+    const params = new URLSearchParams({ slug, section: section || "girls" });
+    const result = await callApi(`tags?${params.toString()}`);
+    if (result.error) return [];
+    const payload = result.data as { tags?: unknown } | null;
+    const tags = Array.isArray(payload?.tags)
+        ? (payload!.tags as Record<string, unknown>[])
+            .map(item => {
+                const name = typeof item?.name === "string" ? item.name.trim() : "";
+                const href = typeof item?.href === "string" ? item.href : "";
+                const kind = item?.kind === "cv" || item?.kind === "circle" ? item.kind : "genre";
+                return name && href ? { name, kind, href } as Asmr18Tag : null;
+            })
+            .filter((item): item is Asmr18Tag => !!item)
+        : [];
+    workTagsCache.set(key, tags);
+    return tags;
 }

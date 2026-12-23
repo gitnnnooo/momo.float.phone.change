@@ -28,11 +28,9 @@
 .app :global(button:focus-visible){outline:2px solid var(--c-music-accent);outline-offset:3px}
 
 .app.app :global(.music-bottom-dock .music-tabbar){position:relative;isolation:isolate;height:56px;padding:5px;gap:0;border:1px solid color-mix(in srgb,var(--c-music-text) 7%,transparent);background:color-mix(in srgb,var(--c-music-panel) 72%,transparent);box-shadow:0 3px 14px #00000007;backdrop-filter:blur(16px) saturate(120%);-webkit-backdrop-filter:blur(16px) saturate(120%)}
-.app.app :global(.music-tabbar)::before{content:"";position:absolute;inset:5px auto 5px 5px;width:calc((100% - 10px) / 5);border-radius:999px;pointer-events:none;background:color-mix(in srgb,var(--c-music-bg) 88%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--c-music-text) 5%,transparent),0 2px 6px #00000008;transform:translateX(0);transition:transform 380ms cubic-bezier(.22,1,.36,1)}
+.app.app :global(.music-tabbar)::before{content:"";position:absolute;inset:5px auto 5px 5px;width:calc((100% - 10px) / 3);border-radius:999px;pointer-events:none;background:color-mix(in srgb,var(--c-music-bg) 88%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--c-music-text) 5%,transparent),0 2px 6px #00000008;transform:translateX(0);transition:transform 380ms cubic-bezier(.22,1,.36,1)}
 .app.app :global(.music-tabbar[data-selection="1"])::before{transform:translateX(100%)}
 .app.app :global(.music-tabbar[data-selection="2"])::before{transform:translateX(200%)}
-.app.app :global(.music-tabbar[data-selection="3"])::before{transform:translateX(300%)}
-.app.app :global(.music-tabbar[data-selection="4"])::before{transform:translateX(400%)}
 .app.app :global(.music-tabbar-item){position:relative;z-index:1;justify-content:center;min-height:44px;padding:7px 2px;gap:4px;font-size:10px;letter-spacing:-.2px;line-height:1.1;color:var(--c-music-accent);background:transparent;transition:color 200ms ease,transform 180ms ease}
 .app.app :global(.music-tabbar-item span){min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .app.app :global(.music-tabbar-item[data-active]){background:transparent;color:var(--c-music-text)}
@@ -90,6 +88,8 @@
 .player.player :global(.music-toast-ok){background:color-mix(in srgb,var(--c-music-panel) 92%,transparent);color:var(--c-music-text);border:1px solid var(--c-music-surface-solid)}
 .player.player :global(.mp-top){justify-content:flex-start}
 .player.player :global(.mp-dismiss){width:40px;height:40px;margin-left:20px;border-radius:50%;background:color-mix(in srgb,var(--c-music-panel) 28%,transparent);border:1px solid color-mix(in srgb,var(--c-music-text) 7%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}
+/* 右上角的分享按钮：靠右，不跟返回按钮挤在左边 */
+.player.player :global(.mp-top-share){margin-left:auto;margin-right:20px}
 .player.player :global(.mp-dismiss:active){transform:scale(.97)}
 .player.player :global(.mp-dismiss:focus-visible){outline:2px solid var(--c-music-accent);outline-offset:3px}
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.player.player :global(.mp-dismiss){background:var(--c-music-panel)}}

@@ -703,8 +703,8 @@
 /* ── Vinyl Area ── */
 .music-player-vinyl-area {
     position: relative;
-    width: 260px;
-    height: 260px;
+    width: 272px;
+    height: 272px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -720,8 +720,8 @@
 }
 
 .music-player-vinyl {
-    width: 240px;
-    height: 240px;
+    width: 248px;
+    height: 248px;
     border-radius: 50%;
     background: radial-gradient(circle,
             var(--c-music-surface) 0%,
@@ -769,8 +769,8 @@
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
-    width: 140px;
-    height: 140px;
+    width: 156px;
+    height: 156px;
     border-radius: 50%;
     overflow: hidden;
     background: var(--c-music-surface);
@@ -2341,6 +2341,33 @@
     margin-left: auto;
 }
 
+/* 抽屉顶部页签：播放列表 / 收藏 */
+.music-queue-tabs {
+    display: flex;
+    gap: 6px;
+    padding: 0 18px 8px;
+    flex-shrink: 0;
+}
+
+.music-queue-tabs button {
+    flex: 1;
+    min-height: 32px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--c-music-text) 10%, transparent);
+    background: transparent;
+    color: var(--c-music-accent);
+    font-size: calc(12px * var(--app-text-scale, 1));
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 160ms ease, color 160ms ease;
+}
+
+.music-queue-tabs button[data-active] {
+    background: color-mix(in srgb, var(--c-music-text) 9%, transparent);
+    color: var(--c-music-text);
+    font-weight: 600;
+}
+
 /* 播放列表头部的「清除」：清空整个播放列表，固定贴最右侧、字号比正文更小 */
 .music-queue-heading {
     display: flex;
@@ -3425,10 +3452,16 @@
     z-index: 2;
     display: flex;
     align-items: flex-start;
+    justify-content: space-between;
     gap: 8px;
     margin-top: var(--page-header-safe-top, 48px);
     padding: 4px 12px 0;
     flex-shrink: 0;
+}
+
+/* 右上角的分享按钮：沿用左上角返回按钮的圆形底 */
+.mp-top-share {
+    margin-left: auto;
 }
 
 .mp-titles {
@@ -3535,6 +3568,167 @@
     align-items: center;
     justify-content: center;
     color: var(--c-music-accent);
+}
+
+/* ASMR 曲目标签：封面下方一行，标签多时横向滚动 */
+.mp-tags {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+    overflow-x: auto;
+    padding: 0 0 4px;
+    margin-top: 12px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+}
+
+.mp-tags::-webkit-scrollbar {
+    display: none;
+}
+
+.mp-tag {
+    flex-shrink: 0;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--c-music-text) 10%, transparent);
+    background: color-mix(in srgb, var(--c-music-text) 7%, transparent);
+    color: var(--c-music-text-dim);
+    font-size: calc(10.5px * var(--app-text-scale, 1));
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background 160ms ease, color 160ms ease, transform 160ms ease;
+}
+
+/* 只做展示的标签不再使用；保留 .mp-tag 的按钮样式 */
+
+.mp-tag:active {
+    transform: scale(0.95);
+    background: color-mix(in srgb, var(--c-music-text) 14%, transparent);
+    color: var(--c-music-text);
+}
+
+/* 关联作品：封面下方一排小封面，点哪一个就直接播那一部 */
+.mp-related {
+    display: flex;
+    gap: 8px;
+    flex-shrink: 0;
+    overflow-x: auto;
+    /* 外层 .mp-body 已经左右留了 28px，这里不再加左右内边距，才能和下方标题对齐 */
+    justify-content: flex-start;
+    /* 现在排在标签上方，与封面拉开一点距离 */
+    padding: 16px 0 4px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+}
+
+.mp-related::-webkit-scrollbar {
+    display: none;
+}
+
+/* ── 作品曲目（一部作品多个条目时）：小窗口内纵向滚动 ── */
+
+.mp-work-tracks {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex-shrink: 0;
+    /* 窗口不放大：最多露出三行左右，其余滑动查看 */
+    max-height: calc(112px * var(--app-text-scale, 1));
+    overflow-y: auto;
+    /* 用外边距而不是内边距：滑动时条目也不会顶到上面的标签 */
+    margin-top: 30px;
+    padding: 5px;
+    /* 窗口底色比周围暗一点，看起来像一块独立的列表 */
+    background: rgba(0, 0, 0, 0.22);
+    border-radius: 14px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+}
+
+.mp-work-tracks::-webkit-scrollbar {
+    display: none;
+}
+
+.mp-work-track {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    flex-shrink: 0;
+    min-height: 34px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: color-mix(in srgb, var(--c-music-text) 62%, transparent);
+    font-size: calc(11.5px * var(--app-text-scale, 1));
+    text-align: left;
+    transition: background 160ms ease, color 160ms ease;
+}
+
+.mp-work-track[data-current] {
+    background: color-mix(in srgb, var(--c-music-text) 12%, transparent);
+    color: var(--c-music-text);
+}
+
+.mp-work-track:active {
+    background: color-mix(in srgb, var(--c-music-text) 18%, transparent);
+}
+
+.mp-work-track-idx {
+    flex-shrink: 0;
+    opacity: 0.7;
+    font-variant-numeric: tabular-nums;
+}
+
+.mp-work-track-title {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mp-related-item {
+    position: relative;
+    width: 52px;
+    height: 52px;
+    flex-shrink: 0;
+    padding: 0;
+    border: 1px solid color-mix(in srgb, var(--c-music-text) 10%, transparent);
+    border-radius: 14px;
+    overflow: hidden;
+    background: var(--c-music-surface);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+    transition: transform 160ms ease;
+}
+
+.mp-related-item img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.mp-related-item:active {
+    transform: scale(0.94);
+}
+
+.mp-related-lang {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 1px 0 2px;
+    background: rgba(0, 0, 0, 0.55);
+    color: #fff;
+    font-size: 9px;
+    line-height: 1.3;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .mp-lyric-peek {
@@ -3664,6 +3858,39 @@
     color: var(--c-music-accent);
     font-variant-numeric: tabular-nums;
     padding-top: 2px;
+}
+
+/* 进度条中间的状态文案（音源 · 播放模式） */
+.mp-time-hint {
+    flex: 1;
+    text-align: center;
+    opacity: 0.85;
+}
+
+/* 带数字的收藏/评论按钮 */
+.mp-action-count {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.mp-action-num {
+    font-size: calc(11px*var(--app-text-scale,1));
+    font-variant-numeric: tabular-nums;
+    color: var(--c-music-accent);
+    line-height: 1;
+}
+
+/* 控制行两端：播放模式 / 播放列表 */
+.mp-ctrl-edge {
+    width: 30px;
+    height: 30px;
+    color: var(--c-music-accent);
+}
+
+.mp-ctrl-edge:disabled {
+    opacity: 0.35;
+    cursor: default;
 }
 
 /* Controls */
@@ -5734,12 +5961,15 @@
 .mp-apple .mp-seek::-webkit-slider-thumb { width: 7px; height: 7px; margin-top: -1.5px; background: var(--c-music-text); box-shadow: none; }
 .mp-apple .mp-seek::-moz-range-thumb { width: 7px; height: 7px; background: var(--c-music-text); box-shadow: none; }
 .mp-apple .mp-times { padding: 0; margin-top: -8px; font-size: 12px; color: var(--c-music-accent); }
-.mp-apple .mp-controls { padding: 12px 48px; justify-content: space-around; gap: 20px; }
+.mp-apple .mp-controls { padding: 12px 18px; justify-content: space-between; gap: 0; }
 .mp-apple .mp-ctrl { width: 56px; height: 56px; }
 .mp-apple .mp-ctrl svg { width: 34px; height: 34px; }
 .mp-apple .mp-ctrl-play { width: 64px; height: 64px; border-radius: 12px; color: var(--c-music-text); background: none; box-shadow: none; }
 .mp-apple .mp-ctrl-play:active { width: 64px; height: 64px; border-radius: 12px; color: var(--c-music-text); box-shadow: none; opacity: .72; }
 .mp-apple .mp-ctrl-play svg { width: 44px; height: 44px; }
+/* 控制行两端（播放模式 / 播放列表）：比中间的上一首/播放/下一首再小一号 */
+.mp-apple .mp-ctrl-edge { width: 32px; height: 32px; }
+.mp-apple .mp-ctrl-edge svg { width: 18px; height: 18px; }
 .mp-apple .mp-volume { position: relative; z-index: 1; display: flex; align-items: center; flex-shrink: 0; gap: 14px; margin: 0 30px; color: var(--c-music-accent); }
 .mp-apple .mp-volume svg { flex-shrink: 0; }
 .mp-apple .mp-footer { position: relative; z-index: 1; display: flex; justify-content: space-around; align-items: center; padding: 8px 42px 14px; flex-shrink: 0; }
@@ -5813,6 +6043,7 @@
 .mp-apple .mp-grain { display: block; opacity: .045; }
 .mp-apple .mp-track-actions { display: flex; gap: 4px; flex-shrink: 0; }
 .mp-apple .mp-icon-button { width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: transparent; color: var(--c-music-text); cursor: pointer; flex-shrink: 0; }
+.mp-apple .mp-icon-button.mp-action-count { width: auto; min-width: 44px; padding: 0 6px; gap: 4px; }
 .mp-apple .mp-icon-button[aria-pressed="true"] { color: var(--c-music-primary); }
 .mp-apple .mp-icon-button:active { transform: scale(.95); opacity: .72; }
 .mp-apple .mp-comments-button { position: absolute; right: 22px; top: -4px; color: var(--c-music-accent); }
@@ -6232,6 +6463,34 @@
     font-size: calc(12px*var(--app-text-scale,1));
     color: #c2453a;
     flex-shrink: 0;
+}
+
+/* 播放页点标签过来的筛选提示：标签：xxx [清除] */
+.asmr-browse-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 18px 0;
+    flex-shrink: 0;
+}
+
+.asmr-browse-label {
+    font-size: calc(12px*var(--app-text-scale,1));
+    color: var(--c-music-text-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.asmr-browse-clear {
+    flex-shrink: 0;
+    padding: 0 10px;
+    height: 24px;
+    border: none;
+    border-radius: 12px;
+    background: var(--c-music-accent-dim);
+    color: var(--c-music-text);
+    font-size: calc(11.5px*var(--app-text-scale,1));
 }
 
 .asmr-list {

@@ -211,8 +211,94 @@ function flattenTracks(workId: number, nodes: unknown, out: AsmrTrack[]): void {
     }
 }
 
-/** 取一部作品的曲目；公开接口 /api/tracks/{id} 无需登录。 */
-export async function listAsmrTracks(workId: number): Promise<{ tracks: AsmrTrack[]; error?: string }> {
+/** 关联作品：同一部作品在库内的其他语言版本（Kikoeru 作品页的「关联作品」）。 */
+export type AsmrRelatedWork = {
+    id: number;
+    title: string;
+    /** 语言版本，如「简体中文」「繁體中文」「日本語」 */
+    lang: string;
+    coverUrl: string;
+};
+
+/**
+ * 读作品的关联作品。
+ * 公开接口能拿到两类：
+ * 1) workInfo 里的 other_language_editions_in_db（库内已有的其他语言版本）；
+ * 2) 同社团的其他作品（作品页「关联作品」里大多是同系列，同社团覆盖得最全）。
+ * 站点内部还有完整的「系列」数据，但公开接口没有暴露，这里用上面两类近似。
+ */
+const relatedCache = new Map<number, AsmrRelatedWork[]>();
+
+export async function listAsmrRelatedWorks(workId: number): Promise<AsmrRelatedWork[]> {
+    const cached = relatedCache.get(workId);
+    if (cached) return cached;
+    const result = await callApi(`workInfo/${workId}`);
+    if (result.error) return [];
+    const raw = result.data as Record<string, unknown> | null;
+    if (!raw) return [];
+    const seen = new Set<number>([workId]);
+    const out: AsmrRelatedWork[] = [];
+    const editions = Array.isArray(raw.other_language_editions_in_db)
+        ? raw.other_language_editions_in_db as Record<string, unknown>[]
+        : [];
+    editions.forEach(item => {
+        const id = Number(item.id);
+        if (!Number.isFinite(id) || seen.has(id)) return;
+        seen.add(id);
+        out.push({ id, title: textOf(item.title), lang: textOf(item.lang), coverUrl: asmrCoverUrl(id) });
+    });
+    // 同社团作品：用社团名搜索（搜索会匹配标题/标签/社团），再按社团名精确过滤
+    const circle = textOf(raw.name);
+    if (circle) {
+        const found = await searchAsmrWorks(circle, 1);
+        found.works.forEach(work => {
+            if (seen.has(work.id) || work.circle !== circle) return;
+            seen.add(work.id);
+            out.push({ id: work.id, title: work.title, lang: "", coverUrl: asmrCoverUrl(work.id) });
+        });
+    }
+    const list = out.slice(0, 12);
+    if (list.length > 0) relatedCache.set(workId, list);
+    return list;
+}
+
+/** 作品的基础信息（标题/社团/声优/标签）：播放关联作品时用来补齐歌手与标签。 */
+export async function getAsmrWorkBrief(workId: number): Promise<{ title: string; artist: string; tags: string[] } | null> {
+    const result = await callApi(`workInfo/${workId}`);
+    if (result.error) return null;
+    const raw = result.data as Record<string, unknown> | null;
+    if (!raw) return null;
+    const vas = Array.isArray(raw.vas)
+        ? raw.vas.map(item => textOf((item as Record<string, unknown>)?.name)).filter(Boolean)
+        : [];
+    const tags = Array.isArray(raw.tags)
+        ? raw.tags.map(item => textOf((item as Record<string, unknown>)?.name)).filter(Boolean)
+        : [];
+    return {
+        title: textOf(raw.title) || `作品 ${workId}`,
+        artist: textOf(raw.name) || vas.join(" / ") || "ASMR.one",
+        tags,
+    };
+}
+
+/** 作品的声优（作品页「CV」一栏）：播放页显示在标签最前面。 */
+const vasCache = new Map<number, string[]>();
+
+export async function getAsmrWorkVas(workId: number): Promise<string[]> {
+    const cached = vasCache.get(workId);
+    if (cached) return cached;
+    const result = await callApi(`workInfo/${workId}`);
+    if (result.error) return [];
+    const raw = result.data as Record<string, unknown> | null;
+    if (!raw) return [];
+    const vas = Array.isArray(raw.vas)
+        ? raw.vas.map(item => textOf((item as Record<string, unknown>)?.name)).filter(Boolean)
+        : [];
+    if (vas.length > 0) vasCache.set(workId, vas);
+    return vas;
+}
+
+/** 取一部作品的曲目；公开接口 /api/tracks/{id} 无需登录。 */export async function listAsmrTracks(workId: number): Promise<{ tracks: AsmrTrack[]; error?: string }> {
     const result = await callApi(`tracks/${workId}`);
     if (result.error) return { tracks: [], error: result.error };
     const out: AsmrTrack[] = [];

@@ -149,6 +149,9 @@ export async function GET(
     try {
         if (route === "latest") return await handleLatest(req);
         if (route === "search") return await handleSearch(req);
+        if (route === "tags") return await handleTags(req);
+        if (route === "related") return await handleRelated(req);
+        if (route === "browse") return await handleBrowse(req);
         if (route === "cover") return await handleCover(req);
         return fail("未知的 ASMR18 接口", 404);
     } catch {
@@ -175,15 +178,25 @@ function pageOf(req: NextRequest): number {
     return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 1;
 }
 
-/** 站点最新作品（乙女向列表）。 */
+/** 站点导航上的分区：三个受众向 + 三个排序榜，路径与站点一一对应。 */
+const SECTIONS = ["girls", "boys", "allages", "trend", "popularity", "rated"] as const;
+
+function sectionOf(req: NextRequest): string {
+    const raw = (req.nextUrl.searchParams.get("section") || "").trim().toLowerCase();
+    return (SECTIONS as readonly string[]).includes(raw) ? raw : "girls";
+}
+
+/** 站点分区列表（默认乙女向）。排行榜（急上昇/人气/高评分）只有一页，不做翻页。 */
 async function handleLatest(req: NextRequest) {
     const page = pageOf(req);
-    const url = page === 1 ? `${SITE_ORIGIN}/girls/` : `${SITE_ORIGIN}/girls/page/${page}/`;
+    const section = sectionOf(req);
+    const url = page === 1 ? `${SITE_ORIGIN}/${section}/` : `${SITE_ORIGIN}/${section}/page/${page}/`;
     const fetched = await fetchHtml(url);
     if (fetched.error) return fail(fetched.error, 502);
     const works = parseCards(fetched.html ?? "");
+    const paginated = section === "girls" || section === "boys" || section === "allages";
     return NextResponse.json(
-        { works, hasMore: works.length >= PAGE_SIZE },
+        { works, hasMore: paginated && works.length >= PAGE_SIZE },
         { headers: { "cache-control": "no-store" } },
     );
 }
@@ -197,6 +210,107 @@ async function handleSearch(req: NextRequest) {
     const url = page === 1
         ? `${SITE_ORIGIN}/?s=${encoded}`
         : `${SITE_ORIGIN}/?s=${encoded}&paged=${page}`;
+    const fetched = await fetchHtml(url);
+    if (fetched.error) return fail(fetched.error, 502);
+    const works = parseCards(fetched.html ?? "");
+    return NextResponse.json(
+        { works, hasMore: works.length >= PAGE_SIZE },
+        { headers: { "cache-control": "no-store" } },
+    );
+}
+
+/** 作品页 meta 里各类标签的中文归类：只取声优 / 社团 / 类型三类。 */
+const POST_TAG_KINDS: Record<string, "cv" | "circle" | "genre"> = {
+    "声優": "cv",
+    "サークル": "circle",
+    "ジャンル": "genre",
+};
+
+type PostTag = { name: string; kind: "cv" | "circle" | "genre"; href: string };
+
+/**
+ * 作品页的标签都在 <div id="post-tag"> 里，形如
+ * <span>声優</span><a href=".../cv/xxx/">名字</a><span>ジャンル</span><a ...>标签</a>。
+ */
+function parsePostTags(html: string): PostTag[] {
+    const start = html.indexOf('id="post-tag"');
+    if (start < 0) return [];
+    const end = html.indexOf("</div>", start);
+    const block = html.slice(start, end < 0 ? start + 4000 : end);
+    const items: PostTag[] = [];
+    const seen = new Set<string>();
+    const token = /<span>([^<]+)<\/span>|<a[^>]*href="(https:\/\/asmr18\.fans\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    let kind: PostTag["kind"] | null = null;
+    let match: RegExpExecArray | null;
+    while ((match = token.exec(block)) !== null) {
+        if (match[1]) {
+            kind = POST_TAG_KINDS[decodeText(match[1])] ?? null;
+            continue;
+        }
+        if (!kind) continue;
+        const name = decodeText(match[3]);
+        const href = match[2];
+        if (!name || seen.has(href)) continue;
+        seen.add(href);
+        // 只留路径，前端点击时原样回传
+        try {
+            items.push({ name, kind, href: new URL(href).pathname });
+        } catch { /* 地址不合法就跳过 */ }
+    }
+    return items;
+}
+
+/** 作品页上的标签：声优 / 社团 / 类型，带跳转路径。 */
+async function handleTags(req: NextRequest) {
+    const slug = (req.nextUrl.searchParams.get("slug") || "").trim().toLowerCase();
+    const section = sectionOf(req);
+    if (!/^[a-z0-9]+$/.test(slug)) return fail("作品编号不合法", 400);
+    const url = `${SITE_ORIGIN}/${section}/${slug}/`;
+    const fetched = await fetchHtml(url);
+    if (fetched.error) return fail(fetched.error, 502);
+    return NextResponse.json(
+        { tags: parsePostTags(fetched.html ?? "") },
+        { headers: { "cache-control": "no-store" } },
+    );
+}
+
+/** 作品页底部的「関連」作品：都在 <div id="list-data"> 里，卡片结构和列表页一致。 */
+async function handleRelated(req: NextRequest) {
+    const slug = (req.nextUrl.searchParams.get("slug") || "").trim().toLowerCase();
+    const section = sectionOf(req);
+    if (!/^[a-z0-9]+$/.test(slug)) return fail("作品编号不合法", 400);
+    const url = `${SITE_ORIGIN}/${section}/${slug}/`;
+    const fetched = await fetchHtml(url);
+    if (fetched.error) return fail(fetched.error, 502);
+    const html = fetched.html ?? "";
+    const start = html.indexOf('id="list-data"');
+    const block = start < 0 ? "" : html.slice(start);
+    const works = parseCards(block)
+        .filter(work => work.slug !== slug)
+        .slice(0, 12);
+    return NextResponse.json(
+        { works },
+        { headers: { "cache-control": "no-store" } },
+    );
+}
+
+/** 允许按标签筛列表的站点路径：类型 / 声优 / 社团 / 系列等归档页。 */
+const BROWSE_PREFIXES = ["/genre/", "/cv/", "/circle/", "/series/", "/scenario/", "/illustrator/", "/music/"];
+
+/** 按标签筛列表：path 是站点上的归档路径，如 /genre/耳舐め/ 。 */
+async function handleBrowse(req: NextRequest) {
+    const raw = req.nextUrl.searchParams.get("path") || "";
+    const page = pageOf(req);
+    let target: URL;
+    try {
+        target = new URL(raw, SITE_ORIGIN);
+    } catch {
+        return fail("筛选路径不合法", 400);
+    }
+    if (target.origin !== SITE_ORIGIN) return fail("筛选路径不合法", 400);
+    const path = target.pathname.endsWith("/") ? target.pathname : `${target.pathname}/`;
+    if (!BROWSE_PREFIXES.some(prefix => path.startsWith(prefix))) return fail("不支持的筛选路径", 400);
+    const url = page === 1 ? `${SITE_ORIGIN}${path}` : `${SITE_ORIGIN}${path}page/${page}/`;
     const fetched = await fetchHtml(url);
     if (fetched.error) return fail(fetched.error, 502);
     const works = parseCards(fetched.html ?? "");

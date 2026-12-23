@@ -16,6 +16,7 @@ import {
     type AsmrWork,
 } from "@/lib/asmr-service";
 import { requestListenTogether } from "@/lib/listening-play-scope";
+import type { AsmrSearchRequest } from "@/lib/asmr-navigation";
 import type { MusicTrack } from "@/lib/music-storage";
 import { kvGet, kvSet } from "@/lib/kv-db";
 
@@ -26,6 +27,8 @@ const TAG_HISTORY_MAX = 8;
 /** 顶部标签条最多显示几个（超出可横向滑动） */
 const TAG_CHIP_COUNT = 6;
 const LAST_SEARCH_KEY = "asmr_one_last_search_v1";
+/** 默认排在最前面的标签 */
+const PREFERRED_TAG = "乙女向";
 const PAGE_SIZE = 20;
 
 function loadActiveTag(): string {
@@ -95,9 +98,16 @@ function formatDuration(seconds?: number): string {
     return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-export function AsmrPage({ onPlayWork }: {
+/** 搜索框里的多个标签用空格隔开 */
+function splitTokens(value: string): string[] {
+    return value.split(/\s+/).filter(Boolean);
+}
+
+export function AsmrPage({ onPlayWork, searchRequest }: {
     /** 点击曲目时把整张作品加入播放队列，并从点中的那首开始播。 */
     onPlayWork: (queue: MusicTrack[], index: number) => void;
+    /** 来自播放页的标签搜索请求：变化时按这个标签搜一次。 */
+    searchRequest?: AsmrSearchRequest | null;
 }) {
     const [query, setQuery] = useState("");
     const [searching, setSearching] = useState(false);
@@ -138,19 +148,26 @@ export function AsmrPage({ onPlayWork }: {
 
     // 点过的标签按「最后点的在前」排好，其余标签按作品数接在后面
     const orderedTags = (() => {
-        if (tagHistory.length === 0) {
-            return activeTag
+        const list = tagHistory.length === 0
+            ? (activeTag
                 ? [...tags].sort((a, b) => (a.name === activeTag ? -1 : b.name === activeTag ? 1 : 0))
-                : tags;
+                : [...tags])
+            : (() => {
+                const byName = new Map(tags.map(tag => [tag.name, tag] as const));
+                const history: AsmrTag[] = [];
+                tagHistory.forEach(name => {
+                    const hit = byName.get(name);
+                    if (hit) history.push(hit);
+                });
+                const rest = tags.filter(tag => !tagHistory.includes(tag.name));
+                return [...history, ...rest];
+            })();
+        // 「乙女向」默认固定在首位：用户还没点过它时始终排第一
+        if (!tagHistory.includes(PREFERRED_TAG)) {
+            const index = list.findIndex(tag => tag.name === PREFERRED_TAG);
+            if (index > 0) list.unshift(...list.splice(index, 1));
         }
-        const byName = new Map(tags.map(tag => [tag.name, tag] as const));
-        const history: AsmrTag[] = [];
-        tagHistory.forEach(name => {
-            const hit = byName.get(name);
-            if (hit) history.push(hit);
-        });
-        const rest = tags.filter(tag => !tagHistory.includes(tag.name));
-        return [...history, ...rest];
+        return list;
     })();
 
     /** 把刚点的标签记到最前面（已有的去重后再放最前） */
@@ -163,15 +180,34 @@ export function AsmrPage({ onPlayWork }: {
         });
     };
 
+    /** 搜索框里当前包含的标签：标签条据此高亮 */
+    const selectedTagSet = new Set(splitTokens(query));
+
+    /** 点标签只把它写进搜索框（空格分隔可多选），按「搜索」才真正搜 */
+    const toggleTagInQuery = (name: string) => {
+        setQuery(prev => {
+            const tokens = splitTokens(prev);
+            const next = tokens.includes(name)
+                ? tokens.filter(token => token !== name)
+                : [...tokens, name];
+            return next.join(" ");
+        });
+    };
+
     const handleSearch = async (keywordOverride?: string, tagName?: string) => {
         const keyword = (keywordOverride ?? query).trim();
         if (!keyword || searching) return;
+        // 开始搜索就把展开的标签面板收起来
+        setTagPanelOpen(false);
         if (keywordOverride !== undefined) setQuery(keywordOverride);
-        // 手动输入的关键词如果正好是某个标签名，也当作标签搜索，把它提到最前
-        const matchedTag = tagName ?? (tags.some(tag => tag.name === keyword) ? keyword : "");
+        // 关键词里能对上标签名的，都当作标签搜索：置顶排序并记到历史
+        const matchedTags = tags
+            .map(tag => tag.name)
+            .filter(name => splitTokens(keyword).includes(name));
+        const matchedTag = tagName ?? matchedTags[0] ?? "";
         setActiveTag(matchedTag);
         persistActiveTag(matchedTag);
-        pushTagHistory(matchedTag);
+        matchedTags.forEach(name => pushTagHistory(name));
         setSearching(true);
         setError("");
         setExpandedId(null);
@@ -189,6 +225,16 @@ export function AsmrPage({ onPlayWork }: {
         persistLastSearch({ query: keyword, works: result.works, page: 1, hasMore: nextHasMore });
         setSearching(false);
     };
+
+    // 播放页点标签跳过来：只把它填进搜索框（不自动搜索），等用户按「搜索」
+    const lastSearchRequestRef = useRef(0);
+    useEffect(() => {
+        if (!searchRequest || lastSearchRequestRef.current === searchRequest.nonce) return;
+        lastSearchRequestRef.current = searchRequest.nonce;
+        toggleTagInQuery(searchRequest.keyword);
+        // 只跟着请求走：toggleTagInQuery 每次渲染都会重建
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [searchRequest]);
 
     /** 列表底部「加载更多」：追加下一页并去重。 */
     const handleLoadMore = async () => {
@@ -256,6 +302,10 @@ export function AsmrPage({ onPlayWork }: {
         addedAt: new Date().toISOString(),
         streamUrl: asmrMediaUrl(item.url),
         subtitleUrl: item.subtitleUrl,
+        // 作品页上的标签，播放页封面下方展示
+        tags: work.tags.length > 0 ? work.tags : undefined,
+        // 记住作品 id：播放页据此拉「关联作品」
+        workId: work.id,
     });
 
     /** 用给定曲目列表入队，并从 track 开始播。 */
@@ -299,7 +349,7 @@ export function AsmrPage({ onPlayWork }: {
                 <Search size={17} strokeWidth={1.8} className="text-[var(--c-music-text-dim)]" />
                 <input
                     className="music-search-input"
-                    placeholder="搜索标题 / 标签 / 社团 / 声优"
+                    placeholder="搜索标题 / 标签，多个标签用空格隔开"
                     value={query}
                     onChange={e => setQuery(e.target.value)}
                     onKeyDown={e => { if (e.key === "Enter") void handleSearch(); }}
@@ -317,8 +367,9 @@ export function AsmrPage({ onPlayWork }: {
                             key={tag.id}
                             type="button"
                             className="asmr-tag-chip"
-                            {...(tag.name === activeTag ? { "data-active": "" } : {})}
-                            onClick={() => void handleSearch(tag.name, tag.name)}
+                            {...(selectedTagSet.has(tag.name) ? { "data-active": "" } : {})}
+                            aria-pressed={selectedTagSet.has(tag.name)}
+                            onClick={() => toggleTagInQuery(tag.name)}
                         >
                             {tag.name}
                         </button>
@@ -338,8 +389,9 @@ export function AsmrPage({ onPlayWork }: {
                             key={tag.id}
                             type="button"
                             className="asmr-tag-chip"
-                            {...(tag.name === activeTag ? { "data-active": "" } : {})}
-                            onClick={() => { setTagPanelOpen(false); void handleSearch(tag.name, tag.name); }}
+                            {...(selectedTagSet.has(tag.name) ? { "data-active": "" } : {})}
+                            aria-pressed={selectedTagSet.has(tag.name)}
+                            onClick={() => toggleTagInQuery(tag.name)}
                         >
                             {tag.name}
                             <span className="asmr-tag-count">{tag.count}</span>
