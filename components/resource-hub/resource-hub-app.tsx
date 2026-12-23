@@ -51,13 +51,13 @@ import {
 } from "@/lib/resource-hub-identity";
 import { mergeMyUploads, submitOwnershipClaim } from "@/lib/resource-hub-upload";
 import { DefaultPixelAvatar } from "@/components/resource-hub/pixel-avatar";
-import { DestPixelIcon, FileTypePixelIcon, fileExtension } from "@/components/resource-hub/pixel-icons";
+import { DestPixelIcon, FileTypePixelIcon } from "@/components/resource-hub/pixel-icons";
 import { loadPresets } from "@/lib/settings-storage";
 import { displayOrderPrompts } from "@/lib/preset-entry-import";
 import type { Prompt, PresetConfig } from "@/lib/settings-types";
 // 标题栏图标用 lucide 矢量图：⚙/⟳ 这些字符在 iOS 上会被当彩色 emoji 画、
 // 或者字形本身偏小，各设备长相不一；矢量图标则处处一致且小尺寸清晰。
-import { RotateCw, Settings, X } from "lucide-react";
+import { ChevronLeft, RotateCw, Settings } from "lucide-react";
 import { deleteShareEntry } from "@/lib/resource-hub-review";
 import { MediaPreviewOverlay } from "@/components/chat/media-preview-overlay";
 import { fetchFlowerCounts, hasSentFlowerToday, sendFlower, type FlowerCounts } from "@/lib/resource-hub-flowers";
@@ -232,6 +232,17 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
     const [colorPickerFor, setColorPickerFor] = useState<RichField | null>(null);
     const uploadNameRef = useRef<RichEditorHandle | null>(null);
     const uploadDescRef = useRef<RichEditorHandle | null>(null);
+    /* 列表滚动位置：进详情时列表会被卸载，返回时靠它把用户放回原位 */
+    const bodyRef = useRef<HTMLDivElement | null>(null);
+    const listScrollTopRef = useRef(0);
+    const restoreScrollRef = useRef<number | null>(null);
+
+    useEffect(() => {
+        if (activeEntry || restoreScrollRef.current === null) return;
+        const top = restoreScrollRef.current;
+        restoreScrollRef.current = null;
+        if (bodyRef.current) bodyRef.current.scrollTop = top;
+    }, [activeEntry]);
 
     /**
      * 这条资源是不是我发的：先看本机记录，再看索引里的钥匙指纹是否与本机钥匙吻合。
@@ -579,6 +590,8 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
                 await deleteShareEntry(entry.path);
             }
             setConfirmDeleteEntry(null);
+            // 下架后同样回到原来的滚动位置，别把人甩回列表顶部
+            restoreScrollRef.current = listScrollTopRef.current;
             setActiveEntry(null);
             // 乐观更新本地目录，CDN 缓存刷新前列表就正确
             setIndex(current => current ? {
@@ -707,11 +720,33 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
     );
 
     const title = activeEntry ? activeEntry.name : activeFolder ? activeFolder : "资源集市";
+
+    /** 打开详情：先记住列表滚到哪了，返回时才能回到原处 */
+    const openEntry = (entry: ShareIndexEntry) => {
+        listScrollTopRef.current = bodyRef.current?.scrollTop ?? 0;
+        setActiveEntry(entry);
+        setSelectedFile(entry.files[0] ?? null);
+    };
+
     const handleBack = activeEntry
-        ? () => setActiveEntry(null)
+        ? () => { restoreScrollRef.current = listScrollTopRef.current; setActiveEntry(null); }
         : activeFolder
             ? () => setActiveFolder(null)
             : onClose;
+
+    /**
+     * 标题下的小字：替代原来那行「地址：C:\资源集市\...」，
+     * 用一句人话说明当前在哪一层，才不像外挂的文件管理器。
+     */
+    const headerSub = viewMode === "mine"
+        ? "我的货摊"
+        : viewMode === "build"
+            ? "共同建设"
+            : activeEntry
+                ? ["浏览集市", activeEntry.folder].filter(Boolean).join(" · ")
+                : activeFolder
+                    ? `浏览集市 · ${activeFolder}`
+                    : `浏览集市 · ${index?.folders.length ?? 0} 个分类`;
 
     /** 作者头像：优先用随资源发布的 .avatar.png；自己的帖子退回本机头像；都没有就用默认像素头像 */
     const renderAuthorAvatar = (entry: ShareIndexEntry | null, size: number) => {
@@ -746,7 +781,7 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
     );
 
     const renderEntryRow = (entry: ShareIndexEntry, showFolder = false, flowers?: number | "loading") => (
-        <button key={entry.path} className="rh-entry" onClick={() => { setActiveEntry(entry); setSelectedFile(entry.files[0] ?? null); }}>
+        <button key={entry.path} className="rh-entry" onClick={() => openEntry(entry)}>
             {entry.images.length > 0 ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img className="rh-entry-thumb" src={resolveResourceHubAssetUrl(source, entry.images[0])} alt="" loading="lazy" />
@@ -766,43 +801,40 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
 
     return (
         <div className="rh-root page-shell">
-            {/* 窗口标题栏 */}
-            <div className="rh-window">
-                <div className="rh-titlebar">
-                    <span className="rh-titlebar-icon">🗂️</span>
-                    <span className="rh-titlebar-text"><RichText text={title} mode="sticker" /> - 资源集市</span>
-                    <span className="rh-titlebar-controls">
-                        <button className="rh-tb-btn" aria-label="资源仓库设置" onClick={() => { setSourceDraft(source); setShowSourceEditor(true); }}><Settings size={15} strokeWidth={2.25} /></button>
-                        <button className="rh-tb-btn" aria-label="刷新" disabled={loadState === "loading"} onClick={() => reload(source, { purge: true })}>
-                            {loadState === "loading" ? <PixelHourglass size={13} /> : <RotateCw size={15} strokeWidth={2.25} />}
-                        </button>
-                        <button className="rh-tb-btn" aria-label="关闭" onClick={onClose}><X size={15} strokeWidth={2.75} /></button>
-                    </span>
+            {/* 顶部导航：返回 / 标题 / 上传与仓库操作（与系统里其它 App 一致） */}
+            <header className="rh-header">
+                <button className="rh-hbtn" aria-label="返回" onClick={handleBack}>
+                    <ChevronLeft size={22} strokeWidth={1.8} />
+                </button>
+                <div className="rh-head-main">
+                    <div className="rh-head-title"><RichText text={title} mode="sticker" /></div>
+                    <div className="rh-head-sub">{headerSub}</div>
                 </div>
-
-                {/* 工具条（返回/地址） */}
-                <div className="rh-toolbar">
-                    <button className="rh-btn" onClick={handleBack}>← 返回</button>
-                    <span className="rh-address">
-                        地址：C:\资源集市{viewMode === "mine" ? "\\我的货摊" : viewMode === "build" ? "\\共同建设" : ""}{activeFolder ? `\\${activeFolder}` : ""}{activeEntry ? `\\${activeEntry.name}` : ""}
-                    </span>
-                    <button className="rh-btn" onClick={() => setConfirmUpload(true)}>上传</button>
+                <div className="rh-head-actions">
+                    <button className="rh-upload-btn" onClick={() => setConfirmUpload(true)}>上传</button>
+                    <button className="rh-hbtn" aria-label="资源仓库设置" onClick={() => { setSourceDraft(source); setShowSourceEditor(true); }}>
+                        <Settings size={17} strokeWidth={1.9} />
+                    </button>
+                    <button className="rh-hbtn" aria-label="刷新" disabled={loadState === "loading"} onClick={() => reload(source, { purge: true })}>
+                        {loadState === "loading" ? <PixelHourglass size={14} /> : <RotateCw size={17} strokeWidth={1.9} />}
+                    </button>
                 </div>
+            </header>
 
-                {/* 浏览集市 / 我的货摊 切换 */}
-                {!activeEntry && (
-                    <div className="rh-tabs">
-                        <button className="rh-tab" data-active={viewMode === "market" ? "1" : undefined}
-                            onClick={() => setViewMode("market")}>浏览集市</button>
-                        <button className="rh-tab" data-active={viewMode === "mine" ? "1" : undefined}
-                            onClick={() => { setViewMode("mine"); setActiveFolder(null); setSearchQuery(""); }}>我的货摊</button>
-                        <button className="rh-tab" data-active={viewMode === "build" ? "1" : undefined}
-                            onClick={enterBuildTab}>共同建设</button>
-                    </div>
-                )}
+            {/* 浏览集市 / 我的货摊 切换 */}
+            {!activeEntry && (
+                <div className="rh-tabs">
+                    <button className="rh-tab" data-active={viewMode === "market" ? "1" : undefined}
+                        onClick={() => setViewMode("market")}>浏览集市</button>
+                    <button className="rh-tab" data-active={viewMode === "mine" ? "1" : undefined}
+                        onClick={() => { setViewMode("mine"); setActiveFolder(null); setSearchQuery(""); }}>我的货摊</button>
+                    <button className="rh-tab" data-active={viewMode === "build" ? "1" : undefined}
+                        onClick={enterBuildTab}>共同建设</button>
+                </div>
+            )}
 
                 {/* 内容区 */}
-                <div className={`rh-body${activeEntry ? " rh-body-detail" : ""}`}>
+                <div ref={bodyRef} className={`rh-body${activeEntry ? " rh-body-detail" : ""}`}>
                     {loadState === "loading" && <div className="rh-center-hint">正在读取目录，请稍候...</div>}
 
                     {loadState === "error" && (
@@ -993,8 +1025,10 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
                                 {index.folders.map(folder => (
                                     <button key={folder.name} className="rh-folder" onDoubleClick={() => setActiveFolder(folder.name)} onClick={() => setActiveFolder(folder.name)}>
                                         <span className="rh-folder-icon">📁</span>
-                                        <span className="rh-folder-name">{folder.name}</span>
-                                        <span className="rh-folder-count">{folder.count} 个对象</span>
+                                        <span className="rh-folder-text">
+                                            <span className="rh-folder-name">{folder.name}</span>
+                                            <span className="rh-folder-count">{folder.count} 个对象</span>
+                                        </span>
                                     </button>
                                 ))}
                             </div>
@@ -1068,7 +1102,6 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
                                     <div className="rh-file-strip">
                                         {activeEntry.files.map(file => {
                                             const base = stripAssetImageMark(file.split("/").pop() || file);
-                                            const ext = fileExtension(base);
                                             return (
                                                 <button
                                                     key={file}
@@ -1076,8 +1109,6 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
                                                     data-selected={selectedFile === file ? "1" : undefined}
                                                     onClick={() => setSelectedFile(file)}
                                                 >
-                                                    <FileTypePixelIcon filename={base} size={36} />
-                                                    <span className="rh-file-tile-ext">{ext ? `.${ext.toUpperCase()}` : "FILE"}</span>
                                                     <span className="rh-file-tile-name">{base}</span>
                                                 </button>
                                             );
@@ -1120,19 +1151,6 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
                         </div>
                     )}
                 </div>
-
-                {/* 状态栏 */}
-                <div className="rh-statusbar">
-                    <span>
-                        {loadState === "ready"
-                            ? activeFolder
-                                ? `${folderEntries.length} 个对象`
-                                : `${index?.folders.length ?? 0} 个文件夹`
-                            : "..."}
-                    </span>
-                    <span>资源仓库：{source.owner}/{source.repo}</span>
-                </div>
-            </div>
 
             {/* 导入目的地选择 */}
             {importFile && (
@@ -1791,242 +1809,267 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
             )}
 
             <style>{`
+                /* ═══════════════════════════════════
+                   资源集市 · 原生 App 外观
+                   自包含中性色板：不跟随 Win98 灰蓝，也不抢系统主题色
+                   ═══════════════════════════════════ */
                 .rh-root {
+                    --rh-bg: #f5f5f7;
+                    --rh-surface: #ffffff;
+                    --rh-surface-2: #eeeef1;
+                    --rh-text: #1c1d22;
+                    --rh-text-2: rgba(28, 29, 34, 0.56);
+                    --rh-text-3: rgba(28, 29, 34, 0.4);
+                    --rh-ink: #24262c;
+                    --rh-fill: rgba(28, 29, 34, 0.06);
+                    --rh-fill-strong: rgba(28, 29, 34, 0.12);
+                    --rh-hairline: rgba(60, 60, 67, 0.12);
+                    --rh-danger: #b3261e;
+                    --rh-shadow-sm: 0 2px 10px rgba(20, 24, 40, 0.05);
+                    --rh-shadow-md: 0 10px 28px rgba(20, 24, 40, 0.13);
                     position: absolute;
                     inset: 0;
-                    background: #008080;
-                    padding: calc(var(--status-bar-top, 12px) + 48px) 10px 16px;
                     display: flex;
                     flex-direction: column;
                     overflow: hidden;
+                    background: var(--rh-bg);
+                    color: var(--rh-text);
                 }
-                .rh-root, .rh-root button, .rh-root input {
-                    font-family: "Microsoft YaHei", "PingFang SC", Tahoma, "MS Sans Serif", sans-serif;
+                .rh-root,
+                .rh-root button,
+                .rh-root input,
+                .rh-root select,
+                .rh-root textarea {
+                    font-family: var(--app-font-family, "PingFang SC", "Microsoft YaHei", sans-serif);
+                    -webkit-tap-highlight-color: transparent;
                 }
-                .rh-window {
-                    flex: 1;
-                    min-height: 0;
+                .rh-root button { cursor: pointer; touch-action: manipulation; }
+                .rh-root button:disabled { cursor: default; }
+
+                /* ── 顶部导航：返回 / 标题 / 操作 ── */
+                .rh-header {
+                    flex-shrink: 0;
                     display: flex;
-                    flex-direction: column;
-                    background: #c0c0c0;
-                    border: 2px solid;
-                    border-color: #ffffff #404040 #404040 #ffffff;
-                    box-shadow: 1px 1px 0 #000;
+                    align-items: center;
+                    gap: 10px;
+                    padding: calc(var(--page-header-safe-top, 48px) + 6px) 16px 10px;
+                    background: color-mix(in srgb, var(--rh-bg) 88%, transparent);
+                    backdrop-filter: blur(20px) saturate(170%);
+                    -webkit-backdrop-filter: blur(20px) saturate(170%);
                 }
-                .rh-titlebar {
+                .rh-hbtn {
+                    width: 34px;
+                    height: 34px;
+                    flex-shrink: 0;
+                    display: grid;
+                    place-items: center;
+                    padding: 0;
+                    border: 0;
+                    border-radius: 50%;
+                    background: var(--rh-fill);
+                    color: var(--rh-text);
+                    transition: background 160ms ease, transform 160ms ease;
+                }
+                .rh-hbtn:active { background: var(--rh-fill-strong); transform: scale(0.94); }
+                .rh-hbtn:disabled { opacity: 0.45; }
+                .rh-head-main { flex: 1; min-width: 0; }
+                .rh-head-title {
+                    font-size: calc(17px * var(--app-text-scale, 1));
+                    font-weight: 600;
+                    letter-spacing: -0.2px;
+                    line-height: 1.25;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                }
+                .rh-head-sub {
+                    margin-top: 2px;
+                    font-size: calc(11px * var(--app-text-scale, 1));
+                    color: var(--rh-text-3);
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                }
+                .rh-head-actions {
                     display: flex;
                     align-items: center;
                     gap: 6px;
-                    padding: 3px 4px 3px 6px;
-                    background: linear-gradient(90deg, #000080, #1084d0);
+                    flex-shrink: 0;
+                }
+                .rh-upload-btn {
+                    height: 30px;
+                    padding: 0 14px;
+                    border: 0;
+                    border-radius: 999px;
+                    background: var(--rh-ink);
                     color: #fff;
-                    font-size: calc(13px * var(--app-text-scale, 1));
-                    font-weight: 700;
-                    user-select: none;
-                    flex-shrink: 0;
+                    font-size: calc(12.5px * var(--app-text-scale, 1));
+                    font-weight: 600;
+                    transition: transform 160ms ease, opacity 160ms ease;
                 }
-                .rh-titlebar-text {
-                    flex: 1;
-                    min-width: 0;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    white-space: nowrap;
-                }
-                .rh-titlebar-controls { display: flex; gap: 3px; }
-                .rh-tb-btn {
-                    width: 28px;
-                    height: 24px;
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                    background: #c0c0c0;
-                    color: #000;
-                    font-size: 15px;
-                    border: 2px solid;
-                    border-color: #ffffff #404040 #404040 #ffffff;
-                    cursor: pointer;
-                    padding: 0;
-                }
-                .rh-tb-btn:active { border-color: #404040 #ffffff #ffffff #404040; }
-                .rh-toolbar {
-                    display: flex;
-                    align-items: center;
-                    gap: 8px;
-                    padding: 5px 6px;
-                    border-bottom: 1px solid #808080;
-                    box-shadow: 0 1px 0 #fff;
-                    flex-shrink: 0;
-                }
-                .rh-address {
-                    flex: 1;
-                    min-width: 0;
-                    background: #fff;
-                    border: 2px solid;
-                    border-color: #404040 #ffffff #ffffff #404040;
-                    padding: 3px 6px;
-                    font-size: calc(11px * var(--app-text-scale, 1));
-                    color: #000;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    white-space: nowrap;
-                }
-                .rh-btn {
-                    background: #c0c0c0;
-                    color: #000;
-                    font-size: calc(12px * var(--app-text-scale, 1));
-                    padding: 4px 12px;
-                    border: 2px solid;
-                    border-color: #ffffff #404040 #404040 #ffffff;
-                    cursor: pointer;
-                    white-space: nowrap;
-                }
-                .rh-btn:active { border-color: #404040 #ffffff #ffffff #404040; }
-                /* 忙碌态：按钮里的沙漏与文字并排居中 */
-                .rh-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
-                .rh-btn:disabled { color: #808080; text-shadow: 1px 1px 0 #fff; cursor: default; }
-                .rh-btn-primary { font-weight: 700; outline: 1px solid #000; }
-                /* 浏览集市 / 我的货摊 切换（仿 Win98 标签页按钮） */
+                .rh-upload-btn:active { transform: scale(0.95); opacity: 0.86; }
+
+                /* ── 分段控件（浏览集市 / 我的货摊 / 共同建设） ── */
                 .rh-tabs {
-                    display: flex;
-                    gap: 4px;
-                    padding: 5px 6px 0;
                     flex-shrink: 0;
+                    display: grid;
+                    grid-template-columns: repeat(3, 1fr);
+                    gap: 3px;
+                    margin: 2px 16px 10px;
+                    padding: 4px;
+                    border-radius: 999px;
+                    background: var(--rh-surface-2);
                 }
                 .rh-tab {
-                    flex: 1;
-                    padding: 5px 0;
-                    background: #b0b0b0;
-                    color: #404040;
-                    font-size: calc(12px * var(--app-text-scale, 1));
-                    border: 2px solid;
-                    border-color: #ffffff #404040 #404040 #ffffff;
-                    cursor: pointer;
+                    padding: 7px 0;
+                    border: 0;
+                    border-radius: 999px;
+                    background: transparent;
+                    color: var(--rh-text-2);
+                    font-size: calc(12.5px * var(--app-text-scale, 1));
+                    font-weight: 500;
+                    letter-spacing: -0.1px;
+                    transition: color 200ms ease, background 200ms ease;
                 }
                 .rh-tab[data-active] {
-                    background: #fff;
-                    color: #000080;
-                    font-weight: 700;
-                    border-color: #404040 #ffffff #ffffff #404040;
+                    background: var(--rh-surface);
+                    color: var(--rh-text);
+                    font-weight: 600;
+                    box-shadow: 0 1px 4px rgba(20, 24, 40, 0.1);
                 }
+
+                /* ── 内容区 ── */
                 .rh-body {
                     flex: 1;
                     min-height: 0;
                     overflow-y: auto;
-                    background: #fff;
-                    border: 2px solid;
-                    border-color: #404040 #ffffff #ffffff #404040;
-                    margin: 6px;
-                    color: #000;
+                    -webkit-overflow-scrolling: touch;
+                    overscroll-behavior: contain;
+                    padding: 0 16px calc(28px + env(safe-area-inset-bottom, 0px));
+                    color: var(--rh-text);
                 }
                 .rh-center-hint {
-                    padding: 42px 20px;
+                    padding: 44px 16px;
                     text-align: center;
-                    color: #404040;
-                    font-size: calc(12px * var(--app-text-scale, 1));
+                    color: var(--rh-text-3);
+                    font-size: calc(12.5px * var(--app-text-scale, 1));
                     line-height: 1.8;
                 }
-                /* 首页文件夹网格：一行两个 */
+
+                /* ── 搜索框（吸顶） ── */
+                .rh-search-row {
+                    position: sticky;
+                    top: 0;
+                    z-index: 4;
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                    margin: 0 -16px 8px;
+                    padding: 6px 16px 8px;
+                    background: var(--rh-bg);
+                }
+                .rh-search-row .rh-btn { flex-shrink: 0; }
+                .rh-input.rh-search-input { flex: 1; min-width: 0; }
+
+                /* ── 文件夹网格 ── */
                 .rh-folder-grid {
                     display: grid;
                     grid-template-columns: 1fr 1fr;
-                    gap: 4px;
-                    padding: 10px;
+                    gap: 10px;
                 }
                 .rh-folder {
                     display: flex;
-                    flex-direction: column;
                     align-items: center;
-                    gap: 2px;
-                    padding: 14px 6px 10px;
-                    background: none;
-                    border: 1px dotted transparent;
-                    cursor: pointer;
+                    gap: 10px;
+                    min-width: 0;
+                    padding: 12px;
+                    border: 1px solid var(--rh-hairline);
+                    border-radius: 16px;
+                    background: var(--rh-surface);
+                    text-align: left;
+                    transition: transform 160ms ease, background 160ms ease;
                 }
-                .rh-folder:active { border-color: #000080; background: #e4ecf7; }
-                .rh-folder-icon { font-size: 40px; line-height: 1; }
-                .rh-build { display: flex; flex-direction: column; gap: 12px; padding: 6px 2px; }
-                .rh-build-intro { padding: 14px 8px 6px; text-align: center; }
-                .rh-build-stickers { font-size: 19px; letter-spacing: 7px; margin-bottom: 8px; }
-                .rh-build-title { font-weight: 800; font-size: 16px; color: #000080; margin-bottom: 7px; }
-                .rh-build-intro p { margin: 0; font-size: 12.5px; line-height: 1.9; color: #333; }
-                .rh-build-intro p b { color: #000080; }
-                .rh-build-intro p b.rh-build-hot { color: #cc0000; }
-                .rh-build-note { font-size: 11px; color: #888; margin-top: 7px; }
-                .rh-build-wall-head { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
-                .rh-build-wall-line { flex: 1; height: 0; border-top: 1px solid #808080; box-shadow: 0 1px 0 #fff; }
-                .rh-build-wall-title { font-weight: 800; font-size: 13px; color: #000080; white-space: nowrap; }
-                .rh-build-wall-sub { text-align: center; font-size: 11px; color: #666; margin-top: -6px; }
-                .rh-build-wall { display: flex; flex-direction: column; gap: 8px; }
-                .rh-build-card {
-                    display: flex; align-items: center; gap: 10px;
-                    border: 1px solid #b8bfc9;
-                    background: #fff;
-                    padding: 10px 10px;
+                .rh-folder:active { transform: scale(0.975); background: var(--rh-surface-2); }
+                .rh-folder-icon {
+                    width: 40px;
+                    height: 40px;
+                    flex-shrink: 0;
+                    display: grid;
+                    place-items: center;
+                    border-radius: 12px;
+                    background: var(--rh-fill);
+                    font-size: 21px;
+                    line-height: 1;
                 }
-                .rh-build-card-medal { font-size: 22px; line-height: 1; flex: none; }
-                .rh-build-card-main { flex: 1; min-width: 0; }
-                .rh-build-card-title { font-size: 12.5px; font-weight: 700; line-height: 1.5; color: #000; }
-                .rh-build-card-meta { display: flex; justify-content: space-between; align-items: baseline; font-size: 11px; margin-top: 4px; }
-                .rh-build-card-name { font-weight: 700; color: #000080; }
-                .rh-build-card-date { color: #555; }
+                .rh-folder-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
                 .rh-folder-name {
                     font-size: calc(13px * var(--app-text-scale, 1));
-                    color: #000;
-                    word-break: break-all;
+                    font-weight: 600;
+                    color: var(--rh-text);
+                    /* 分类名可能很长（「A 重要须知（自部署版请查看）」），给两行再省略 */
+                    display: -webkit-box;
+                    -webkit-line-clamp: 2;
+                    -webkit-box-orient: vertical;
+                    overflow: hidden;
+                    word-break: break-word;
+                    line-height: 1.35;
                 }
-                .rh-folder-count { font-size: calc(10px * var(--app-text-scale, 1)); color: #808080; }
-                /* 论坛式条目列表 */
-                .rh-entry-list { display: flex; flex-direction: column; }
+                .rh-folder-count { font-size: calc(10.5px * var(--app-text-scale, 1)); color: var(--rh-text-3); }
+
+                /* ── 资源条目（圆角卡片） ── */
+                .rh-entry-list { display: flex; flex-direction: column; gap: 8px; }
                 .rh-entry {
                     display: flex;
                     align-items: flex-start;
-                    gap: 10px;
-                    padding: 10px;
-                    background: none;
-                    border: none;
-                    border-bottom: 1px solid #d4d0c8;
-                    cursor: pointer;
+                    gap: 12px;
+                    width: 100%;
+                    padding: 12px;
+                    border: 1px solid var(--rh-hairline);
+                    border-radius: 16px;
+                    background: var(--rh-surface);
                     text-align: left;
+                    box-shadow: var(--rh-shadow-sm);
+                    transition: transform 160ms ease, background 160ms ease;
                 }
-                .rh-entry:active { background: #e4ecf7; }
-                .rh-entry-pending { cursor: default; opacity: 0.72; }
-                .rh-entry-pending:active { background: none; }
-                .rh-entry-pending .rh-entry-title { color: #404040; text-decoration: none; }
+                .rh-entry:active { transform: scale(0.985); background: var(--rh-surface-2); }
+                .rh-entry-pending { cursor: default; opacity: 0.72; box-shadow: none; }
+                .rh-entry-pending:active { transform: none; background: var(--rh-surface); }
                 .rh-entry-thumb {
-                    width: 52px;
-                    height: 52px;
+                    width: 48px;
+                    height: 48px;
                     flex-shrink: 0;
                     object-fit: cover;
-                    border: 1px solid #808080;
-                    background: #f4f4f4;
+                    border-radius: 12px;
+                    background: var(--rh-surface-2);
                 }
                 .rh-entry-thumb-blank {
                     display: inline-flex;
                     align-items: center;
                     justify-content: center;
-                    font-size: 24px;
+                    font-size: 22px;
                 }
                 .rh-entry-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
                 .rh-entry-title {
-                    font-size: calc(13px * var(--app-text-scale, 1));
-                    color: #000080;
-                    font-weight: 700;
-                    text-decoration: underline;
+                    font-size: calc(13.5px * var(--app-text-scale, 1));
+                    font-weight: 600;
+                    color: var(--rh-text);
+                    line-height: 1.4;
                     word-break: break-all;
                 }
                 .rh-entry-desc {
-                    font-size: calc(11px * var(--app-text-scale, 1));
-                    color: #404040;
-                    line-height: 1.5;
+                    font-size: calc(11.5px * var(--app-text-scale, 1));
+                    color: var(--rh-text-2);
+                    line-height: 1.55;
                     display: -webkit-box;
                     -webkit-line-clamp: 2;
                     -webkit-box-orient: vertical;
                     overflow: hidden;
                     white-space: pre-line;
                 }
-                .rh-entry-meta { font-size: calc(10px * var(--app-text-scale, 1)); color: #808080; }
-                /* 详情：上=图文内容区（内部滚动），下=横滑文件条 + 操作按钮（钉底） */
-                .rh-body-detail { overflow: hidden; display: flex; }
+                .rh-entry-meta { font-size: calc(10.5px * var(--app-text-scale, 1)); color: var(--rh-text-3); }
+
+                /* ── 详情：上=图文内容区（内部滚动），下=横滑文件条 + 操作按钮 ── */
+                .rh-body-detail { overflow: hidden; display: flex; padding-bottom: 0; }
                 .rh-detail2 {
                     flex: 1;
                     /* min-width 不能省：外层 .rh-body-detail 是横向 flex，本项默认 min-width:auto
@@ -2042,422 +2085,502 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
                     flex: 1;
                     min-height: 0;
                     overflow-y: auto;
-                    padding: 10px;
+                    -webkit-overflow-scrolling: touch;
                     display: flex;
                     flex-direction: column;
-                    gap: 10px;
+                    gap: 12px;
+                    padding-bottom: 8px;
                 }
                 .rh-detail2-imgwrap {
                     display: flex;
                     justify-content: center;
-                    -webkit-tap-highlight-color: rgba(0, 0, 128, 0.15);
+                    -webkit-tap-highlight-color: transparent;
                 }
                 /* 只作用于配图；写成 .rh-detail2-main img 会连作者头像一起套住，
                    头像格子才 36px 宽，88% 一算就缩成 31px，右边空出一条 */
                 .rh-detail2-imgwrap img {
-                    max-width: min(300px, 88%);
-                    max-height: 360px;
+                    max-width: min(320px, 92%);
+                    max-height: 380px;
                     width: auto;
                     height: auto;
                     align-self: center;
-                    border: 1px solid #808080;
+                    border-radius: 14px;
+                    background: var(--rh-surface-2);
+                    box-shadow: var(--rh-shadow-sm);
                     pointer-events: none;
                 }
-                /* 发帖式排版：标题字号更大更粗，下带分隔线 */
                 .rh-detail2-title {
-                    font-size: calc(16px * var(--app-text-scale, 1));
-                    font-weight: 700;
-                    color: #000;
+                    font-size: calc(17px * var(--app-text-scale, 1));
+                    font-weight: 600;
+                    color: var(--rh-text);
                     line-height: 1.4;
                     word-break: break-all;
-                    padding-bottom: 8px;
-                    border-bottom: 1px solid #d4d0c8;
                 }
-                /* 详情页第一行：头像 + 昵称/时间 + 作者操作 */
-                .rh-detail2-head {
-                    display: flex;
-                    align-items: center;
-                    gap: 8px;
-                }
+                .rh-detail2-head { display: flex; align-items: center; gap: 10px; }
                 .rh-detail2-head-main { flex: 1; min-width: 0; }
                 .rh-detail2-author {
-                    font-size: calc(12px * var(--app-text-scale, 1));
-                    font-weight: 700;
-                    color: #000080;
+                    font-size: calc(12.5px * var(--app-text-scale, 1));
+                    font-weight: 600;
+                    color: var(--rh-text);
                     overflow: hidden;
                     text-overflow: ellipsis;
                     white-space: nowrap;
                 }
-                .rh-detail2-time { font-size: calc(10px * var(--app-text-scale, 1)); color: #808080; }
-                .rh-detail2-head-actions { display: flex; gap: 4px; flex-shrink: 0; }
+                .rh-detail2-time { font-size: calc(10.5px * var(--app-text-scale, 1)); color: var(--rh-text-3); }
+                .rh-detail2-head-actions { display: flex; gap: 6px; flex-shrink: 0; }
                 .rh-icon-btn {
-                    width: 26px;
-                    height: 24px;
+                    width: 30px;
+                    height: 30px;
                     display: inline-flex;
                     align-items: center;
                     justify-content: center;
-                    font-size: 13px;
-                    background: #c0c0c0;
-                    color: #000;
-                    border: 2px solid;
-                    border-color: #ffffff #404040 #404040 #ffffff;
-                    cursor: pointer;
                     padding: 0;
+                    border: 0;
+                    border-radius: 50%;
+                    background: var(--rh-fill);
+                    color: var(--rh-text);
+                    font-size: 13px;
+                    transition: background 160ms ease;
                 }
-                .rh-icon-btn:active { border-color: #404040 #ffffff #ffffff #404040; }
-                .rh-icon-btn-danger { color: #a01818; }
-                /* 头像：矩形，带凹边框 */
+                .rh-icon-btn:active { background: var(--rh-fill-strong); }
+                .rh-icon-btn-danger { color: var(--rh-danger); }
                 .rh-avatar {
                     display: inline-block;
                     flex-shrink: 0;
                     overflow: hidden;
-                    background: #dcd8d0;
-                    border: 2px solid;
-                    border-color: #404040 #ffffff #ffffff #404040;
+                    border-radius: 30%;
+                    background: var(--rh-surface-2);
                 }
                 .rh-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
-                /* 我的货摊资料卡 */
+
+                /* ── 我的货摊：摊主资料卡 ── */
                 .rh-profile-card {
                     display: flex;
                     align-items: center;
-                    gap: 10px;
-                    padding: 10px;
-                    background: #ececec;
-                    border-bottom: 1px solid #808080;
+                    gap: 12px;
+                    padding: 14px;
+                    border: 1px solid var(--rh-hairline);
+                    border-radius: 18px;
+                    background: var(--rh-surface);
+                    box-shadow: var(--rh-shadow-sm);
                 }
-                .rh-profile-avatar { position: relative; cursor: pointer; display: inline-block; }
+                .rh-profile-avatar { position: relative; cursor: pointer; display: inline-block; flex-shrink: 0; }
                 .rh-profile-avatar-hint {
                     position: absolute;
                     left: 0;
                     right: 0;
                     bottom: 0;
                     text-align: center;
+                    padding: 1px 0;
                     font-size: calc(9px * var(--app-text-scale, 1));
                     color: #fff;
-                    background: rgba(0, 0, 0, 0.55);
-                    padding: 1px 0;
+                    background: rgba(0, 0, 0, 0.42);
                 }
-                .rh-profile-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+                .rh-profile-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+                .rh-profile-name-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+                .rh-profile-name-row .rh-key-link { margin-left: auto; flex: none; }
+                .rh-profile-name-row .rh-profile-nickname { min-width: 0; }
+                .rh-profile-name-row .rh-profile-nickname-input { flex: 1; min-width: 0; }
                 .rh-profile-nickname {
                     align-self: flex-start;
                     max-width: 100%;
-                    background: none;
-                    border: none;
                     padding: 0;
-                    font-size: calc(14px * var(--app-text-scale, 1));
-                    font-weight: 700;
-                    color: #000080;
-                    cursor: pointer;
+                    border: 0;
+                    background: none;
+                    font-size: calc(15px * var(--app-text-scale, 1));
+                    font-weight: 600;
+                    color: var(--rh-text);
                     text-align: left;
                     overflow: hidden;
                     text-overflow: ellipsis;
                     white-space: nowrap;
                 }
-                .rh-profile-edit-hint { font-size: calc(11px * var(--app-text-scale, 1)); color: #808080; }
+                .rh-profile-edit-hint { font-size: calc(11px * var(--app-text-scale, 1)); color: var(--rh-text-3); }
                 .rh-profile-nickname-input { font-size: calc(13px * var(--app-text-scale, 1)); }
                 .rh-profile-stats {
                     display: flex;
                     flex-wrap: wrap;
+                    align-items: center;
                     gap: 10px;
                     font-size: calc(11px * var(--app-text-scale, 1));
-                    color: #404040;
+                    color: var(--rh-text-2);
                 }
-                .rh-profile-stats b { color: #000; font-size: calc(13px * var(--app-text-scale, 1)); }
-                /* 摊主钥匙 */
-                .rh-key-link {
-                    background: none;
-                    border: none;
-                    padding: 0;
-                    font-size: calc(11px * var(--app-text-scale, 1));
-                    color: #000080;
-                    text-decoration: underline;
-                    cursor: pointer;
-                }
-                .rh-profile-name-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-                .rh-profile-name-row .rh-key-link { margin-left: auto; flex: none; }
-                .rh-profile-name-row .rh-profile-nickname { min-width: 0; }
-                .rh-profile-name-row .rh-profile-nickname-input { flex: 1; min-width: 0; }
+                .rh-profile-stats b { color: var(--rh-text); font-size: calc(13px * var(--app-text-scale, 1)); }
                 .rh-profile-stats .rh-key-link { margin-left: auto; }
-                .rh-claim-files { display: flex; flex-wrap: wrap; gap: 4px; }
+                .rh-key-link {
+                    padding: 4px 10px;
+                    border: 1px solid var(--rh-hairline);
+                    border-radius: 999px;
+                    background: var(--rh-surface);
+                    color: var(--rh-text-2);
+                    font-size: calc(11px * var(--app-text-scale, 1));
+                    white-space: nowrap;
+                }
+                .rh-key-link:active { background: var(--rh-surface-2); }
+                .rh-stall-flowers {
+                    padding: 10px 14px;
+                    border-radius: 14px;
+                    background: var(--rh-surface);
+                    border: 1px solid var(--rh-hairline);
+                    font-size: calc(12px * var(--app-text-scale, 1));
+                    color: var(--rh-text-2);
+                }
+
+                /* ── 摊主钥匙 / 找回作品 ── */
+                .rh-key-warning {
+                    padding: 10px 12px;
+                    border-radius: 12px;
+                    background: var(--rh-surface-2);
+                    color: var(--rh-text-2);
+                    font-size: calc(11px * var(--app-text-scale, 1));
+                    line-height: 1.7;
+                }
+                .rh-key-warning b { color: var(--rh-text); }
+                .rh-key-danger {
+                    color: var(--rh-danger);
+                    font-weight: 600;
+                    font-size: calc(13.5px * var(--app-text-scale, 1));
+                    text-align: center;
+                }
+                .rh-key-backup-actions { display: flex; gap: 8px; }
+                .rh-key-backup-actions .rh-btn { flex: 1; }
+                .rh-key-text {
+                    font-family: ui-monospace, Consolas, "Courier New", monospace;
+                    font-size: calc(10.5px * var(--app-text-scale, 1));
+                    word-break: break-all;
+                    resize: none;
+                }
+                .rh-claim-files { display: flex; flex-wrap: wrap; gap: 6px; }
                 .rh-claim-file {
-                    background: #fff;
-                    border: 1px solid #b8bfc9;
-                    padding: 3px 8px;
-                    font-size: 11px;
-                    cursor: pointer;
                     max-width: 100%;
+                    padding: 4px 10px;
+                    border: 1px solid var(--rh-hairline);
+                    border-radius: 999px;
+                    background: var(--rh-surface);
+                    font-size: calc(11px * var(--app-text-scale, 1));
+                    color: var(--rh-text-2);
                     overflow: hidden;
                     text-overflow: ellipsis;
                     white-space: nowrap;
                 }
                 .rh-file-pick-btn { align-self: flex-start; }
-                .rh-key-danger {
-                    color: #cc0000;
-                    font-weight: 800;
-                    font-size: 14px;
-                    text-align: center;
-                }
-                .rh-key-backup-actions { display: flex; gap: 8px; }
-                .rh-key-backup-actions .rh-btn { flex: 1; }
-                .rh-key-warning {
-                    background: #ffffe1;
-                    border: 1px solid #808080;
-                    padding: 8px;
-                    font-size: calc(11px * var(--app-text-scale, 1));
-                    line-height: 1.7;
-                    color: #000;
-                }
-                .rh-key-text {
-                    font-family: Consolas, "Courier New", monospace;
-                    font-size: calc(10px * var(--app-text-scale, 1));
-                    word-break: break-all;
-                    resize: none;
-                }
-                /* 已选文件清单（上传/编辑弹窗共用） */
-                .rh-picked-list { display: flex; flex-direction: column; gap: 3px; }
+
+                /* ── 已选文件清单（上传/编辑弹窗共用） ── */
+                .rh-picked-list { display: flex; flex-direction: column; gap: 6px; }
                 .rh-picked {
                     display: flex;
                     align-items: center;
-                    gap: 6px;
-                    padding: 4px 6px;
-                    background: #fff;
-                    border: 1px solid #808080;
+                    gap: 8px;
+                    padding: 8px 10px;
+                    border-radius: 12px;
+                    background: var(--rh-surface-2);
                 }
                 .rh-picked-name {
                     flex: 1;
                     min-width: 0;
-                    font-size: calc(11px * var(--app-text-scale, 1));
-                    color: #000;
+                    font-size: calc(11.5px * var(--app-text-scale, 1));
+                    color: var(--rh-text);
                     overflow: hidden;
                     text-overflow: ellipsis;
                     white-space: nowrap;
                 }
-                .rh-picked-size {
-                    font-size: calc(10px * var(--app-text-scale, 1));
-                    color: #808080;
-                    flex-shrink: 0;
-                }
+                .rh-picked-size { flex-shrink: 0; font-size: calc(10px * var(--app-text-scale, 1)); color: var(--rh-text-3); }
                 .rh-picked-x {
                     flex-shrink: 0;
-                    width: 18px;
-                    height: 18px;
+                    width: 20px;
+                    height: 20px;
                     display: inline-flex;
                     align-items: center;
                     justify-content: center;
                     padding: 0;
-                    font-size: calc(11px * var(--app-text-scale, 1));
-                    color: #a01818;
+                    border: 0;
                     background: none;
-                    border: none;
-                    cursor: pointer;
+                    color: var(--rh-text-3);
+                    font-size: calc(11px * var(--app-text-scale, 1));
                 }
-                /* 编辑弹窗的文件清单 */
-                .rh-edit-files { display: flex; flex-direction: column; gap: 3px; }
+                .rh-edit-files { display: flex; flex-direction: column; gap: 6px; }
                 .rh-edit-file {
                     display: flex;
                     align-items: center;
-                    gap: 6px;
-                    padding: 4px 6px;
-                    background: #fff;
-                    border: 1px solid #808080;
-                    cursor: pointer;
+                    gap: 8px;
+                    padding: 8px 10px;
+                    border: 1px solid transparent;
+                    border-radius: 12px;
+                    background: var(--rh-surface-2);
                     text-align: left;
                 }
-                .rh-edit-file[data-removed] { background: #f0d0d0; text-decoration: line-through; color: #a01818; }
+                .rh-edit-file[data-removed] { background: rgba(179, 38, 30, 0.08); color: var(--rh-danger); text-decoration: line-through; }
                 .rh-edit-file-name {
                     flex: 1;
                     min-width: 0;
-                    font-size: calc(11px * var(--app-text-scale, 1));
+                    font-size: calc(11.5px * var(--app-text-scale, 1));
                     overflow: hidden;
                     text-overflow: ellipsis;
                     white-space: nowrap;
                 }
-                .rh-edit-file-x { font-size: calc(11px * var(--app-text-scale, 1)); color: #a01818; flex-shrink: 0; }
+                .rh-edit-file-x { flex-shrink: 0; font-size: calc(11px * var(--app-text-scale, 1)); color: var(--rh-text-3); }
+
                 .rh-detail2-desc {
-                    font-size: calc(12px * var(--app-text-scale, 1));
+                    font-size: calc(13px * var(--app-text-scale, 1));
                     line-height: 1.8;
                     white-space: pre-wrap;
-                    color: #000;
+                    color: var(--rh-text);
                 }
-                .rh-detail2-desc-empty { color: #808080; }
+                .rh-detail2-desc-empty { color: var(--rh-text-3); }
+
+                /* ── 文件条：横滑圆角卡片 ── */
                 .rh-file-strip {
                     flex-shrink: 0;
                     display: flex;
-                    gap: 6px;
+                    gap: 8px;
                     overflow-x: auto;
-                    padding: 8px;
-                    background: #c0c0c0;
-                    border-top: 2px solid;
-                    border-color: #808080 transparent transparent transparent;
-                    box-shadow: inset 0 1px 0 #404040;
+                    padding: 4px 0 10px;
+                    scrollbar-width: none;
                 }
+                .rh-file-strip::-webkit-scrollbar { display: none; }
                 .rh-file-tile {
                     flex-shrink: 0;
-                    width: 84px;
+                    max-width: 124px;
                     display: flex;
-                    flex-direction: column;
                     align-items: center;
-                    gap: 2px;
-                    padding: 7px 4px 5px;
-                    background: #fff;
-                    border: 2px solid;
-                    border-color: #ffffff #404040 #404040 #ffffff;
-                    cursor: pointer;
+                    justify-content: center;
+                    padding: 9px 12px;
+                    border: 1px solid var(--rh-hairline);
+                    border-radius: 12px;
+                    background: var(--rh-surface);
+                    transition: border-color 160ms ease, background 160ms ease;
                 }
                 .rh-file-tile[data-selected] {
-                    border-color: #000080;
-                    background: #e4ecf7;
-                    outline: 1px solid #000080;
+                    border-color: var(--rh-ink);
+                    background: color-mix(in srgb, var(--rh-ink) 5%, var(--rh-surface));
                 }
-                .rh-file-tile-ext {
-                    font-size: calc(9px * var(--app-text-scale, 1));
-                    font-weight: 700;
-                    color: #000080;
-                    letter-spacing: 0.04em;
-                }
+                /* 只有文件名：不显示图标，也不再单标扩展名，长名给两行 */
                 .rh-file-tile-name {
-                    max-width: 100%;
-                    font-size: calc(10px * var(--app-text-scale, 1));
-                    color: #000;
+                    font-size: calc(11px * var(--app-text-scale, 1));
+                    line-height: 1.4;
+                    color: var(--rh-text-2);
+                    text-align: center;
+                    word-break: break-all;
+                    display: -webkit-box;
+                    -webkit-line-clamp: 2;
+                    -webkit-box-orient: vertical;
                     overflow: hidden;
-                    text-overflow: ellipsis;
-                    white-space: nowrap;
                 }
+
+                /* ── 详情操作行 ── */
                 .rh-detail2-actions {
                     flex-shrink: 0;
                     display: flex;
+                    align-items: center;
                     gap: 8px;
-                    padding: 8px;
-                    background: #c0c0c0;
-                    border-top: 1px solid #fff;
+                    /* 底栏别贴着屏幕下沿，留出一点呼吸空间（有安全区再叠加） */
+                    padding: 10px 0 calc(20px + env(safe-area-inset-bottom, 0px));
+                    border-top: 1px solid var(--rh-hairline);
                 }
-                .rh-action-half { flex: 1; padding: 8px 0; }
-                .rh-action-del { color: #a01818; font-weight: 700; padding: 8px 10px; }
-                .rh-flower-btn { padding: 8px 8px; }
-                /* 我的货摊：花数汇总行 */
-                .rh-stall-flowers {
-                    padding: 8px 10px;
-                    font-size: calc(12px * var(--app-text-scale, 1));
-                    font-weight: 700;
-                    color: #a04060;
-                    background: #fff0f4;
-                    border-bottom: 1px solid #d4d0c8;
+                .rh-action-half { flex: 1; padding: 10px 0; }
+                .rh-flower-btn { flex: none; padding: 10px 12px; }
+                .rh-action-del { color: var(--rh-danger); padding: 10px 12px; }
+
+                /* ── 通用按钮 ── */
+                .rh-btn {
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 5px;
+                    padding: 9px 16px;
+                    border: 1px solid var(--rh-hairline);
+                    border-radius: 999px;
+                    background: var(--rh-surface);
+                    color: var(--rh-text);
+                    font-size: calc(12.5px * var(--app-text-scale, 1));
+                    font-weight: 500;
+                    white-space: nowrap;
+                    transition: transform 150ms ease, background 150ms ease, opacity 150ms ease;
                 }
-                /* 非阻塞小提示 */
+                .rh-btn:active { transform: scale(0.97); background: var(--rh-surface-2); }
+                .rh-btn:disabled { opacity: 0.4; }
+                .rh-btn-primary {
+                    border-color: transparent;
+                    background: var(--rh-ink);
+                    color: #fff;
+                    font-weight: 600;
+                }
+                .rh-btn-primary:active { background: #14161a; }
+
+                /* ── 共同建设 ── */
+                .rh-build { display: flex; flex-direction: column; gap: 12px; }
+                .rh-build-intro {
+                    padding: 18px 16px;
+                    border: 1px solid var(--rh-hairline);
+                    border-radius: 18px;
+                    background: var(--rh-surface);
+                    text-align: center;
+                }
+                .rh-build-stickers { font-size: 18px; letter-spacing: 7px; margin-bottom: 8px; }
+                .rh-build-title { font-weight: 600; font-size: calc(16px * var(--app-text-scale, 1)); color: var(--rh-text); margin-bottom: 8px; }
+                .rh-build-intro p { margin: 0; font-size: calc(12.5px * var(--app-text-scale, 1)); line-height: 1.9; color: var(--rh-text-2); }
+                .rh-build-intro p b { color: var(--rh-text); font-weight: 600; }
+                .rh-build-intro p b.rh-build-hot {
+                    padding: 1px 5px;
+                    border-radius: 6px;
+                    background: var(--rh-fill);
+                    font-weight: 600;
+                }
+                .rh-build-note { font-size: calc(10.5px * var(--app-text-scale, 1)); color: var(--rh-text-3); margin-top: 8px; }
+                .rh-build-wall-head { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
+                .rh-build-wall-line { flex: 1; height: 0; border-top: 1px solid var(--rh-hairline); }
+                .rh-build-wall-title { font-weight: 600; font-size: calc(12.5px * var(--app-text-scale, 1)); color: var(--rh-text-2); white-space: nowrap; }
+                .rh-build-wall-sub { text-align: center; font-size: calc(10.5px * var(--app-text-scale, 1)); color: var(--rh-text-3); margin-top: -4px; }
+                .rh-build-wall { display: flex; flex-direction: column; gap: 8px; }
+                .rh-build-card {
+                    display: flex;
+                    align-items: center;
+                    gap: 12px;
+                    padding: 12px;
+                    border: 1px solid var(--rh-hairline);
+                    border-radius: 16px;
+                    background: var(--rh-surface);
+                    box-shadow: var(--rh-shadow-sm);
+                }
+                .rh-build-card-medal { flex: none; font-size: 20px; line-height: 1; }
+                .rh-build-card-main { flex: 1; min-width: 0; }
+                .rh-build-card-title { font-size: calc(12.5px * var(--app-text-scale, 1)); font-weight: 600; line-height: 1.5; color: var(--rh-text); }
+                .rh-build-card-meta { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 4px; font-size: calc(10.5px * var(--app-text-scale, 1)); }
+                .rh-build-card-name { font-weight: 600; color: var(--rh-text-2); }
+                .rh-build-card-date { color: var(--rh-text-3); }
+
+                /* ── 小提示 ── */
                 .rh-toast {
                     position: absolute;
                     left: 50%;
-                    bottom: 60px;
+                    bottom: 56px;
                     transform: translateX(-50%);
                     z-index: 70;
-                    background: #ffffe1;
-                    color: #000;
+                    padding: 9px 16px;
+                    border-radius: 999px;
+                    background: rgba(28, 30, 36, 0.92);
+                    color: #fff;
                     font-size: calc(12px * var(--app-text-scale, 1));
-                    padding: 6px 16px;
-                    border: 1px solid #000;
-                    box-shadow: 2px 2px 0 #000;
                     white-space: nowrap;
+                    box-shadow: var(--rh-shadow-md);
                     pointer-events: none;
+                    animation: rh-toast-in 180ms ease both;
                 }
-                .rh-search-row {
+                @keyframes rh-toast-in {
+                    from { opacity: 0; transform: translate(-50%, 6px); }
+                    to { opacity: 1; transform: translate(-50%, 0); }
+                }
+
+                /* ── 弹窗 ── */
+                .rh-dialog-overlay {
+                    position: absolute;
+                    inset: 0;
+                    z-index: 60;
                     display: flex;
-                    gap: 6px;
-                    padding: 8px 10px 4px;
+                    align-items: center;
+                    justify-content: center;
+                    padding: 24px;
+                    background: rgba(16, 18, 24, 0.34);
+                    backdrop-filter: blur(3px);
+                    -webkit-backdrop-filter: blur(3px);
                 }
-                /* 搜索框在白底上：右/下边也要有可见描边，不然和背景融为一体 */
-                .rh-input.rh-search-input {
+                .rh-dialog {
+                    width: min(352px, 100%);
+                    max-height: 78vh;
+                    display: flex;
+                    flex-direction: column;
+                    overflow: hidden;
+                    border-radius: 22px;
+                    background: var(--rh-surface);
+                    box-shadow: var(--rh-shadow-md);
+                }
+                /* 弹窗标题（沿用 rh-titlebar 的类名，只是换了外观） */
+                .rh-titlebar {
+                    flex-shrink: 0;
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                    padding: 16px 16px 10px;
+                    color: var(--rh-text);
+                    font-size: calc(15px * var(--app-text-scale, 1));
+                    font-weight: 600;
+                    user-select: none;
+                }
+                .rh-titlebar-text {
                     flex: 1;
                     min-width: 0;
-                    border-color: #404040 #808080 #808080 #404040;
-                    background: #fffff4;
-                }
-                .rh-statusbar {
-                    display: flex;
-                    justify-content: space-between;
-                    gap: 8px;
-                    padding: 3px 8px;
-                    font-size: calc(10px * var(--app-text-scale, 1));
-                    color: #000;
-                    border-top: 1px solid #fff;
-                    box-shadow: 0 -1px 0 #808080;
-                    flex-shrink: 0;
-                }
-                .rh-statusbar span {
                     overflow: hidden;
                     text-overflow: ellipsis;
                     white-space: nowrap;
                 }
-                /* 对话框 */
-                .rh-dialog-overlay {
-                    position: absolute;
-                    inset: 0;
-                    background: rgba(0, 0, 0, 0.3);
-                    display: flex;
+                .rh-titlebar-controls { display: flex; gap: 6px; flex-shrink: 0; }
+                .rh-tb-btn {
+                    width: 26px;
+                    height: 26px;
+                    display: inline-flex;
                     align-items: center;
                     justify-content: center;
-                    z-index: 60;
-                    padding: 20px;
+                    padding: 0;
+                    border: 0;
+                    border-radius: 50%;
+                    background: var(--rh-fill);
+                    color: var(--rh-text-2);
+                    font-size: 12px;
                 }
-                .rh-dialog {
-                    width: min(340px, 92%);
-                    max-height: 76vh;
-                    display: flex;
-                    flex-direction: column;
-                    background: #c0c0c0;
-                    border: 2px solid;
-                    border-color: #ffffff #404040 #404040 #ffffff;
-                    box-shadow: 2px 2px 0 #000;
-                }
+                .rh-tb-btn:active { background: var(--rh-fill-strong); }
+                .rh-tb-btn:disabled { opacity: 0.4; }
                 .rh-dialog-body {
-                    padding: 14px 12px;
-                    font-size: calc(13px * var(--app-text-scale, 1));
-                    color: #000;
-                    overflow-y: auto;
                     display: flex;
                     align-items: center;
-                    gap: 10px;
+                    gap: 12px;
+                    padding: 0 16px 14px;
+                    color: var(--rh-text);
+                    font-size: calc(13px * var(--app-text-scale, 1));
+                    line-height: 1.65;
+                    overflow-y: auto;
                 }
-                .rh-dialog-icon { font-size: 30px; }
-                .rh-notice-body { flex-direction: column; align-items: stretch; gap: 10px; line-height: 1.6; }
+                .rh-dialog-body b { color: var(--rh-text); }
+                .rh-dialog-icon { font-size: 26px; line-height: 1; flex-shrink: 0; }
+                .rh-notice-body { flex-direction: column; align-items: stretch; gap: 10px; }
                 .rh-notice-body p { margin: 0; }
-                .rh-notice-no { font-weight: 700; margin-right: 2px; }
+                .rh-notice-no { font-weight: 600; margin-right: 2px; color: var(--rh-text-2); }
                 .rh-dialog-footer {
                     display: flex;
-                    justify-content: center;
                     gap: 10px;
-                    padding: 0 12px 12px;
+                    padding: 2px 16px 16px;
                 }
-                /* 导入弹窗：文件全名（不截断，允许换行） */
+                .rh-dialog-footer .rh-btn { flex: 1; padding: 10px 0; }
                 .rh-import-filename {
-                    padding: 8px 12px 0;
+                    padding: 0 16px 10px;
                     font-size: calc(12px * var(--app-text-scale, 1));
-                    font-weight: 700;
-                    color: #000;
-                    word-break: break-all;
+                    font-weight: 600;
+                    color: var(--rh-text-2);
                     line-height: 1.5;
+                    word-break: break-all;
                 }
-                .rh-dest-list { flex-direction: column; align-items: stretch; gap: 3px; }
-                /* 目的地图标网格（仿桌面图标：图标 + 名字，一行三个） */
+                /* 目的地列表 / 图标网格 */
+                .rh-dest-list { flex-direction: column; align-items: stretch; gap: 6px; }
                 .rh-dest-grid {
                     display: grid;
                     grid-template-columns: 1fr 1fr 1fr;
-                    gap: 6px;
+                    gap: 8px;
                     align-items: stretch;
                 }
                 .rh-dest-tile {
                     display: flex;
                     flex-direction: column;
                     align-items: center;
-                    gap: 5px;
-                    padding: 12px 4px 9px;
-                    background: none;
-                    border: 1px dotted transparent;
-                    cursor: pointer;
+                    gap: 6px;
+                    padding: 12px 4px 10px;
+                    border: 0;
+                    border-radius: 14px;
+                    background: var(--rh-surface-2);
+                    transition: transform 150ms ease, background 150ms ease;
                 }
-                .rh-dest-tile:active { border-color: #000080; background: #e4ecf7; }
+                .rh-dest-tile:active { transform: scale(0.96); background: var(--rh-fill-strong); }
                 .rh-dest-tile-label {
                     font-size: calc(11px * var(--app-text-scale, 1));
-                    color: #000;
+                    color: var(--rh-text-2);
                     text-align: center;
                     line-height: 1.3;
                     word-break: break-all;
@@ -2466,69 +2589,97 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
                     display: flex;
                     flex-direction: column;
                     align-items: flex-start;
-                    gap: 1px;
-                    padding: 7px 10px;
-                    background: #fff;
-                    border: 1px solid #808080;
-                    cursor: pointer;
+                    gap: 2px;
+                    padding: 10px 12px;
+                    border: 0;
+                    border-radius: 12px;
+                    background: var(--rh-surface-2);
                     text-align: left;
+                    transition: background 150ms ease;
                 }
-                .rh-dest:active { background: #000080; }
-                .rh-dest:active .rh-dest-label, .rh-dest:active .rh-dest-hint { color: #fff; }
-                .rh-dest-label { font-size: calc(13px * var(--app-text-scale, 1)); color: #000; font-weight: 700; }
-                .rh-dest-hint { font-size: calc(10px * var(--app-text-scale, 1)); color: #808080; }
-                .rh-form { flex-direction: column; align-items: stretch; gap: 8px; }
-                .rh-form label, .rh-form-field {
+                .rh-dest:active { background: var(--rh-fill-strong); }
+                .rh-dest-label { font-size: calc(13px * var(--app-text-scale, 1)); font-weight: 600; color: var(--rh-text); }
+                .rh-dest-hint { font-size: calc(10.5px * var(--app-text-scale, 1)); color: var(--rh-text-3); }
+
+                /* ── 表单 ── */
+                .rh-form { flex-direction: column; align-items: stretch; gap: 10px; }
+                .rh-form label,
+                .rh-form-field {
                     display: flex;
                     flex-direction: column;
-                    gap: 3px;
-                    font-size: calc(11px * var(--app-text-scale, 1));
-                    color: #000;
+                    gap: 5px;
+                    font-size: calc(11.5px * var(--app-text-scale, 1));
+                    color: var(--rh-text-2);
                 }
-                /* 排版工具栏（上传弹窗：贴纸/颜色/字号/加粗/预览） */
-                .rh-input-row { display: flex; gap: 4px; }
+                .rh-input-row { display: flex; gap: 8px; }
                 .rh-input-row .rh-input { flex: 1; min-width: 0; }
-                .rh-fmt-bar { display: flex; gap: 4px; flex-wrap: wrap; }
-                .rh-fmt-btn {
-                    background: #c0c0c0;
-                    color: #000;
-                    font-size: calc(11px * var(--app-text-scale, 1));
-                    padding: 2px 8px;
-                    border: 2px solid;
-                    border-color: #ffffff #404040 #404040 #ffffff;
-                    cursor: pointer;
+                .rh-input {
+                    width: 100%;
+                    padding: 9px 12px;
+                    border: 1px solid transparent;
+                    border-radius: 12px;
+                    background: var(--rh-surface-2);
+                    color: var(--rh-text);
+                    font-size: calc(13px * var(--app-text-scale, 1));
+                    outline: none;
+                    transition: border-color 160ms ease, background 160ms ease;
                 }
-                .rh-fmt-btn:active, .rh-fmt-btn[data-active] { border-color: #404040 #ffffff #ffffff #404040; background: #d8d8d8; }
+                .rh-input:focus { border-color: var(--rh-fill-strong); background: var(--rh-surface); }
+                .rh-input::placeholder { color: var(--rh-text-3); }
+                select.rh-input {
+                    appearance: none;
+                    -webkit-appearance: none;
+                    padding-right: 30px;
+                    background-image: linear-gradient(45deg, transparent 50%, rgba(28, 29, 34, 0.5) 50%),
+                        linear-gradient(135deg, rgba(28, 29, 34, 0.5) 50%, transparent 50%);
+                    background-position: calc(100% - 15px) center, calc(100% - 10px) center;
+                    background-size: 5px 5px, 5px 5px;
+                    background-repeat: no-repeat;
+                }
+                textarea.rh-input { resize: vertical; font-family: inherit; line-height: 1.6; }
+
+                /* 排版工具栏（上传/编辑弹窗：贴纸/颜色/字号/加粗） */
+                .rh-fmt-bar { display: flex; gap: 6px; flex-wrap: wrap; }
+                .rh-fmt-btn {
+                    padding: 4px 12px;
+                    border: 1px solid transparent;
+                    border-radius: 999px;
+                    background: var(--rh-surface-2);
+                    color: var(--rh-text-2);
+                    font-size: calc(11.5px * var(--app-text-scale, 1));
+                }
+                .rh-fmt-btn[data-active] { background: var(--rh-ink); color: #fff; }
+                .rh-fmt-btn:active { background: var(--rh-fill-strong); }
                 .rh-fmt-bold { font-weight: 700; }
                 .rh-sticker-panel {
                     display: grid;
                     grid-template-columns: repeat(8, 1fr);
                     gap: 2px;
-                    padding: 4px;
-                    background: #fff;
-                    border: 1px solid #808080;
+                    padding: 6px;
+                    border: 1px solid var(--rh-hairline);
+                    border-radius: 12px;
+                    background: var(--rh-surface);
                 }
                 .rh-sticker-btn {
                     display: flex;
                     align-items: center;
                     justify-content: center;
                     padding: 3px;
+                    border: 0;
+                    border-radius: 8px;
                     background: none;
-                    border: 1px dotted transparent;
-                    cursor: pointer;
                 }
-                .rh-sticker-btn:active { border-color: #000080; background: #e4ecf7; }
-                .rh-color-panel { display: flex; gap: 4px; padding: 4px; background: #fff; border: 1px solid #808080; }
-                .rh-color-chip { width: 20px; height: 20px; border: 1px solid #404040; cursor: pointer; padding: 0; }
-                .rh-desc-preview {
-                    background: #fff;
-                    border: 1px solid #808080;
+                .rh-sticker-btn:active { background: var(--rh-surface-2); }
+                .rh-color-panel {
+                    display: flex;
+                    gap: 6px;
                     padding: 8px;
-                    font-size: calc(12px * var(--app-text-scale, 1));
-                    line-height: 1.7;
-                    white-space: pre-wrap;
-                    color: #000;
+                    border: 1px solid var(--rh-hairline);
+                    border-radius: 12px;
+                    background: var(--rh-surface);
                 }
+                .rh-color-chip { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; }
+
                 /* 所见即所得编辑器：外观与 rh-input 一致，内容直接显示排版效果 */
                 .rh-editor {
                     line-height: 1.7;
@@ -2542,47 +2693,14 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
                 .rh-editor-area { min-height: calc(66px * var(--app-text-scale, 1)); max-height: 40vh; overflow-y: auto; }
                 .rh-editor[data-empty]::before {
                     content: attr(data-placeholder);
-                    color: #a0a0a0;
+                    color: var(--rh-text-3);
                     pointer-events: none;
                 }
                 .rh-editor img { display: inline; vertical-align: -0.22em; }
-                .rh-preview-label {
-                    font-size: calc(10px * var(--app-text-scale, 1));
-                    color: #808080;
-                    margin-bottom: 5px;
-                }
-                .rh-preview-title {
-                    font-weight: 700;
-                    font-size: calc(14px * var(--app-text-scale, 1));
-                    border-bottom: 1px solid #d4d0c8;
-                    padding-bottom: 4px;
-                    margin-bottom: 6px;
-                }
-                .rh-input {
-                    background: #fff;
-                    border: 2px solid;
-                    border-color: #404040 #ffffff #ffffff #404040;
-                    padding: 4px 6px;
-                    font-size: calc(13px * var(--app-text-scale, 1));
-                    color: #000;
-                    outline: none;
-                }
-                /* 分类下拉：Win98 风格，去掉系统原生外观 */
-                select.rh-input {
-                    appearance: none;
-                    -webkit-appearance: none;
-                    background-color: #fff;
-                    background-image: linear-gradient(45deg, transparent 50%, #000 50%), linear-gradient(135deg, #000 50%, transparent 50%);
-                    background-position: calc(100% - 13px) center, calc(100% - 8px) center;
-                    background-size: 5px 5px, 5px 5px;
-                    background-repeat: no-repeat;
-                    padding-right: 26px;
-                    border-radius: 0;
-                }
-                .rh-form-hint { font-size: calc(10px * var(--app-text-scale, 1)); color: #606060; line-height: 1.6; }
+
+                .rh-form-hint { font-size: calc(10.5px * var(--app-text-scale, 1)); color: var(--rh-text-3); line-height: 1.65; }
                 .rh-file-picker { cursor: pointer; }
-                .rh-file-picker .rh-btn { display: block; text-align: center; }
-                textarea.rh-input { resize: vertical; font-family: inherit; }
+                .rh-file-picker .rh-btn { display: flex; justify-content: center; }
             `}</style>
         </div>
     );

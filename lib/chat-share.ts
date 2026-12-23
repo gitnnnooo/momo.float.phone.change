@@ -1,4 +1,5 @@
 import type { MusicListeningContext } from "./music-listening";
+import type { MusicTrack } from "./music-storage";
 
 export type MusicChatSharePayload = {
     type: "music";
@@ -7,6 +8,8 @@ export type MusicChatSharePayload = {
     coverUrl?: string;
     lyricMode?: "share" | "quote";
     listeningContext?: MusicListeningContext;
+    /** 被分享的原始曲目：带上它点卡片才能直接播（ASMR/在线音源不在本地曲库里搜不到） */
+    track?: MusicTrack;
 };
 
 export type XiaohongshuNoteChatSharePayload = {

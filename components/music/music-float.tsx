@@ -13,6 +13,15 @@ const SWIPE_DISMISS_ARMING_X = 88;
 const SWIPE_INERTIA_MS = 140;
 const SWIPE_VELOCITY_RECENT_MS = 180;
 
+/** 收成音符后往上飘的几个小符号：错开延迟、左右摇摆，各飘各的 */
+const NOTE_BURST = [
+    { symbol: "♪", dx: -13, rot: -18 },
+    { symbol: "♫", dx: 9, rot: 14 },
+    { symbol: "♩", dx: -5, rot: -10 },
+    { symbol: "♪", dx: 15, rot: 22 },
+    { symbol: "♬", dx: 1, rot: 6 },
+];
+
 export default function MusicFloat({ hidden }: { hidden?: boolean }) {
     const player = useMusicControlsOptional();
     // 播放进度需要 currentTime（controls 里刻意不含），单独订阅完整上下文
@@ -24,7 +33,7 @@ export default function MusicFloat({ hidden }: { hidden?: boolean }) {
         startX: number; startY: number; origX: number; origY: number;
         lastX: number; lastTime: number;
         lastLeftSpeed: number; lastLeftSpeedTime: number;
-        moved: boolean; startedOnInfo: boolean;
+        moved: boolean; startedOnInfo: boolean; startedOnCover: boolean;
     }>({
         pointerId: null,
         active: false,
@@ -38,14 +47,20 @@ export default function MusicFloat({ hidden }: { hidden?: boolean }) {
         lastLeftSpeedTime: 0,
         moved: false,
         startedOnInfo: false,
+        startedOnCover: false,
     });
     const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const [expanded, setExpanded] = useState(false);
+    /* 只有两种形态：卡片 或 左下角音符。卡片常开，点击封面/标题都进全屏播放页 */
+    const [expanded, setExpanded] = useState(true);
     /** 卡内单行歌词开关：一句一句显示，不额外占界面 */
     const [lyricsOn, setLyricsOn] = useState(false);
     /** 播放列表面板是否展开 */
     const [queueOpen, setQueueOpen] = useState(false);
     const [dismissing, setDismissing] = useState(false);
+    /* ── 收成音符：卡片缩到屏幕左下角，点音符再展开 ── */
+    const [mini, setMini] = useState(false);
+    /** 每次收起换一个 key，让飘音符动画重新播一遍 */
+    const [miniBurst, setMiniBurst] = useState(0);
 
     const clampPos = useCallback((x: number, y: number) => {
         const el = floatRef.current;
@@ -69,9 +84,19 @@ export default function MusicFloat({ hidden }: { hidden?: boolean }) {
             player.dismissFloat();
             setDismissing(false);
             setExpanded(false);
+            // 彻底关闭后再打开时回到卡片形态，不要还停在音符上
+            setMini(false);
             dismissTimerRef.current = null;
         }, 250);
     }, [player]);
+
+    /* ── 收成音符：卡片缩到屏幕左下角，点音符再展开 ── */
+    const collapseToNote = useCallback(() => {
+        setExpanded(false);
+        setQueueOpen(false);
+        setMiniBurst(value => value + 1);
+        setMini(true);
+    }, []);
 
     useEffect(() => () => {
         if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
@@ -96,6 +121,7 @@ export default function MusicFloat({ hidden }: { hidden?: boolean }) {
             lastLeftSpeedTime: 0,
             moved: false,
             startedOnInfo: Boolean(target.closest(".music-float-info")),
+            startedOnCover: Boolean(target.closest(".music-float-cover-wrap")),
         };
     }, [pos]);
 
@@ -155,17 +181,14 @@ export default function MusicFloat({ hidden }: { hidden?: boolean }) {
         }
 
         if (!d.moved && player) {
-            if (d.startedOnInfo) {
-                player.openFullPlayer();
+            // 点封面收成音符；点标题/其它空白处进全屏播放页
+            if (d.startedOnCover) {
+                collapseToNote();
                 return;
             }
-
-            setExpanded(prev => {
-                requestAnimationFrame(() => setPos(p => clampPos(p.x, p.y)));
-                return !prev;
-            });
+            player.openFullPlayer();
         }
-    }, [player, clampPos, dismissFloat]);
+    }, [player, clampPos, dismissFloat, collapseToNote]);
 
     const handlePointerUp = useCallback((e: React.PointerEvent) => finishPointer(e), [finishPointer]);
     const handlePointerCancel = useCallback((e: React.PointerEvent) => finishPointer(e), [finishPointer]);
@@ -200,6 +223,33 @@ export default function MusicFloat({ hidden }: { hidden?: boolean }) {
     }, [lyricLines, current]);
 
     if (!player || !player.currentTrack || hidden || player.floatDismissed) return null;
+
+    // 音符形态：只剩左下角一个小气泡，点它回到卡片
+    if (mini) {
+        return (
+            <button
+                type="button"
+                className="music-float-mini"
+                aria-label="展开音乐组件"
+                title="展开音乐组件"
+                {...(player.isPlaying ? { "data-playing": "" } : {})}
+                onClick={() => { setExpanded(true); setMini(false); }}
+            >
+                {NOTE_BURST.map((note, index) => (
+                    <span
+                        key={`${miniBurst}_${index}`}
+                        className="music-float-mini-note"
+                        aria-hidden="true"
+                        style={{ "--d": `${index * 0.24}s`, "--dx": `${note.dx}px`, "--rot": `${note.rot}deg` } as React.CSSProperties}
+                    >
+                        {note.symbol}
+                    </span>
+                ))}
+                {/* 高音谱号：用字形本身，小尺寸下比手绘路径清楚 */}
+                <span className="music-float-mini-glyph" aria-hidden="true">&#119070;</span>
+            </button>
+        );
+    }
 
     const track = player.currentTrack;
     const duration = playback?.duration ?? 0;

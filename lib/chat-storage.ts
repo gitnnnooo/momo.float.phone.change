@@ -251,6 +251,8 @@ export type ChatMessage = {
         blacklistUserName?: string;      // 拉黑事件发生时的用户名（用于事件详情与上下文）
         musicCoverUrl?: string;
         musicTitle?: string;      // 音乐标题
+        /** 分享时的完整曲目（含 ASMR 直链）：点卡片直接播，不必按标题再搜 */
+        musicTrack?: import("./music-storage").MusicTrack;
         listeningInvite?: { roomId: string; initiator: "user" | "character"; response?: "accepted" | "declined"; title?: string; artist?: string; coverUrl?: string };
         listeningContext?: import("./music-listening").MusicListeningContext;
         lyricMode?: "share" | "quote";

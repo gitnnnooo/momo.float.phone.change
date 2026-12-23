@@ -97,13 +97,13 @@ export function Asmr18Page({ onPlayWork, browseRequest }: {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // 播放页点了作品标签：清空关键词，按该标签的归档页重新取列表
+    // 播放页点了作品标签：把标签名填进搜索框并直接搜索
     const browseNonce = browseRequest?.nonce ?? 0;
     useEffect(() => {
         if (!browseRequest) return;
-        const tag = { name: browseRequest.name, href: browseRequest.href };
-        setQuery("");
-        void loadFirstPage("", category, tag);
+        const name = browseRequest.name;
+        setQuery(name);
+        void loadFirstPage(name, category);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [browseNonce]);
 

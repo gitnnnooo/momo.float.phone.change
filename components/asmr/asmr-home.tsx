@@ -3,17 +3,18 @@
 // ASMR 应用「主页」：仿网易云音乐主页——顶部个人卡片，下面「歌单」列表里放「我喜欢的音乐」与收藏夹。
 // 数据全部来自本地：「喜欢」取 music-favorites 的 asmr 通道，收藏夹存 lib/asmr-collections。
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronLeft, Folder, FolderPlus, Heart, ListChecks, MoreVertical, Pause, Play, Plus, Trash2, User } from "lucide-react";
 import {
     ASMR_COLLECTIONS_EVENT,
     createCollection,
     deleteCollection,
     loadCollections,
+    moveTrackInCollection,
     removeTrackFromCollection,
     type AsmrCollection,
 } from "@/lib/asmr-collections";
-import { MUSIC_FAVORITES_EVENT, loadFavorites, removeFavorite } from "@/lib/music-favorites";
+import { MUSIC_FAVORITES_EVENT, loadFavorites, moveFavorite, removeFavorite } from "@/lib/music-favorites";
 import type { MusicTrack } from "@/lib/music-storage";
 import { AsmrCollectionPicker } from "./asmr-collection-picker";
 import styles from "./asmr-home.module.css";
@@ -92,6 +93,109 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
         setView({ kind: "collection", id: created.id });
     };
 
+    // ── 歌单内长按拖动排序 ──
+    /** 长按多久进入拖动（ms）：太短会和滚动/点击打架 */
+    const LONG_PRESS_MS = 360;
+
+    const trackListRef = useRef<HTMLDivElement | null>(null);
+    /** 正在拖动的那一行（index = 原下标，dy = 相对原位的位移） */
+    const [dragView, setDragView] = useState<{ index: number; dy: number } | null>(null);
+    const dragRef = useRef<{
+        pointerId: number;
+        index: number;
+        startY: number;
+        dy: number;
+        timer: number | null;
+        active: boolean;
+    } | null>(null);
+    /** 拖动刚结束时吞掉紧随其后的点击，避免顺手把这首播了 */
+    const justDraggedRef = useRef(false);
+    const stopScrollRef = useRef<((event: TouchEvent) => void) | null>(null);
+
+    /** 松手时按指针落点找目标行：越过某行中线就插到它那一格 */
+    const resolveDropIndex = (clientY: number): number | null => {
+        const rows = Array.from(trackListRef.current?.querySelectorAll<HTMLElement>(`.${styles.trackRow}`) ?? []);
+        if (rows.length === 0) return null;
+        for (let index = 0; index < rows.length; index += 1) {
+            const rect = rows[index].getBoundingClientRect();
+            if (clientY < rect.top + rect.height / 2) return index;
+        }
+        return rows.length - 1;
+    };
+
+    const endDrag = (commit: boolean, clientY?: number) => {
+        const state = dragRef.current;
+        if (!state) return;
+        if (state.timer) window.clearTimeout(state.timer);
+        dragRef.current = null;
+        if (stopScrollRef.current) {
+            window.removeEventListener("touchmove", stopScrollRef.current);
+            stopScrollRef.current = null;
+        }
+        setDragView(null);
+        if (!state.active) return;
+        justDraggedRef.current = true;
+        window.setTimeout(() => { justDraggedRef.current = false; }, 320);
+        if (!commit || clientY === undefined) return;
+        const to = resolveDropIndex(clientY);
+        if (to === null || to === state.index) return;
+        if (view?.kind === "collection") moveTrackInCollection(view.id, state.index, to);
+        else if (view?.kind === "favorites") moveFavorite(state.index, to, "asmr");
+        refresh();
+    };
+
+    const handleRowPointerDown = (event: React.PointerEvent<HTMLDivElement>, index: number) => {
+        if (selecting) return;
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+        // 行尾的移除按钮自己有点击语义，别把它的按下算成拖动手势
+        if ((event.target as HTMLElement).closest("button")) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        const timer = window.setTimeout(() => {
+            const state = dragRef.current;
+            if (!state) return;
+            state.active = true;
+            setDragView({ index, dy: 0 });
+            // 手指继续移动时浏览器会抢着滚列表，这里把 touchmove 拦下来
+            const stop = (e: TouchEvent) => { if (e.cancelable) e.preventDefault(); };
+            stopScrollRef.current = stop;
+            window.addEventListener("touchmove", stop, { passive: false });
+        }, LONG_PRESS_MS);
+        dragRef.current = { pointerId: event.pointerId, index, startY: event.clientY, dy: 0, timer, active: false };
+    };
+
+    const handleRowPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+        const state = dragRef.current;
+        if (!state || state.pointerId !== event.pointerId) return;
+        const dy = event.clientY - state.startY;
+        if (!state.active) {
+            // 还没到长按时长就滑走了：当成滑动列表，放弃这次长按
+            if (Math.abs(dy) > 8) {
+                if (state.timer) window.clearTimeout(state.timer);
+                dragRef.current = null;
+            }
+            return;
+        }
+        state.dy = dy;
+        setDragView({ index: state.index, dy });
+    };
+
+    const handleRowPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+        const state = dragRef.current;
+        if (!state || state.pointerId !== event.pointerId) return;
+        if (state.active) endDrag(true, event.clientY);
+        else {
+            if (state.timer) window.clearTimeout(state.timer);
+            dragRef.current = null;
+        }
+    };
+
+    // 卸载时清掉可能残留的定时器与监听
+    useEffect(() => () => {
+        const state = dragRef.current;
+        if (state?.timer) window.clearTimeout(state.timer);
+        if (stopScrollRef.current) window.removeEventListener("touchmove", stopScrollRef.current);
+    }, []);
+
     // ── 详情页：喜欢 / 单张收藏夹（仿网易云歌单页：大封面 + 操作按钮 + 曲目面板） ──
     if (view) {
         const isFavorites = view.kind === "favorites";
@@ -135,20 +239,6 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
                         <Play size={13} strokeWidth={2} fill="currentColor" />
                         播放全部
                     </button>
-                    {!isFavorites && openedCollection && (
-                        <button
-                            type="button"
-                            className={styles.pill}
-                            onClick={() => {
-                                deleteCollection(openedCollection.id);
-                                setView(null);
-                                refresh();
-                            }}
-                        >
-                            <Trash2 size={13} strokeWidth={2} />
-                            删除歌单
-                        </button>
-                    )}
                     <button
                         type="button"
                         className={styles.selectToggle}
@@ -198,10 +288,11 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
                             {isFavorites ? "还没有喜欢的作品，播放时点播放页的心形就会出现在这里" : "收藏夹还是空的：在播放页把作品加进这张收藏夹"}
                         </div>
                     ) : (
-                        <div className={styles.trackList}>
+                        <div className={styles.trackList} ref={trackListRef}>
                             {list.map((track, index) => {
                                 const isCurrent = track.id === currentTrackId;
                                 const checked = selectedIds.has(track.id);
+                                const dragging = dragView?.index === index;
                                 return (
                                     <div
                                         key={track.id}
@@ -209,7 +300,14 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
                                         role="button"
                                         tabIndex={0}
                                         {...(isCurrent ? { "data-current": "" } : {})}
+                                        {...(dragging ? { "data-dragging": "" } : {})}
+                                        style={dragging ? { transform: `translateY(${dragView?.dy ?? 0}px)` } : undefined}
+                                        onPointerDown={event => handleRowPointerDown(event, index)}
+                                        onPointerMove={handleRowPointerMove}
+                                        onPointerUp={handleRowPointerUp}
+                                        onPointerCancel={() => endDrag(false)}
                                         onClick={() => {
+                                            if (justDraggedRef.current) return;
                                             if (!selecting) { onPlayTracks(list, index); return; }
                                             setSelectedIds(prev => {
                                                 const next = new Set(prev);
@@ -225,10 +323,13 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
                                             }
                                         }}
                                     >
-                                        {selecting && (
+                                        {selecting ? (
                                             <span className={styles.checkCircle} {...(checked ? { "data-on": "" } : {})}>
                                                 {checked && <Check size={12} strokeWidth={2.6} />}
                                             </span>
+                                        ) : (
+                                            /* 序号：多选时让位给勾选圈 */
+                                            <span className={styles.trackIndex}>{index + 1}</span>
                                         )}
                                         <div className={styles.trackCover}>
                                             {track.coverUrl

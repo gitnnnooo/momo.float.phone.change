@@ -141,3 +141,23 @@ export function removeTrackFromCollection(id: string, trackId: string): void {
 export function collectionHasTrack(id: string, trackId: string): boolean {
     return loadCollections().some(item => item.id === id && item.tracks.some(track => track.id === trackId));
 }
+
+/** 歌单内拖动排序：把第 from 首挪到第 to 首的位置。 */
+export function moveTrackInCollection(id: string, from: number, to: number): void {
+    const list = loadCollections();
+    let changed = false;
+    const next = list.map(item => {
+        if (item.id !== id) return item;
+        const total = item.tracks.length;
+        const a = Math.min(Math.max(from, 0), total - 1);
+        const b = Math.min(Math.max(to, 0), total - 1);
+        if (a === b) return item;
+        const tracks = [...item.tracks];
+        const [moved] = tracks.splice(a, 1);
+        if (!moved) return item;
+        tracks.splice(b, 0, moved);
+        changed = true;
+        return { ...item, tracks };
+    });
+    if (changed) saveCollections(next);
+}

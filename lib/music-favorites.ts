@@ -71,3 +71,17 @@ export function removeFavorite(trackId: string, scope: MusicScope = "music"): vo
     saveFavorites(loadFavorites(scope).filter(item => item.id !== trackId), scope);
     notifyChanged();
 }
+
+/** 「我喜欢的音乐」拖动排序：把第 from 首挪到第 to 首的位置。 */
+export function moveFavorite(from: number, to: number, scope: MusicScope = "music"): void {
+    const list = loadFavorites(scope);
+    const a = Math.min(Math.max(from, 0), list.length - 1);
+    const b = Math.min(Math.max(to, 0), list.length - 1);
+    if (a === b) return;
+    const next = [...list];
+    const [moved] = next.splice(a, 1);
+    if (!moved) return;
+    next.splice(b, 0, moved);
+    saveFavorites(next, scope);
+    notifyChanged();
+}

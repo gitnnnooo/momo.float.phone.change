@@ -4120,10 +4120,20 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     };
 
     // ── Music Card Click-to-Play ──
-    const handleMusicCardPlay = async (title: string, artist?: string) => {
+    /** 卡片可能带着分享时的曲目（含 ASMR 在线直链），优先直接播它；没有才回退按标题搜索 */
+    const handleMusicCardPlay = async (title: string, artist?: string, track?: import("@/lib/music-storage").MusicTrack) => {
         const musicBridge = getMusicControlBridge();
         if (!musicBridge) { showChatToast("音乐播放器未就绪"); return; }
         showPersistentChatToast("加载音乐中...");
+        if (track) {
+            try {
+                await musicBridge.playTrack(track);
+                clearChatToast();
+                return;
+            } catch {
+                // 直链过期或音源不可用时，退回按标题搜索
+            }
+        }
         try {
             const found = await findPlayableMatch(title, artist);
             if (!found) {

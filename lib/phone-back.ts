@@ -18,8 +18,9 @@ const GHOST_CLICK_MS = 350;
 const VERTICAL_ABORT_PX = 14;
 
 const BACK_CONTROL_SELECTOR = [
-  '[aria-label="返回"]',
-  '[aria-label="返回桌面"]',
+  // 前缀匹配：各应用的返回键命名不一（「返回」「返回上一页」「返回主页」
+  // 「返回播放器」），只认精确的「返回」会让播放页里滑动手势空转、直接退出应用
+  '[aria-label^="返回"]',
   '[aria-label="取消搜索"]',
   '[aria-label="缩小通话"]',
   '[aria-label="关闭"]',

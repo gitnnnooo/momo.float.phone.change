@@ -34,6 +34,7 @@ import { loadMusicBg, playerBgStyle, MUSIC_BG_EVENT, type MusicBgConfig } from "
 import { loadFavorites, toggleFavorite } from "@/lib/music-favorites";
 import { AsmrCollectionPicker } from "@/components/asmr/asmr-collection-picker";
 import type { MusicTrack } from "@/lib/music-storage";
+import { isAsmrTrack } from "@/lib/music-storage";
 import {
     loadMusicThemeMode, resolveMusicTheme, MUSIC_THEME_EVENT, type ResolvedMusicTheme,
 } from "@/lib/music-theme";
@@ -89,6 +90,8 @@ export default function MusicPlayer() {
     const [playerStyle, setPlayerStyle] = useState<PlayerStyle>(() =>
         (typeof window !== "undefined" && kvGet("music-player-style") === "modern") ? "modern" : "vinyl");
     const [showQueue, setShowQueue] = useState(false);
+    /** 播放列表滚动容器：定位当前曲目时直接滚它，避免连坐整页 */
+    const queueListRef = useRef<HTMLDivElement | null>(null);
     /** ASMR 通道的「加入收藏夹」弹窗 */
     const [showCollectionPicker, setShowCollectionPicker] = useState(false);
     const [showComments, setShowComments] = useState(false);
@@ -97,6 +100,24 @@ export default function MusicPlayer() {
     const favoriteIdSet = useMemo(() => new Set(favoriteTracks.map(item => item.id)), [favoriteTracks]);
 
     const refreshFavorites = useCallback(() => setFavoriteTracks(loadFavorites(player.scope)), [player.scope]);
+
+    /**
+     * 播放列表按通道过滤：音乐 App 与 ASMR 共用一个播放队列，
+     * ASMR 面板里只列 ASMR 作品、音乐面板里只列音乐，避免互相串台。
+     */
+    const asmrScope = player.scope === "asmr";
+    const visibleQueue = useMemo(
+        () => player.queue.filter(item => (asmrScope ? isAsmrTrack(item) : !isAsmrTrack(item))),
+        [player.queue, asmrScope],
+    );
+
+    /** 清除只清本通道的曲目，别顺手把另一边的队列也清掉 */
+    const clearVisibleQueue = useCallback(() => {
+        const current = player.currentTrack;
+        const currentInScope = current ? (asmrScope ? isAsmrTrack(current) : !isAsmrTrack(current)) : false;
+        if (currentInScope) player.stop();
+        player.setQueue(player.queue.filter(item => (asmrScope ? !isAsmrTrack(item) : isAsmrTrack(item))));
+    }, [player, asmrScope]);
 
     // 通道切换后重新读一遍该通道的收藏
     useEffect(() => { refreshFavorites(); }, [refreshFavorites]);
@@ -569,6 +590,7 @@ export default function MusicPlayer() {
         window.dispatchEvent(new CustomEvent("open-mini-chat", { detail: { share: {
             type: "music", title: selectedLyric.title, artist: selectedLyric.artist,
             lyricMode: "share", listeningContext: selectedLyric, coverUrl: player.currentTrack?.coverUrl,
+            track: player.currentTrack ?? undefined,
         } } }));
         setSelectedLyric(null);
         setSelection(null);
@@ -651,7 +673,7 @@ export default function MusicPlayer() {
     const openShareViaChat = useCallback(() => {
         if (!player.currentTrack) return;
         window.dispatchEvent(new CustomEvent("open-mini-chat", {
-            detail: { share: { type: "music", title: player.currentTrack.title, artist: player.currentTrack.artist, coverUrl: player.currentTrack.coverUrl } },
+            detail: { share: { type: "music", title: player.currentTrack.title, artist: player.currentTrack.artist, coverUrl: player.currentTrack.coverUrl, track: player.currentTrack } },
         }));
     }, [player.currentTrack]);
 
@@ -688,8 +710,7 @@ export default function MusicPlayer() {
         return player.queue[nextIdx] ?? null;
     };
 
-    const handleSwitchToTrack = useCallback(async (target: typeof player.currentTrack) => {
-        if (!target) return;
+    const handleSwitchToTrack = useCallback(async (target: typeof player.currentTrack) => {        if (!target) return;
         if (target.id.startsWith("netease_")) {
             beginMusicLoadingToast(target.id);
             const nid = parseInt(target.id.replace("netease_", ""), 10);
@@ -704,6 +725,20 @@ export default function MusicPlayer() {
         }
         player.playTrack(target);
     }, [beginMusicLoadingToast, player, showMusicToast]);
+
+    /** 播放列表里跳到当前播放的那一首：滚到中间并闪一下，长队列里一眼能找到 */
+    const locateCurrentInQueue = useCallback(() => {
+        const container = queueListRef.current;
+        if (!container) return;
+        const row = container.querySelector<HTMLElement>('.music-queue-item[data-current]');
+        if (!row) return;
+        const cRect = container.getBoundingClientRect();
+        const rRect = row.getBoundingClientRect();
+        const delta = (rRect.top - cRect.top) - (container.clientHeight - rRect.height) / 2;
+        container.scrollTo({ top: Math.max(0, container.scrollTop + delta), behavior: "smooth" });
+        row.setAttribute("data-flash", "");
+        window.setTimeout(() => row.removeAttribute("data-flash"), 900);
+    }, []);
 
     const handlePrev = useCallback(() => {
         const target = getAdjacentTrack("prev");
@@ -1101,18 +1136,43 @@ export default function MusicPlayer() {
                         <div className="music-queue-header">
                             <div className="music-queue-heading">
                                 <span>播放列表</span>
-                                <span className="music-queue-count">{player.queue.length}首</span>
+                                <span className="music-queue-count">{visibleQueue.length}首</span>
                             </div>
-                            <button
-                                className="music-queue-clear"
-                                disabled={player.queue.length === 0}
-                                onClick={() => { player.stop(); player.setQueue([]); setShowQueue(false); }}
-                            >
-                                清除
-                            </button>
+                            {/* 定位按钮与「清除」放同一组，保证始终贴着 */}
+                            <div className="music-queue-actions">
+                                <button
+                                    className="music-queue-locate"
+                                    disabled={visibleQueue.length === 0}
+                                    aria-label="定位到当前播放"
+                                    title="定位到当前播放"
+                                    onClick={locateCurrentInQueue}
+                                >
+                                    {/* 定位符号：中心实心圆点 + 外圈四段弧（缺口在上下左右） */}
+                                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" strokeLinecap="round" aria-hidden="true">
+                                        <circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none" />
+                                        <circle
+                                            cx="12"
+                                            cy="12"
+                                            r="8"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            strokeWidth="2"
+                                            strokeDasharray="7 5.6"
+                                            strokeDashoffset="-2.8"
+                                        />
+                                    </svg>
+                                </button>
+                                <button
+                                    className="music-queue-clear"
+                                    disabled={visibleQueue.length === 0}
+                                    onClick={() => { clearVisibleQueue(); setShowQueue(false); }}
+                                >
+                                    清除
+                                </button>
+                            </div>
                         </div>
-                        <div className="music-queue-list">
-                            {player.queue.map((t, idx) => {
+                        <div className="music-queue-list" ref={queueListRef}>
+                            {visibleQueue.map((t, idx) => {
                                 const isCurrent = t.id === track.id;
                                 return (
                                     <div

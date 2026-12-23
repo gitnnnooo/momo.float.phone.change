@@ -48,7 +48,7 @@ interface MessageBubbleProps {
     groupSize?: number;
     onShowDetail?: (msg: ChatMessage) => void;
     characterId?: string;
-    onMusicPlay?: (title: string, artist?: string) => void;
+    onMusicPlay?: (title: string, artist?: string, track?: import("@/lib/music-storage").MusicTrack) => void;
     onActionSelect?: (text: string) => void;
     onMeetingInviteAction?: (msg: ChatMessage, action: "accept" | "decline") => void;
     /** 在邀请详情里手动修改见面时间（分钟），用于系统生成的时间不合适时调整 */
@@ -2510,24 +2510,33 @@ function MediaFileBubble({
     );
 }
 
-function MusicShareBubble({ msg, onPlay }: { msg: ChatMessage; onPlay?: (title: string, artist?: string) => void }) {
+function MusicShareBubble({ msg, onPlay }: { msg: ChatMessage; onPlay?: (title: string, artist?: string, track?: import("@/lib/music-storage").MusicTrack) => void }) {
     const title = msg.mediaData?.musicTitle || "未知歌曲";
     const artist = msg.mediaData?.musicArtist || "";
+    const coverUrl = msg.mediaData?.musicCoverUrl;
+    /* 分享时一并存下的原始曲目：点卡片直接播，ASMR 这类不在本地曲库的才播得出来 */
+    const sharedTrack = msg.mediaData?.musicTrack;
     const lyricText = msg.listeningContext?.reference?.text;
     if (lyricText) {
-        return <LyricShareCard title={title} artist={artist} coverUrl={msg.mediaData?.musicCoverUrl} text={lyricText} onPlay={() => onPlay?.(title, artist || undefined)} />;
+        return <LyricShareCard title={title} artist={artist} coverUrl={coverUrl} text={lyricText} onPlay={() => onPlay?.(title, artist || undefined, sharedTrack)} />;
     }
     return (
         <div
             className="chat-music-share-card"
             style={{ cursor: "pointer" }}
-            onClick={(e) => { e.stopPropagation(); onPlay?.(title, artist || undefined); }}
+            onClick={(e) => { e.stopPropagation(); onPlay?.(title, artist || undefined, sharedTrack); }}
         >
             <div className="chat-music-share-body">
                 <div className="chat-music-share-cover">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-music-accent, #7c9a92)" strokeWidth="1.2">
-                        <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
-                    </svg>
+                    {/* 有封面就上封面，没有才退回音符占位 */}
+                    {coverUrl
+                        // eslint-disable-next-line @next/next/no-img-element
+                        ? <img src={coverUrl} alt="" loading="lazy" />
+                        : (
+                            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-music-accent, #7c9a92)" strokeWidth="1.2">
+                                <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+                            </svg>
+                        )}
                 </div>
                 <div className="chat-music-share-info">
                     <div className="chat-music-share-title">{title}</div>

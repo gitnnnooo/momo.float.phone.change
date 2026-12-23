@@ -3067,8 +3067,8 @@
 }
 
 .chat-bubble-media.chat-bubble-music-share {
-  border-radius: 16px;
-  box-shadow: var(--chat-bubble-shadow, 0 2px 6px rgba(0,0,0,0.02)) !important;
+  border-radius: 20px;
+  box-shadow: none !important;
 }
 
 /* ── Gift Card ── */
@@ -3773,10 +3773,9 @@
 
 /* ── Music Share Card (uses --c-music-* tokens) ── */
 
-/* 聊天里的音乐/文件卡片沿用聊天自己的配色。tokens.css 的全局月光暗色板是给
+/* 聊天里的文件卡片沿用聊天自己的配色。tokens.css 的全局月光暗色板是给
    全屏播放器的，2026-08-09 提取全局变量后意外漏进聊天卡片（白字浅底看不清）；
    这里按提取前的兜底值把聊天卡片锁回原样，音乐 App 不受影响。 */
-.chat-music-share-card,
 .chat-media-file-wrap,
 .chat-media-file-card {
   /* 值 = 2026-07-09 首发版 tokens.css 的"龙井绿"浅色板（8/9 播放器改月光暗色板前的原样） */
@@ -3787,13 +3786,19 @@
 }
 
 .chat-music-share-card {
+  /* 与「一起听」邀请卡同一路线：黑色半透明玻璃 + 白字 */
+  --c-music-surface: rgba(255, 255, 255, 0.08);
+  --c-music-surface-solid: rgba(255, 255, 255, 0.16);
+  --c-music-text: #f6f6f8;
+  --c-music-accent: rgba(255, 255, 255, 0.62);
   width: 220px;
-  border-radius: 16px;
+  border-radius: 20px;
   overflow: hidden;
-  background: var(--c-music-surface, rgba(255,255,255,0.06));
-  border: 1px solid var(--c-music-surface-solid, rgba(255,255,255,0.12));
-  backdrop-filter: blur(16px);
-  box-shadow: none;
+  background: rgba(24, 24, 26, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
 }
 
 .chat-music-share-body {
@@ -3806,12 +3811,20 @@
 .chat-music-share-cover {
   width: 44px;
   height: 44px;
-  border-radius: 10px;
-  background: var(--c-music-surface-solid, rgba(255,255,255,0.12));
+  border-radius: 22px;
+  overflow: hidden;
+  background: var(--c-music-surface-solid, rgba(255,255,255,0.16));
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.chat-music-share-cover img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
 }
 
 .chat-music-share-info {

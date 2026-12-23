@@ -318,6 +318,10 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
                         musicTitle: sharePayload.title,
                         musicArtist: sharePayload.artist,
                         musicCoverUrl: sharePayload.coverUrl,
+                        /* 去掉歌词字段再存：卡片点播只用 id/直链，歌词太占消息体积 */
+                        musicTrack: sharePayload.track
+                            ? { ...sharePayload.track, lyrics: undefined, tlyrics: undefined }
+                            : undefined,
                         lyricMode: sharePayload.lyricMode,
                         listeningContext: sharePayload.listeningContext,
                         label: `${sharePayload.title} - ${sharePayload.artist}`,

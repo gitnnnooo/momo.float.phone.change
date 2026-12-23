@@ -1117,10 +1117,10 @@
     transition: width 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275), height 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275), transform 0.25s ease-out, opacity 0.25s ease-out;
     animation: music-float-in 0.5s var(--ease-out);
 
-    /* Layout */
-    width: 72px;
-    height: 72px;
-    border-radius: 36px;
+    /* Layout：只有卡片形态（+ 左下角音符），不再有 72px 的纯封面圈 */
+    width: 284px;
+    height: 96px;
+    border-radius: 24px;
     overflow: hidden;
 
     /* Glassmorphism Aesthetics */
@@ -1180,6 +1180,79 @@
 
 .music-float-close:active {
     opacity: 0.55;
+}
+
+/* ── 收成音符：左下角只留音符，没有外圈底色 ── */
+.music-float-mini {
+    position: absolute;
+    left: 14px;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 112px);
+    z-index: 46;
+    width: 46px;
+    height: 46px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: none;
+    color: var(--c-music-text);
+    cursor: pointer;
+    animation: music-float-mini-in 0.3s cubic-bezier(0.2, 0.9, 0.2, 1.15);
+}
+
+.music-float-mini:active {
+    transform: scale(0.92);
+}
+
+/* 正在播放时音符轻轻呼吸，一眼看出还在放 */
+.music-float-mini[data-playing] > svg,
+.music-float-mini[data-playing] > .music-float-mini-glyph {
+    animation: music-float-mini-breathe 2.4s ease-in-out infinite;
+}
+
+/* 谱号字形：白色 70% 透明；字框里偏下，用 margin 上抬（不用 transform，免得被呼吸动画覆盖） */
+.music-float-mini-glyph {
+    font-family: "Apple Symbols", "Segoe UI Symbol", "Noto Music", "Bravura Text", serif;
+    font-size: 30px;
+    line-height: 1;
+    color: #fff;
+    opacity: 0.7;
+    margin-top: -1px;
+}
+
+.music-float-mini-note {
+    position: absolute;
+    left: 50%;
+    bottom: 58%;
+    font-size: 12px;
+    line-height: 1;
+    color: #fff;
+    opacity: 0;
+    pointer-events: none;
+    animation: music-float-mini-note 2.6s ease-out forwards;
+    animation-delay: var(--d, 0s);
+}
+
+/* 播放中就一直飘：每个音符按自己的节奏循环，暂停后自然停在末尾（不可见） */
+.music-float-mini[data-playing] .music-float-mini-note {
+    animation-iteration-count: infinite;
+}
+
+@keyframes music-float-mini-note {
+    0% { opacity: 0; transform: translate(-50%, 4px) rotate(0deg) scale(0.7); }
+    18% { opacity: 0.9; }
+    100% { opacity: 0; transform: translate(calc(-50% + var(--dx, 8px)), -58px) rotate(var(--rot, 10deg)) scale(1.06); }
+}
+
+@keyframes music-float-mini-in {
+    from { opacity: 0; transform: scale(0.45); }
+    to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes music-float-mini-breathe {
+    0%, 100% { transform: scale(1); opacity: 0.9; }
+    50% { transform: scale(1.08); opacity: 1; }
 }
 
 .music-float-inner {
@@ -1336,7 +1409,8 @@
     position: absolute;
     left: 72px;
     right: 12px;
-    bottom: 8px;
+    /* 别贴着卡片下沿，抬高一点留出呼吸空间 */
+    bottom: 14px;
     height: 3px;
     border-radius: 2px;
     background: var(--c-music-accent-dim);
@@ -1354,7 +1428,7 @@
 /* 显示歌词时进度条上移，歌词在它下面 */
 .music-float[data-lyrics] .music-float-progress {
     left: 72px;
-    bottom: 25px;
+    bottom: 31px;
 }
 
 .music-float-progress-fill {
@@ -2395,6 +2469,56 @@
 .music-queue-clear:disabled {
     opacity: 0.4;
     cursor: default;
+}
+
+/* 播放列表头部右侧：定位 + 清除，两个按钮成组贴在一起 */
+.music-queue-actions {
+    flex: 0 0 auto;
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.music-queue-actions .music-queue-clear {
+    margin-left: 0;
+}
+
+/* 定位到当前播放：圆形小图标，贴在「清除」左边 */
+.music-queue-locate {
+    flex: 0 0 auto;
+    width: 26px;
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 1px solid var(--c-music-surface);
+    border-radius: 50%;
+    background: none;
+    color: var(--c-music-accent);
+    cursor: pointer;
+    transition: color 0.15s, background 0.15s;
+}
+
+.music-queue-locate:active {
+    background: var(--c-music-surface);
+    color: var(--c-music-text);
+}
+
+.music-queue-locate:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+/* 定位后闪一下，长队列里能看清落在哪一行 */
+.music-queue-item[data-flash] {
+    animation: music-queue-flash 900ms ease;
+}
+
+@keyframes music-queue-flash {
+    0%, 100% { background: var(--c-music-accent-dim); }
+    35% { background: color-mix(in srgb, var(--c-music-text) 18%, transparent); }
 }
 
 .music-queue-count {
@@ -6234,15 +6358,18 @@
 .listening-invite-btn:active:not(:disabled) {
   transform: scale(0.96);
 }
+/* 「取消」只留文字，不要背后的胶囊底 */
 .listening-invite-btn-decline {
   color: var(--c-text-muted, #7c7785);
-  background: color-mix(in srgb, var(--c-music-panel, #ffffff) 65%, transparent);
-  border: 1px solid color-mix(in srgb, var(--c-text-muted, #7c7785) 25%, transparent);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+  background: none;
+  border: none;
+  box-shadow: none;
+  padding: 6px 4px;
 }
 .listening-invite-btn-decline:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--c-music-panel, #ffffff) 85%, transparent);
-  border-color: color-mix(in srgb, var(--c-text-muted, #7c7785) 45%, transparent);
+  background: none;
+  border-color: transparent;
+  opacity: 0.75;
 }
 .listening-invite-btn-accept {
   color: var(--c-music-text, #333);
@@ -6259,8 +6386,8 @@
 @media (prefers-color-scheme: dark) {
   .listening-invite-btn-decline {
     color: var(--c-text-muted, #a39cae);
-    background: color-mix(in srgb, var(--c-music-panel, #252229) 65%, transparent);
-    border-color: color-mix(in srgb, #ffffff 15%, transparent);
+    background: none;
+    border-color: transparent;
   }
   .listening-invite-btn-accept {
     color: var(--c-music-text, #f0f0f4);
