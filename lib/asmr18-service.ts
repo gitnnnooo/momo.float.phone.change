@@ -61,6 +61,15 @@ export function asmr18SectionLabel(section: string): string {
     return "ASMR18";
 }
 
+/** 站点日期文案（2026年7月25日4時）→ 2026/7/25：只留日期，去掉小时。 */
+export function asmr18DateLabel(date?: string): string | undefined {
+    const raw = date?.trim();
+    if (!raw) return undefined;
+    const match = raw.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+    if (!match) return raw;
+    return `${match[1]}/${match[2]}/${match[3]}`;
+}
+
 /** 一部作品只有一条音频，直接由列表数据加成可播放的曲目信息。 */
 export function toAsmr18Detail(work: Asmr18Work): Asmr18WorkDetail {
     return {
@@ -164,6 +173,22 @@ export async function listAsmr18ByPath(
 
 /** 作品标签缓存：同一部作品来回播放不重复抓页面。 */
 const workTagsCache = new Map<string, Asmr18Tag[]>();
+
+/** 列表要显示声优：列表卡片里没有 CV，按作品页批量补（一次最多 24 部，返回 slug → 声优名）。 */
+export async function getAsmr18CvNames(items: { section: string; slug: string }[]): Promise<Record<string, string>> {
+    if (items.length === 0) return {};
+    const param = items.slice(0, 24).map(item => `${item.section}:${item.slug}`).join(",");
+    const result = await callApi(`cv?items=${encodeURIComponent(param)}`);
+    const payload = result.data as { cv?: unknown } | null;
+    const cv = payload?.cv;
+    if (!cv || typeof cv !== "object") return {};
+    const map: Record<string, string> = {};
+    for (const [slug, name] of Object.entries(cv as Record<string, unknown>)) {
+        const text = textOf(name);
+        if (text) map[slug] = text;
+    }
+    return map;
+}
 
 /** 关联作品缓存：作品页底部的「関連」列表，同一部作品不重复抓。 */
 const relatedCache = new Map<string, Asmr18Work[]>();

@@ -14,6 +14,7 @@ export const BINDING_ACCENTS = {
 export const CONTENT_APP_ACCENTS: Record<ContentAppId, string> = {
     chat: "#22A85A",
     diary: "#2F80ED",
+    journal: "#D97706",
     music: "#8B5CF6",
     reading: "#2563EB",
     cocreate: "#C8B58A",

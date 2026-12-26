@@ -1922,8 +1922,8 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
                 onClick={onToggleOfflineMode}
                 disabled={isOfflineGenerating}
                 className="ui-bare-btn text-[var(--c-text)]"
-                aria-label="返回线上模式"
-                title="返回线上模式"
+                aria-label="切换到线上模式"
+                title="切换到线上模式"
             >
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z" />

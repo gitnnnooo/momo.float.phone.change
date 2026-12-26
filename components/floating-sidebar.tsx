@@ -18,7 +18,6 @@ import { markSidebarTouchActivity } from "@/lib/phone-back";
 const SIDEBAR_LAUNCHABLE_IDS: IconId[] = [
   "chat",
   "favorites",
-  "diary",
   "music",
   "reading",
   "calendar",

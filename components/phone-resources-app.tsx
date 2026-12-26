@@ -21,6 +21,7 @@ const RESOURCE_MENU: (Omit<FeaturedCardItem, "onClick"> & { target: ResourceTarg
         label: "世界动态",
         desc: "天气、时间线与世界状态",
         iconColor: "var(--c-icon-blue)",
+        glassIcon: "world-state",
         target: "world_state",
     },
     {
@@ -29,6 +30,7 @@ const RESOURCE_MENU: (Omit<FeaturedCardItem, "onClick"> & { target: ResourceTarg
         label: "情绪系统",
         desc: "此刻的情绪与驱力",
         iconColor: "var(--c-icon-teal)",
+        glassIcon: "emotion",
         target: "emotion",
     },
     {

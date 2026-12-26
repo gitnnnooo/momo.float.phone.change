@@ -37,7 +37,7 @@ import { LISTEN_TOGETHER_REQUEST_EVENT, setPendingListenTogether, requestListenT
 import { inviteListeningRoom, requestListeningReply } from "@/lib/listen-together";
 import { pushChatMessage, type ChatSession } from "@/lib/chat-storage";
 import type { Character } from "@/lib/character-types";
-import { ChevronLeft, ChevronRight, Settings, Headphones, Search, Music, Sun, Moon, Monitor } from "lucide-react";
+import { ChevronLeft, ChevronRight, Settings, Sun, Moon } from "lucide-react";
 import {
     loadMusicThemeMode, saveMusicThemeMode, resolveMusicTheme,
     MUSIC_THEME_EVENT, type MusicThemeMode, type ResolvedMusicTheme,
@@ -91,18 +91,8 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
             setThemeMode(mode);
             setResolvedTheme(resolveMusicTheme(mode));
         };
-        const media = window.matchMedia("(prefers-color-scheme: dark)");
-        const handleMedia = () => {
-            if (loadMusicThemeMode() === "auto") {
-                setResolvedTheme(media.matches ? "dark" : "light");
-            }
-        };
         window.addEventListener(MUSIC_THEME_EVENT, updateTheme);
-        media.addEventListener("change", handleMedia);
-        return () => {
-            window.removeEventListener(MUSIC_THEME_EVENT, updateTheme);
-            media.removeEventListener("change", handleMedia);
-        };
+        return () => window.removeEventListener(MUSIC_THEME_EVENT, updateTheme);
     }, []);
 
     const handleToggleTheme = useCallback(() => {
@@ -593,10 +583,10 @@ export default function MusicApp({ onClose, headerAccessory, initialTogether = f
 
             {/* Three primary destinations; search and local remain child pages. */}
             <nav className={"music-tabbar " + privateStyles.dockGlass} aria-label="音乐导航" data-selection={tab === "together" ? "1" : tab === "mine" || tab === "local" ? "2" : "0"}>
-                {([{ id: "recommend", name: "发现", icon: <Search size={20} /> }, { id: "together", name: "一起听", icon: <Headphones size={20} /> }, { id: "mine", name: "我的", icon: <Music size={20} /> }] as const).map(item => (
+                {([{ id: "recommend", name: "发现" }, { id: "together", name: "一起听" }, { id: "mine", name: "我的" }] as const).map(item => (
                     <button key={item.id} className="music-tabbar-item" aria-current={(tab === item.id || (item.id === "recommend" && tab === "search") || (item.id === "mine" && tab === "local")) ? "page" : undefined}
                         {...((tab === item.id || (item.id === "recommend" && tab === "search") || (item.id === "mine" && tab === "local")) ? { "data-active": "" } : {})}
-                        onClick={() => { setTab(item.id); setActivePlaylist(null); setDailyView(null); }}>{item.icon}<span>{item.name}</span></button>
+                        onClick={() => { setTab(item.id); setActivePlaylist(null); setDailyView(null); }}><span>{item.name}</span></button>
                 ))}
             </nav>
             </div>
@@ -1923,7 +1913,7 @@ function MusicSettingsTab({
             <div className="music-settings-body">
                 <div className="music-settings-section">
                     <div className="music-settings-label">外观主题</div>
-                    <div className="music-settings-hint">切换日间或夜间视觉风格，也可以跟随系统自动切换</div>
+                    <div className="music-settings-hint">切换日间或夜间视觉风格（默认夜间）</div>
                     <div className="music-theme-segment" role="radiogroup" aria-label="外观主题">
                         <button
                             type="button"
@@ -1946,17 +1936,6 @@ function MusicSettingsTab({
                         >
                             <Moon size={15} strokeWidth={1.8} aria-hidden="true" />
                             <span>夜间</span>
-                        </button>
-                        <button
-                            type="button"
-                            className="music-theme-btn"
-                            data-active={themeMode === "auto"}
-                            onClick={() => onThemeModeChange("auto")}
-                            aria-checked={themeMode === "auto"}
-                            role="radio"
-                        >
-                            <Monitor size={15} strokeWidth={1.8} aria-hidden="true" />
-                            <span>系统</span>
                         </button>
                     </div>
                 </div>

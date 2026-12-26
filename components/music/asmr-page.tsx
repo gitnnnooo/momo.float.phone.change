@@ -15,7 +15,6 @@ import {
     type AsmrTrack,
     type AsmrWork,
 } from "@/lib/asmr-service";
-import { requestListenTogether } from "@/lib/listening-play-scope";
 import type { AsmrSearchRequest } from "@/lib/asmr-navigation";
 import type { MusicTrack } from "@/lib/music-storage";
 import { kvGet, kvSet } from "@/lib/kv-db";
@@ -315,11 +314,6 @@ export function AsmrPage({ onPlayWork, searchRequest }: {
         onPlayWork(queue, index);
     };
 
-    /** 把这一首作为「一起听」曲目：选完聊天对象后按这首开始。 */
-    const handleListenTogether = (work: AsmrWork, track: AsmrTrack) => {
-        requestListenTogether([toMusicTrack(work, track)]);
-    };
-
     /** 作品行「播放全部」：没展开过就先拉曲目。 */
     const handlePlayAll = async (work: AsmrWork) => {
         let list = tracksByWork[work.id];
@@ -428,7 +422,7 @@ export function AsmrPage({ onPlayWork, searchRequest }: {
                                 <div className="music-song-info">
                                     <div className="music-song-title">{work.title}</div>
                                     <div className="music-song-artist">
-                                        {[work.circle, work.vas.join(" / "), work.hasSubtitle ? "带字幕" : ""].filter(Boolean).join(" · ") || "ASMR.one"}
+                                        {[work.vas.join(" / "), work.circle, work.hasSubtitle ? "带字幕" : ""].filter(Boolean).join(" · ") || "ASMR.one"}
                                     </div>
                                 </div>
                                 <div className="asmr-work-expand">
@@ -474,13 +468,6 @@ export function AsmrPage({ onPlayWork, searchRequest }: {
                                             {formatDuration(track.duration) && (
                                                 <span className="asmr-track-duration">{formatDuration(track.duration)}</span>
                                             )}
-                                            <button
-                                                type="button"
-                                                className="asmr-track-listen"
-                                                onClick={e => { e.stopPropagation(); handleListenTogether(work, track); }}
-                                            >
-                                                一起听
-                                            </button>
                                         </div>
                                     ))}
                                 </div>

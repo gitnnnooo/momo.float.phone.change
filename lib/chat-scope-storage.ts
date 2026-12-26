@@ -102,6 +102,48 @@ export function characterMatchesChatScope(characterId: string, scope = loadChatS
     return true;
 }
 
+/** 当前 scope 允许的世界集合：选身份时取该身份绑定的世界；未绑定世界时不做限制 */
+export function resolveChatScopeWorldIds(scope = loadChatScope()): Set<string> | null {
+    let allowed: Set<string> | null = null;
+    if (scope.userIdentityId) {
+        const worlds = loadCharacterWorldGroups();
+        const bound = new Set<string>();
+        for (const world of worlds) {
+            if ((world.userIdentityIds ?? []).includes(scope.userIdentityId)) bound.add(world.id);
+        }
+        const identity = loadUserIdentities().find(item => item.id === scope.userIdentityId);
+        for (const worldId of identity?.worldIds ?? []) bound.add(worldId);
+        if (bound.size > 0) allowed = bound;
+    }
+    if (scope.worldId) {
+        allowed = allowed
+            ? new Set([...allowed].filter(worldId => worldId === scope.worldId))
+            : new Set([scope.worldId]);
+    }
+    return allowed;
+}
+
+/** 当前 scope 允许的角色 id 集合；null 表示不限制 */
+export function resolveChatScopeCharacterIds(scope = loadChatScope()): Set<string> | null {
+    const worldIds = resolveChatScopeWorldIds(scope);
+    if (!worldIds) return null;
+    const ids = new Set<string>();
+    for (const world of loadCharacterWorldGroups()) {
+        if (!worldIds.has(world.id)) continue;
+        for (const memberId of world.memberIds) ids.add(memberId);
+    }
+    return ids;
+}
+
+/** 按 scope 绑定的世界筛选角色：选 user 身份时仅保留该身份绑定的世界中的角色 */
+export function characterMatchesChatScopeWorlds(characterId: string, scope = loadChatScope()): boolean {
+    const allowed = resolveChatScopeWorldIds(scope);
+    if (!allowed) return true;
+    if (!characterId) return false;
+    const worldId = getCharacterWorldGroupId(characterId);
+    return Boolean(worldId && allowed.has(worldId));
+}
+
 export function groupMatchesChatScope(participantIds: string[] | undefined, scope = loadChatScope()): boolean {
     const ids = (participantIds || []).filter(Boolean);
     if (!scope.chatAccountId && scope.userIdentityId) {

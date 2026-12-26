@@ -108,6 +108,29 @@ const NOTICE_DISMISSED_KEY = "ai_phone_resource_hub_notice_v2";
 registerKvMigration(NOTICE_DISMISSED_KEY);
 /** 摊主钥匙强制备份：确认保存过一次后不再打扰 */
 const KEY_BACKUP_DONE_KEY = "ai_phone_resource_hub_key_backup_v1";
+/** 集市索引快照：打开集市先显示上次的内容，只有手动刷新才重新拉取 */
+const INDEX_CACHE_KEY = "ai_phone_resource_hub_index_cache_v1";
+
+function indexCacheKey(source: ResourceHubSource): string {
+    return `${INDEX_CACHE_KEY}:${source.owner}/${source.repo}@${source.branch}`;
+}
+
+function readIndexCache(source: ResourceHubSource): ShareIndex | null {
+    try {
+        const raw = kvGet(indexCacheKey(source));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as ShareIndex | null;
+        return parsed && Array.isArray(parsed.entries) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+function writeIndexCache(source: ResourceHubSource, data: ShareIndex): void {
+    try {
+        kvSet(indexCacheKey(source), JSON.stringify(data));
+    } catch { /* 存不下就只影响下次开屏的秒开 */ }
+}
 
 export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onNotice?: (msg: string) => void }) {
     const [source, setSource] = useState<ResourceHubSource>(() => loadResourceHubSource());
@@ -338,7 +361,30 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
         }
     }, []);
 
-    useEffect(() => { reload(source); }, [reload, source]);
+    // 打开集市：有上次的快照就直接显示，不自动联网刷新；没有快照才拉一次
+    useEffect(() => {
+        let cancelled = false;
+        setLoadState("loading");
+        // 缓存要等 kv 从 IndexedDB 加载完才读得到
+        void hydrateKvDb().then(() => {
+            if (cancelled) return;
+            const cached = readIndexCache(source);
+            if (cached) {
+                setIndex(cached);
+                setLoadState("ready");
+                setLoadError("");
+                return;
+            }
+            reload(source);
+        });
+        return () => { cancelled = true; };
+    }, [reload, source]);
+
+    // 列表内容的任何变化（拉取 / 上传 / 编辑 / 删除后的乐观更新）都写回本机快照
+    useEffect(() => {
+        if (!index) return;
+        writeIndexCache(source, index);
+    }, [index, source]);
 
     // 切到我的货摊时拉取花数（仅作者本人可见的统计）
     useEffect(() => {

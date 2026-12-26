@@ -373,27 +373,6 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
         onClick: () => setCurrentPage("imageGeneration"),
     };
 
-    const cloudItem = SETTINGS_MENU.find(i => i.id === "cloud")!;
-    const cloudFeaturedItem: FeaturedCardItem = {
-        id: cloudItem.id,
-        icon: cloudItem.icon,
-        label: cloudItem.label,
-        desc: cloudItem.desc,
-        iconColor: cloudItem.iconColor,
-        onClick: () => setCurrentPage("cloud"),
-    };
-
-    const agentComputerItem = SETTINGS_MENU.find(i => i.id === "agentComputer")!;
-    const agentComputerFeaturedItem: FeaturedCardItem = {
-        id: agentComputerItem.id,
-        icon: agentComputerItem.icon,
-        label: agentComputerItem.label,
-        desc: agentComputerItem.desc,
-        iconColor: agentComputerItem.iconColor,
-        glassIcon: agentComputerItem.glass,
-        onClick: () => setCurrentPage("agentComputer"),
-    };
-
     const bindingItem = SETTINGS_MENU.find(i => i.id === "binding")!;
     const bindingFeaturedItem: FeaturedCardItem = {
         id: bindingItem.id,
@@ -509,7 +488,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                         )}
                         <CollapsibleHomeSection title="API Config" collapsed={homeSections.apiConfig} onToggle={() => toggleHomeSection("apiConfig")}>
                             <div className="mt-[10px]">
-                                <CardGrid items={SETTINGS_MENU.filter(item => ["api", "voice"].includes(item.id)).map(makeCardItem)} />
+                                <CardGrid columns={2} items={SETTINGS_MENU.filter(item => ["api", "voice"].includes(item.id)).map(makeCardItem)} />
                             </div>
                         </CollapsibleHomeSection>
                         <CollapsibleHomeSection
@@ -520,6 +499,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                         >
                             <div className="mt-[10px] flex flex-col gap-3">
                                 <CardGrid
+                                    columns={2}
                                     items={SETTINGS_MENU.filter(item => ["presets", "worldbook", "regex", "data"].includes(item.id)).map(makeCardItem)}
                                 />
                                 <FeaturedCard item={bindingFeaturedItem} />
@@ -537,15 +517,10 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                         </CollapsibleHomeSection>
                         <CollapsibleHomeSection title="Connections" collapsed={homeSections.connections} onToggle={() => toggleHomeSection("connections")}>
                             <div className="mt-[10px]">
-                                <FeaturedCard item={cloudFeaturedItem} />
-                            </div>
-                            <div className="mt-[10px]">
                                 <CardGrid
-                                    items={SETTINGS_MENU.filter(item => ["weixin", "toolbox"].includes(item.id)).map(makeCardItem)}
+                                    columns={2}
+                                    items={SETTINGS_MENU.filter(item => ["cloud", "weixin", "toolbox", "agentComputer"].includes(item.id)).map(makeCardItem)}
                                 />
-                            </div>
-                            <div className="mt-[10px]">
-                                <FeaturedCard item={agentComputerFeaturedItem} />
                             </div>
                         </CollapsibleHomeSection>
                         <CollapsibleHomeSection
@@ -706,7 +681,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                         />
                         <CollapsibleHomeSection title="User" collapsed={homeSections.user} onToggle={() => toggleHomeSection("user")}>
                             <div className="mt-[10px]">
-                                <CardGrid items={SETTINGS_MENU.filter(item => ["identity", "about"].includes(item.id)).map(makeCardItem)} />
+                                <CardGrid columns={2} items={SETTINGS_MENU.filter(item => ["identity", "about"].includes(item.id)).map(makeCardItem)} />
                             </div>
                         </CollapsibleHomeSection>
                         {floatingDockSheetOpen && (

@@ -17,7 +17,7 @@ import type {
     PromptOrderEntry,
 } from "./settings-types";
 import type { UserIdentity } from "@/components/settings/user-identity";
-import { createBuiltinPreset, BUILTIN_PRESET_VERSION, createEmotionStatePrompt, createChatEmotionTagPrompt } from "./builtin-preset";
+import { createBuiltinPreset, BUILTIN_PRESET_VERSION, createEmotionStatePrompt, createChatEmotionTagPrompt, createMailboxLetterPrompt } from "./builtin-preset";
 import { resolveCompositePresets } from "./composite-preset";
 import { normalizeFaceCrop } from "./face-crop";
 import {
@@ -302,6 +302,70 @@ function migrateBuiltinEmotionEntries(preset: PresetConfig): boolean {
     return true;
 }
 
+/** 给内置预设补上信箱写信提示词条目（不升版本，避免冲掉用户对内置预设的其它改动） */
+function migrateBuiltinMailboxPrompt(preset: PresetConfig): boolean {
+    const prompts = [...(preset.prompts ?? [])];
+    const order = [...(preset.prompt_order ?? [])];
+    let changed = false;
+    if (!prompts.some(prompt => prompt.identifier === "mailbox_letter_generation")) {
+        const journalIdx = prompts.findIndex(prompt => prompt.identifier === "journal_resonance_voice");
+        prompts.splice(journalIdx >= 0 ? journalIdx + 1 : prompts.length, 0, createMailboxLetterPrompt());
+        changed = true;
+    } else {
+        // 早期版本把它标成了独立「信箱」应用：并回日记簿，与其它日记簿条目归在一起
+        const promptIdx = prompts.findIndex(prompt => prompt.identifier === "mailbox_letter_generation");
+        const mailboxPrompt = prompts[promptIdx];
+        const tagSets = mailboxPrompt.tags && areTagsEqual(mailboxPrompt.tags, ["mailbox", "letters"]);
+        const needsName = mailboxPrompt.name === "▸ 信箱 · 角色写信";
+        if (tagSets || needsName) {
+            prompts[promptIdx] = {
+                ...mailboxPrompt,
+                name: needsName ? "▸ 日记簿 · 角色写信" : mailboxPrompt.name,
+                tags: tagSets ? ["journal", "mailbox"] : mailboxPrompt.tags,
+            };
+            changed = true;
+        }
+    }
+    if (!order.some(entry => entry.identifier === "mailbox_letter_generation")) {
+        const orderIdx = order.findIndex(entry => entry.identifier === "journal_resonance_voice");
+        order.splice(orderIdx >= 0 ? orderIdx + 1 : order.length, 0, { identifier: "mailbox_letter_generation", enabled: true });
+        changed = true;
+    }
+    if (!changed) return false;
+    preset.prompts = prompts;
+    preset.prompt_order = order;
+    return true;
+}
+
+/** 已下线或未使用的内置条目：清掉旧预设里仍残留的对应 prompt。 */
+const OBSOLETE_BUILTIN_PROMPT_IDS = new Set([
+    "journal_peek_reaction",
+    "diary_entry_generation",
+    "diary_notewall_generation",
+    "diary_notewall_reply",
+]);
+
+function stripRemovedDiaryPrompts(preset: PresetConfig): boolean {
+    const removed = new Set<string>();
+    const prompts = (preset.prompts ?? []).filter(prompt => {
+        const tags = normalizePromptScopeTags(prompt.tags) ?? [];
+        const obsolete = OBSOLETE_BUILTIN_PROMPT_IDS.has(prompt.identifier)
+            || tags.includes("diary")
+            || prompt.featureTag === "diary";
+        if (obsolete) removed.add(prompt.identifier);
+        return !obsolete;
+    });
+    if (removed.size === 0) return false;
+    preset.prompts = prompts;
+    preset.prompt_order = (preset.prompt_order ?? []).filter(entry => !removed.has(entry.identifier));
+    if (preset.promptGroupMap) {
+        const nextMap = { ...preset.promptGroupMap };
+        for (const identifier of removed) delete nextMap[identifier];
+        preset.promptGroupMap = nextMap;
+    }
+    return true;
+}
+
 export function loadPresets(): PresetConfig[] {
     if (typeof window === "undefined") return [];
     try {
@@ -329,12 +393,19 @@ export function loadPresets(): PresetConfig[] {
         const builtinTarget = presets.find(p => p.builtIn);
         const contentMigrated = builtinTarget ? migrateBuiltinSummaryTimeRules(builtinTarget) : false;
         const emotionMigrated = builtinTarget ? migrateBuiltinEmotionEntries(builtinTarget) : false;
-        if (builtinTarget && (contentMigrated || emotionMigrated)) {
+        const mailboxMigrated = builtinTarget ? migrateBuiltinMailboxPrompt(builtinTarget) : false;
+        if (builtinTarget && (contentMigrated || emotionMigrated || mailboxMigrated)) {
             savePresets(presets);
             shouldPersistCleanup = false;
         } else if (shouldPersistCleanup) {
             savePresets(presets);
         }
+
+        const removedDiaryPrompts = presets.reduce(
+            (changed, preset) => stripRemovedDiaryPrompts(preset) || changed,
+            false,
+        );
+        if (removedDiaryPrompts) savePresets(presets);
 
         return resolveCompositePresets(presets);
     } catch {
@@ -1377,6 +1448,26 @@ export function resolveBinding(
     }
 
     return resolved;
+}
+
+/**
+ * 与 resolveBinding 相同，但当 appId 没有任何显式绑定时回退到 fallbackAppId。
+ * 用于「日记簿」这类新拆出的 APP：没单独配置时继续继承「手记」的绑定，避免老用户失效。
+ */
+export function resolveBindingWithFallback(
+    config: BindingConfig,
+    characterId: string | undefined,
+    appId: string,
+    fallbackAppId: string
+): BindingSlot {
+    if (appId === fallbackAppId) return resolveBinding(config, characterId, appId);
+    const charBinding = characterId
+        ? config.characterBindings.find(b => b.characterId === characterId)
+        : undefined;
+    const hasExplicitBinding = Boolean(
+        config.appDefaults?.[appId] || charBinding?.appOverrides[appId]
+    );
+    return resolveBinding(config, characterId, hasExplicitBinding ? appId : fallbackAppId);
 }
 
 /**

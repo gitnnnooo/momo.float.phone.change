@@ -111,12 +111,14 @@ export default function MusicPlayer() {
         [player.queue, asmrScope],
     );
 
-    /** 清除只清本通道的曲目，别顺手把另一边的队列也清掉 */
+    /** 清除只清本通道的其它曲目：保留当前正在播放的曲目，不停止播放，也别顺手清掉另一边的队列 */
     const clearVisibleQueue = useCallback(() => {
-        const current = player.currentTrack;
-        const currentInScope = current ? (asmrScope ? isAsmrTrack(current) : !isAsmrTrack(current)) : false;
-        if (currentInScope) player.stop();
-        player.setQueue(player.queue.filter(item => (asmrScope ? !isAsmrTrack(item) : isAsmrTrack(item))));
+        const currentId = player.currentTrack?.id;
+        player.setQueue(player.queue.filter(item => {
+            const inScope = asmrScope ? isAsmrTrack(item) : !isAsmrTrack(item);
+            if (!inScope) return true;
+            return Boolean(currentId) && item.id === currentId;
+        }));
     }, [player, asmrScope]);
 
     // 通道切换后重新读一遍该通道的收藏
@@ -341,18 +343,8 @@ export default function MusicPlayer() {
         const updateTheme = () => {
             setResolvedTheme(resolveMusicTheme(loadMusicThemeMode()));
         };
-        const media = window.matchMedia("(prefers-color-scheme: dark)");
-        const handleMedia = () => {
-            if (loadMusicThemeMode() === "auto") {
-                setResolvedTheme(media.matches ? "dark" : "light");
-            }
-        };
         window.addEventListener(MUSIC_THEME_EVENT, updateTheme);
-        media.addEventListener("change", handleMedia);
-        return () => {
-            window.removeEventListener(MUSIC_THEME_EVENT, updateTheme);
-            media.removeEventListener("change", handleMedia);
-        };
+        return () => window.removeEventListener(MUSIC_THEME_EVENT, updateTheme);
     }, []);
     const [commentTotal, setCommentTotal] = useState(0);
 

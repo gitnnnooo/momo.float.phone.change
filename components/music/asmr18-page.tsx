@@ -7,7 +7,9 @@ import { useEffect, useState } from "react";
 import { Loader2, Mic2, Play, Search } from "lucide-react";
 import {
     ASMR18_CATEGORIES,
+    asmr18DateLabel,
     asmr18SectionLabel,
+    getAsmr18CvNames,
     listAsmr18ByPath,
     listAsmr18Works,
     searchAsmr18Works,
@@ -17,9 +19,11 @@ import {
 } from "@/lib/asmr18-service";
 import type { Asmr18BrowseRequest } from "@/lib/asmr-navigation";
 import type { MusicTrack } from "@/lib/music-storage";
-import { kvGet, kvSet } from "@/lib/kv-db";
+import { hydrateKvDb, kvGet, kvSet } from "@/lib/kv-db";
 
 const LAST_SEARCH_KEY = "asmr18_last_search_v1";
+/** 作品 slug → 声优名：缓存到本机，重进列表立刻有字，不用再等接口 */
+const CV_CACHE_KEY = "asmr18_cv_names_v1";
 /** 上游列表页每页条数，用来判断还能不能翻页。 */
 const PAGE_SIZE = 24;
 
@@ -62,6 +66,33 @@ function persistLastSearch(data: StoredSearch): void {
     } catch { /* 存储失败不影响当前结果 */ }
 }
 
+/** 读本机存过的声优名（只保留有值的，空值下次仍会重试）。 */
+function loadCvCache(): Record<string, string> {
+    try {
+        const raw = kvGet(CV_CACHE_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+        if (!parsed || typeof parsed !== "object") return {};
+        const out: Record<string, string> = {};
+        for (const [slug, name] of Object.entries(parsed)) {
+            if (typeof name === "string" && name) out[slug] = name;
+        }
+        return out;
+    } catch {
+        return {};
+    }
+}
+
+function saveCvCache(map: Record<string, string>): void {
+    try {
+        const named: Record<string, string> = {};
+        for (const [slug, name] of Object.entries(map)) {
+            if (name) named[slug] = name;
+        }
+        kvSet(CV_CACHE_KEY, JSON.stringify(named));
+    } catch { /* 存不下只影响下次开屏的速度 */ }
+}
+
 export function Asmr18Page({ onPlayWork, browseRequest }: {
     /** 一部作品只有一条音频：点作品就把这条单曲交给播放器。 */
     onPlayWork: (queue: MusicTrack[], index: number) => void;
@@ -80,6 +111,44 @@ export function Asmr18Page({ onPlayWork, browseRequest }: {
     const [page, setPage] = useState(1);
     const [hasMore, setHasMore] = useState(false);
     const [loadingMore, setLoadingMore] = useState(false);
+    /** 列表副标题里的声优名：列表卡片没带 CV，靠作品页异步补全（本机有缓存时直接用） */
+    const [cvBySlug, setCvBySlug] = useState<Record<string, string>>(() => loadCvCache());
+
+    // kv 要等 IndexedDB 读完才可读，补一次合并（已有值优先）
+    useEffect(() => {
+        let cancelled = false;
+        void hydrateKvDb().then(() => {
+            if (cancelled) return;
+            const cached = loadCvCache();
+            if (Object.keys(cached).length === 0) return;
+            setCvBySlug(prev => ({ ...cached, ...prev }));
+        });
+        return () => { cancelled = true; };
+    }, []);
+
+    // 取到的声优名写回本机，下次进来可以直接显示
+    useEffect(() => {
+        if (Object.keys(cvBySlug).length === 0) return;
+        saveCvCache(cvBySlug);
+    }, [cvBySlug]);
+
+    // 列表出来后按批补声优名（一次 24 部，后端并发去抓作品页）
+    useEffect(() => {
+        const pending = works.filter(work => cvBySlug[work.slug] === undefined);
+        if (pending.length === 0) return;
+        let cancelled = false;
+        void getAsmr18CvNames(pending.slice(0, 24).map(work => ({ section: work.section, slug: work.slug })))
+            .then(map => {
+                if (cancelled) return;
+                // 没取到的也记成空串，避免反复请求同一批
+                setCvBySlug(prev => {
+                    const next = { ...prev };
+                    for (const work of pending.slice(0, 24)) next[work.slug] = map[work.slug] ?? "";
+                    return next;
+                });
+            });
+        return () => { cancelled = true; };
+    }, [works, cvBySlug]);
 
     // 恢复上次结果；没有记录就直接拉站点最新作品，进来就有内容
     useEffect(() => {
@@ -280,7 +349,7 @@ export function Asmr18Page({ onPlayWork, browseRequest }: {
                         <div className="music-song-info">
                             <div className="music-song-title">{work.title}</div>
                             <div className="music-song-artist">
-                                {[asmr18SectionLabel(work.section), work.date].filter(Boolean).join(" · ")}
+                                {[cvBySlug[work.slug], asmr18SectionLabel(work.section), asmr18DateLabel(work.date)].filter(Boolean).join(" · ")}
                             </div>
                         </div>
                         <div className="asmr-work-expand">

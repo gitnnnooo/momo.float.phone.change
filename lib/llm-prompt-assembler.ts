@@ -19,6 +19,7 @@ import { formatCharacterRelationsForPrompt } from "./character-world-storage";
 import { buildCharacterTimeContext, buildGroupTimeContext, type CharacterTimeContext } from "./character-time";
 import { formatShoppingPaymentRequestHistory } from "./shopping-payment-request";
 import { buildGroupAdminBracketText } from "./group-admin";
+import { buildWorldStateBriefForCharacter, resolveWorldBriefScene } from "./world-state-brief";
 
 export type LLMMessageRole = "system" | "user" | "assistant" | "tool";
 export type LLMToolCallPayload = { id: string; name: string; args: Record<string, unknown>; thoughtSignature?: string };
@@ -649,6 +650,14 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
     const timedWakeIntent = input.timedWakeIntent ?? "";
     const periodCareContext = input.periodCareContext ?? "";
     const resolvedUserName = userIdentity?.name || userName;
+    // 通用提示词：所有应用默认注入当前世界动态简报；调用方显式传 worldState: "" 可屏蔽
+    const worldState = input.worldState !== undefined
+        ? input.worldState
+        : buildWorldStateBriefForCharacter({
+            characterId: character.id,
+            scene: resolveWorldBriefScene({ offline: false, isGroup: false }),
+            currentSchedule: input.currentSchedule,
+        });
     const blocks: PromptBlock[] = [];
     const timeAware = resolveTimeAware(input.timeAware);
     const promptTimeContext = input.timeContext ?? buildCharacterTimeContext(character.timeZone);
@@ -761,7 +770,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
 
         // 兼容自定义预设：预设里没有「世界动态」条目时，自动补一个系统注入位。
         // 不修改预设本身，只在本次组装中插入，避免老预设升级后看不到世界信息。
-        if (input.worldState?.trim() && !processingOrder.some(item => item.identifier === "worldState")) {
+        if (worldState?.trim() && !processingOrder.some(item => item.identifier === "worldState")) {
             const worldStateMarker: Prompt = {
                 identifier: "worldState",
                 name: "◇ 世界动态",
@@ -857,7 +866,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
                     regexes, { macroEngine: engine, activeTags },
                     input.characterRelations,
                     input.dwellingContext,
-                    input.worldState,
+                    worldState,
                     input.emotionState,
                     input.relationshipPersona,
                 );

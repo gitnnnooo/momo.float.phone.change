@@ -33,6 +33,7 @@ import {
 } from "@/lib/memory-storage";
 import { hydrateChatStorage } from "@/lib/chat-storage";
 import { getNativeTimelineEntryKey, hideNativeTimelineEntries, loadNativeTimelineAsync, filterTimelineByAllowedSources, type NativeTimelineEntry } from "@/lib/short-term-assembler";
+import { SHORT_MEMORY_CHANGED } from "@/lib/short-term-memory-records";
 import { runChunkedSummarization } from "@/lib/memory-summarizer";
 import { getMemoryScoreBreakdown } from "@/lib/memory-service";
 import { runIncrementalCoreRebuild } from "@/lib/core-memory-builder";
@@ -84,7 +85,7 @@ const MEMORY_SOURCE_OPTIONS: Array<{ key: MemorySourceKey; label: string }> = [
     { key: "group_chat", label: "群聊上下文" },
     { key: "moments", label: "朋友圈" },
     { key: "checkphone", label: "查手机" },
-    { key: "diary", label: "手记便签" },
+    { key: "diary", label: "日记簿" },
     { key: "xiaohongshu", label: "小红书" },
     { key: "interview_magazine", label: "在场访谈" },
     { key: "cocreate", label: "共创" },
@@ -608,6 +609,18 @@ export function MemoryBankPage({
             loadDetailData(selectedCharId);
         }
         return () => { detailRequest.current++; };
+    }, [view, selectedCharId, loadDetailData]);
+
+    // 外部写入短期记忆（如日记簿共鸣写入）后自动重载当前详情
+    useEffect(() => {
+        const onChanged = (event: Event) => {
+            const characterId = (event as CustomEvent<{ characterId?: string }>).detail?.characterId;
+            if (view === "detail" && selectedCharId && (!characterId || characterId === selectedCharId)) {
+                loadDetailData(selectedCharId);
+            }
+        };
+        window.addEventListener(SHORT_MEMORY_CHANGED, onChanged);
+        return () => window.removeEventListener(SHORT_MEMORY_CHANGED, onChanged);
     }, [view, selectedCharId, loadDetailData]);
 
     const loadMemoryProgress = useCallback(async (charId: string) => {

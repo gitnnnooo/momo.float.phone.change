@@ -152,6 +152,7 @@ export async function GET(
         if (route === "tags") return await handleTags(req);
         if (route === "related") return await handleRelated(req);
         if (route === "browse") return await handleBrowse(req);
+        if (route === "cv") return await handleCv(req);
         if (route === "cover") return await handleCover(req);
         return fail("未知的 ASMR18 接口", 404);
     } catch {
@@ -318,6 +319,54 @@ async function handleBrowse(req: NextRequest) {
         { works, hasMore: works.length >= PAGE_SIZE },
         { headers: { "cache-control": "no-store" } },
     );
+}
+
+/** 声优名缓存：列表卡片里没有声优信息，只能回作品页取，来回滚动不重复抓。 */
+const cvCache = new Map<string, string>();
+
+/** 一部作品的声优名（多人用「/」连起来），取不到返回空串。 */
+async function fetchCvName(section: string, slug: string): Promise<string> {
+    const key = `${section}:${slug}`;
+    const cached = cvCache.get(key);
+    if (cached !== undefined) return cached;
+    const fetched = await fetchHtml(`${SITE_ORIGIN}/${section}/${slug}/`);
+    const name = fetched.html
+        ? parsePostTags(fetched.html).filter(tag => tag.kind === "cv").map(tag => tag.name).slice(0, 2).join(" / ")
+        : "";
+    // 简单限容：缓存过大就整体清掉，避免长进程里无限增长
+    if (cvCache.size >= 600) cvCache.clear();
+    cvCache.set(key, name);
+    return name;
+}
+
+/** 列表副标题要显示 CV：按 items=section:slug,... 批量补，一次最多 24 部。 */
+async function handleCv(req: NextRequest) {
+    const raw = req.nextUrl.searchParams.get("items") || "";
+    const items: { section: string; slug: string }[] = [];
+    for (const piece of raw.split(",")) {
+        const [section, slug] = piece.split(":");
+        if (!section || !slug) continue;
+        if (!/^(girls|boys|allages)$/.test(section)) continue;
+        if (!/^[a-z0-9]+$/.test(slug)) continue;
+        if (items.some(item => item.slug === slug)) continue;
+        items.push({ section, slug });
+        if (items.length >= 24) break;
+    }
+    const cv: Record<string, string> = {};
+    const queue = [...items];
+    // 并发 6：一页 24 部大约两秒补完，再高容易触发站点风控
+    await Promise.all(Array.from({ length: Math.min(6, queue.length) }, async () => {
+        for (;;) {
+            const next = queue.shift();
+            if (!next) return;
+            const name = await fetchCvName(next.section, next.slug).catch(() => "");
+            if (name) cv[next.slug] = name;
+        }
+    }));
+    // 边缘缓存一天：serverless 冷启动后也不用为同一批作品反复回源
+    return NextResponse.json({ cv }, {
+        headers: { "cache-control": "public, max-age=0, s-maxage=86400, stale-while-revalidate=604800" },
+    });
 }
 
 /** 封面：图床在国内直连不通，统一走后端代理。 */

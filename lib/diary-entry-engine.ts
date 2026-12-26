@@ -2,7 +2,7 @@ import { loadCharacters } from "./character-storage";
 import type { Character } from "./character-types";
 import { previewMessagesForApi, sendLLMRequest, ChatEngineError } from "./chat-engine";
 import { assemblePromptPayload, type LLMMessage } from "./llm-prompt-assembler";
-import { loadBindingConfig, loadApiConfigs, loadPresets, loadWorldBooks, loadRegexes, resolveBinding, resolveUserIdentity } from "./settings-storage";
+import { loadBindingConfig, loadApiConfigs, loadPresets, loadWorldBooks, loadRegexes, loadUserIdentities, resolveBindingWithFallback } from "./settings-storage";
 import type { ApiConfig, PresetConfig, RegexConfig, WorldBookConfig } from "./settings-types";
 import { loadMemoryConfig } from "./memory-storage";
 import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "./memory-service";
@@ -19,17 +19,27 @@ type ResolvedDiaryEntryGeneration = {
   regexes: RegexConfig[];
   messages: LLMMessage[];
   userName: string;
+  appId: string;
+  promptTags: string[];
+};
+
+export type DiaryEntryBindingOptions = {
+  /** 绑定解析用的 APP ID；「日记簿」传 "journal"，未单独配置时自动回退到 "diary"。 */
+  bindingAppId?: "diary" | "journal";
 };
 
 async function resolveDiaryEntryGeneration(
   characterId: string,
   entries: DiaryEntry[],
+  options?: DiaryEntryBindingOptions,
 ): Promise<ResolvedDiaryEntryGeneration> {
   const character = loadCharacters().find(entry => entry.id === characterId);
   if (!character) throw new ChatEngineError("找不到要写日记的角色。");
 
   const bindings = loadBindingConfig();
-  const slot = resolveBinding(bindings, character.id, "diary");
+  const appId = options?.bindingAppId ?? "diary";
+  const promptTags = appId === "journal" ? ["journal", "entries"] : ["diary", "entries"];
+  const slot = resolveBindingWithFallback(bindings, character.id, appId, "diary");
   if (!slot.apiConfigId) {
     throw new ChatEngineError(`未给「日记」绑定 ${character.name} 的 API 配置。`);
   }
@@ -51,7 +61,8 @@ async function resolveDiaryEntryGeneration(
     .map(id => allRegexes.find(entry => entry.id === id))
     .filter(Boolean) as RegexConfig[];
 
-  const userIdentity = resolveUserIdentity(character.id, "diary");
+  const identities = loadUserIdentities();
+  const userIdentity = (slot.userIdentityId ? identities.find(item => item.id === slot.userIdentityId) : null) ?? identities[0] ?? null;
   const userName = userIdentity?.name ?? "用户";
   const memConfig = loadMemoryConfig();
   const prepared = prepareShortTermContext(character.id, "diary", { history: [] });
@@ -68,8 +79,8 @@ async function resolveDiaryEntryGeneration(
     worldBooks,
     regexes,
     userIdentity,
-    appId: "diary",
-    appTags: ["diary", "entries"],
+    appId,
+    appTags: promptTags,
     longTermMemories: formatLongTermMemories(memories),
     coreMemories: formatCoreMemories(coreMemories),
     worldBookActivationContext: prepared.wbActivationContext,
@@ -78,26 +89,27 @@ async function resolveDiaryEntryGeneration(
     diaryEntryContext: formatDiaryEntryContext(entries),
   });
 
-  return { character, apiConfig, preset, regexes, messages, userName };
+  return { character, apiConfig, preset, regexes, messages, userName, appId, promptTags };
 }
 
 export async function generateDiaryEntryForCharacter(
   characterId: string,
   entries: DiaryEntry[],
   _trigger: DiaryEntryTrigger = "manual",
+  options?: DiaryEntryBindingOptions,
 ): Promise<ParsedDiaryEntry> {
   // Tracked at the engine so every caller (manual + background timer) shows up
   // in the diary app's "generating" indicator, even across app re-entry.
   beginDiaryGeneration(characterId);
   try {
-    const resolved = await resolveDiaryEntryGeneration(characterId, entries);
+    const resolved = await resolveDiaryEntryGeneration(characterId, entries, options);
     const raw = await sendLLMRequest(
       resolved.apiConfig,
       resolved.preset,
       resolved.messages,
       resolved.regexes,
       { characterName: `日记:${resolved.character.name}`, userName: resolved.userName },
-      { appId: "diary", appTags: ["diary", "entries"] },
+      { appId: resolved.appId, appTags: resolved.promptTags },
     );
     return parseDiaryEntryContent(raw);
   } finally {
@@ -108,11 +120,12 @@ export async function generateDiaryEntryForCharacter(
 export async function previewDiaryEntryPromptPayload(
   characterId: string,
   entries: DiaryEntry[],
+  options?: DiaryEntryBindingOptions,
 ): Promise<{ messages: LLMMessage[]; characterName: string; model: string; presetName: string }> {
-  const resolved = await resolveDiaryEntryGeneration(characterId, entries);
+  const resolved = await resolveDiaryEntryGeneration(characterId, entries, options);
   return {
     messages: previewMessagesForApi(resolved.apiConfig, resolved.preset, resolved.messages),
-    characterName: `日记:${resolved.character.name}`,
+    characterName: `${resolved.appId === "journal" ? "日记簿" : "日记"}:${resolved.character.name}`,
     model: resolved.apiConfig.defaultModel,
     presetName: resolved.preset?.name ?? "默认预设",
   };

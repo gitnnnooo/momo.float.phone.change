@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMusicControlsOptional, useMusicPlayerOptional } from "@/lib/music-context";
 import { parseTimedLyrics, type TimedLyric } from "@/lib/music-listening";
+import { kvGet, kvSet, registerKvMigration } from "@/lib/kv-db";
 import { useListeningPresence, ListeningPlanets } from "./listening-presence";
 
 const DRAG_START_THRESHOLD = 6;
@@ -12,6 +13,42 @@ const SWIPE_DISMISS_SPEED = 1.5; // px/ms
 const SWIPE_DISMISS_ARMING_X = 88;
 const SWIPE_INERTIA_MS = 140;
 const SWIPE_VELOCITY_RECENT_MS = 180;
+
+const FLOAT_STORAGE_KEY = "ai_phone_music_float_state_v1";
+registerKvMigration(FLOAT_STORAGE_KEY);
+
+type PersistedFloatState = {
+    x: number;
+    y: number;
+    mini?: boolean;
+    lyricsOn?: boolean;
+};
+
+function loadPersistedFloatState(): PersistedFloatState | null {
+    if (typeof window === "undefined") return null;
+    try {
+        const raw = kvGet(FLOAT_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as PersistedFloatState | null;
+        if (!parsed || typeof parsed !== "object") return null;
+        return {
+            x: Number(parsed.x) || 310,
+            y: Number(parsed.y) || 680,
+            mini: Boolean(parsed.mini),
+            lyricsOn: Boolean(parsed.lyricsOn),
+        };
+    } catch {
+        return null;
+    }
+}
+
+function persistFloatState(state: PersistedFloatState): void {
+    try {
+        kvSet(FLOAT_STORAGE_KEY, JSON.stringify(state));
+    } catch {
+        // ignore
+    }
+}
 
 /** 收成音符后往上飘的几个小符号：错开延迟、左右摇摆，各飘各的 */
 const NOTE_BURST = [
@@ -27,7 +64,13 @@ export default function MusicFloat({ hidden }: { hidden?: boolean }) {
     // 播放进度需要 currentTime（controls 里刻意不含），单独订阅完整上下文
     const playback = useMusicPlayerOptional();
     const floatRef = useRef<HTMLDivElement>(null);
-    const [pos, setPos] = useState({ x: 310, y: 680 });
+
+    const [savedState] = useState(() => loadPersistedFloatState());
+
+    const [pos, setPos] = useState(() => ({
+        x: savedState?.x ?? 310,
+        y: savedState?.y ?? 680,
+    }));
     const dragRef = useRef<{
         pointerId: number | null; active: boolean;
         startX: number; startY: number; origX: number; origY: number;
@@ -51,16 +94,26 @@ export default function MusicFloat({ hidden }: { hidden?: boolean }) {
     });
     const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     /* 只有两种形态：卡片 或 左下角音符。卡片常开，点击封面/标题都进全屏播放页 */
-    const [expanded, setExpanded] = useState(true);
+    const [expanded, setExpanded] = useState(() => !(savedState?.mini ?? false));
     /** 卡内单行歌词开关：一句一句显示，不额外占界面 */
-    const [lyricsOn, setLyricsOn] = useState(false);
+    const [lyricsOn, setLyricsOn] = useState(() => savedState?.lyricsOn ?? false);
     /** 播放列表面板是否展开 */
     const [queueOpen, setQueueOpen] = useState(false);
     const [dismissing, setDismissing] = useState(false);
     /* ── 收成音符：卡片缩到屏幕左下角，点音符再展开 ── */
-    const [mini, setMini] = useState(false);
+    const [mini, setMini] = useState(() => savedState?.mini ?? false);
     /** 每次收起换一个 key，让飘音符动画重新播一遍 */
     const [miniBurst, setMiniBurst] = useState(0);
+
+    // 记住关闭前/刷新前的位置和状态
+    useEffect(() => {
+        persistFloatState({
+            x: pos.x,
+            y: pos.y,
+            mini,
+            lyricsOn,
+        });
+    }, [pos.x, pos.y, mini, lyricsOn]);
 
     const clampPos = useCallback((x: number, y: number) => {
         const el = floatRef.current;
@@ -91,12 +144,29 @@ export default function MusicFloat({ hidden }: { hidden?: boolean }) {
     }, [player]);
 
     /* ── 收成音符：卡片缩到屏幕左下角，点音符再展开 ── */
+    const collapseGuardCleanupRef = useRef<(() => void) | null>(null);
     const collapseToNote = useCallback(() => {
+        // 封面点击收成音符后，同一指点起的 click 会落到下层桌面应用上；在捕获阶段吞掉这次 click
+        collapseGuardCleanupRef.current?.();
+        const swallowClick = (event: MouseEvent) => {
+            event.preventDefault();
+            event.stopPropagation();
+            collapseGuardCleanupRef.current?.();
+        };
+        const cleanup = () => {
+            window.removeEventListener("click", swallowClick, true);
+            if (collapseGuardCleanupRef.current === cleanup) collapseGuardCleanupRef.current = null;
+        };
+        window.addEventListener("click", swallowClick, true);
+        collapseGuardCleanupRef.current = cleanup;
+        window.setTimeout(cleanup, 400);
         setExpanded(false);
         setQueueOpen(false);
         setMiniBurst(value => value + 1);
         setMini(true);
     }, []);
+
+    useEffect(() => () => collapseGuardCleanupRef.current?.(), []);
 
     useEffect(() => () => {
         if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);

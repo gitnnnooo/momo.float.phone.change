@@ -1,5 +1,5 @@
 import type { ImageGenerationSettings, NovelAiPreset } from "./settings-types";
-import { loadBindingConfig, loadImageGenerationSettings, loadUserIdentities, resolveBinding, DEFAULT_NOVELAI_PRESET } from "./settings-storage";
+import { loadBindingConfig, loadImageGenerationSettings, loadUserIdentities, resolveBinding, resolveBindingWithFallback, DEFAULT_NOVELAI_PRESET } from "./settings-storage";
 import { applyImageGenerationBinding } from "./image-generation-binding";
 import { loadChatScope } from "./chat-scope-storage";
 import type { UserIdentity } from "@/components/settings/user-identity";
@@ -747,8 +747,11 @@ export async function fetchNovelAiModels(apiKey: string): Promise<string[]> {
 
 export type ImageReferenceSelection = { character: boolean; user: boolean; identity?: UserIdentity | null };
 
-export function resolveConfiguredImageGenerationSettings(characterId?: string, appId?: string): ImageGenerationSettings {
-  return applyImageGenerationBinding(loadImageGenerationSettings(), resolveBinding(loadBindingConfig(), characterId, appId).imageConfigId);
+export function resolveConfiguredImageGenerationSettings(characterId?: string, appId?: string, fallbackAppId?: string): ImageGenerationSettings {
+  const binding = fallbackAppId
+    ? resolveBindingWithFallback(loadBindingConfig(), characterId, appId ?? fallbackAppId, fallbackAppId)
+    : resolveBinding(loadBindingConfig(), characterId, appId);
+  return applyImageGenerationBinding(loadImageGenerationSettings(), binding.imageConfigId);
 }
 
 export async function generateImageFromConfiguredApi(params: {
@@ -756,6 +759,8 @@ export async function generateImageFromConfiguredApi(params: {
   characterId?: string;
   /** 内容所属 APP；用于按“角色 > APP > 全局”解析生图方案。 */
   appId?: string;
+  /** appId 无显式绑定时回退的 APP（如日记簿回退到手记）。 */
+  fallbackAppId?: string;
   useReferenceImage?: boolean;
   /** 强制是否加入角色当前绑定用户的参考图；未传时根据合照/用户照片语义自动判断。 */
   includeUserReferenceImage?: boolean;
@@ -769,7 +774,7 @@ export async function generateImageFromConfiguredApi(params: {
   settings?: ImageGenerationSettings;
   signal?: AbortSignal;
 }): Promise<ImageGenerationResult | null> {
-  const settings = params.settings ?? resolveConfiguredImageGenerationSettings(params.characterId, params.appId);
+  const settings = params.settings ?? resolveConfiguredImageGenerationSettings(params.characterId, params.appId, params.fallbackAppId);
   const selection = params.referenceSelection;
   if (!settings.enabled) return null;
 

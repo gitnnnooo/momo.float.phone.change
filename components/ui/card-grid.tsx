@@ -25,15 +25,21 @@ export function CardGrid({
   items,
   label,
   labelClassName,
+  columns = 1,
 }: {
   items: CardItem[];
   label?: string;
   labelClassName?: string;
+  /** 2 时在同一行并排显示两张卡片 */
+  columns?: 1 | 2;
 }) {
   return (
     <div>
       {label && <h3 className={labelClassName ?? "card-section-label"}>{label}</h3>}
-      <div className="flex flex-col gap-3" style={label ? { marginTop: 10 } : undefined}>
+      <div
+        className={columns === 2 ? "card-grid-row" : "flex flex-col gap-3"}
+        style={label ? { marginTop: 10 } : undefined}
+      >
         {items.map((item) => {
           const Icon = item.icon;
           return (

@@ -3,7 +3,8 @@
 import { Component, memo, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
 
 import { updateStatusBarTone } from "@/lib/bg-tone";
-import { startDiaryEntryTimerService, stopDiaryEntryTimerService } from "@/lib/diary-entry-timer-service";
+import { startJournalTimerService, stopJournalTimerService } from "@/lib/journal-timer-service";
+import { startMailboxTimerService, stopMailboxTimerService } from "@/lib/mailbox-timer-service";
 import { startFollowUpService, stopFollowUpService } from "@/lib/follow-up-service";
 import { startMomentsService, stopMomentsService } from "@/lib/moments-engine";
 import { startMeetingAppointmentService } from "@/lib/meeting-appointment-service";
@@ -36,7 +37,7 @@ import { PhoneCalendarApp } from "@/components/calendar-app";
 import { PhoneQaApp } from "@/components/phone-qa-app";
 import { ResourceHubApp } from "@/components/resource-hub/resource-hub-app";
 import { RealityBridgeApp } from "@/components/reality-bridge-app";
-import { DiaryApp } from "@/components/diary/diary-app";
+import { JournalApp } from "@/components/journal/journal-app";
 import { XiaohongshuApp } from "@/components/xiaohongshu/xiaohongshu-app";
 import { StoryApp } from "@/components/story/story-app";
 import { FacingApp } from "@/components/facing/facing-app";
@@ -2005,7 +2006,8 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
       startFollowUpService();
       startMomentsService();
       startMeetingAppointmentService();
-      startDiaryEntryTimerService();
+      startJournalTimerService();
+      startMailboxTimerService();
       const stopWeixinCloudRealtimeSync = startWeixinCloudRealtimeSync();
       servicesStarted = true;
       cleanupWeixinCloudRealtimeSync = stopWeixinCloudRealtimeSync;
@@ -2023,7 +2025,8 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
       if (servicesStarted) {
         stopFollowUpService();
         stopMomentsService();
-        stopDiaryEntryTimerService();
+        stopJournalTimerService();
+        stopMailboxTimerService();
       }
       bgTimerCleanup();
     };
@@ -4170,17 +4173,20 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
   });
 
   useEffect(() => {
-    if (!activeApp) return;
     const root = shellRef.current;
     if (!root) return;
+    // 不再只在「开着 App」时安装：音乐全屏播放器能从桌面悬浮条直接打开，
+    // 那种情况下之前根本没有手势可用，侧滑自然没反应。
     return installEdgeBackGesture(root, () => {
       if (resolveAndTriggerBack(root)) return;
+      // 桌面态：没有可返回的层级，别把整页关掉
+      if (!activeAppRef.current) return;
       // 沙箱应用内部页面（如论坛帖子详情）看不到返回按钮，先问应用能否自行返回
       void requestAppBack().then(handled => {
         if (!handled) closeActiveAppFromBackRef.current();
       });
     });
-  }, [activeApp]);
+  }, []);
 
   // ── 浏览器返回接管 ────────────────────────────────
   // 手机浏览器从侧边滑动（或返回键）先由浏览器处理，直接退回上一页=退出应用。
@@ -4468,8 +4474,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       return <ResourceHubApp onClose={() => setActiveApp(null)} onNotice={setNotice} />;
     }
 
-    if (activeApp === "diary") {
-      return <DiaryApp onClose={() => setActiveApp(null)} onNotice={setNotice} />;
+    if (activeApp === "journal") {
+      return <JournalApp onClose={() => setActiveApp(null)} onNotice={setNotice} />;
     }
 
     if (activeApp === "xiaohongshu") {

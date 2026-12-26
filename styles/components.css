@@ -1261,6 +1261,8 @@
   text-align: center;
   color: var(--c-text-title);
   letter-spacing: 0.3px;
+  /* grid 里的 1fr 不写 min-width 会被长标题撑破，压到右侧按钮上 */
+  min-width: 0;
 }
 
 .page-header-right {
@@ -1661,6 +1663,30 @@
 .card-featured-chevron {
   color: var(--c-icon);
   flex-shrink: 0;
+}
+
+/* ── 双列卡片行：两张入口并排在同一行 ── */
+.card-grid-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.card-grid-row .card-featured {
+  gap: 8px;
+  padding: 14px 12px;
+  min-width: 0;
+}
+.card-grid-row .card-featured .card-icon {
+  width: 32px;
+  height: 32px;
+}
+.card-grid-row .card-featured .glass-icon {
+  width: 26px;
+  height: 26px;
+}
+.card-grid-row .card-featured-chevron {
+  width: 15px;
+  height: 15px;
 }
 
 /* 悬浮键（提示词 / 快捷操作）：与悬浮侧边栏一致的贴边磨砂长条 */

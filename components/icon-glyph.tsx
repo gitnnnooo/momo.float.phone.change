@@ -16,7 +16,6 @@ import {
   mdiTeddyBear,
   mdiCogOutline,
   mdiMessageProcessing,
-  mdiBookOpenPageVariant,
   mdiMusic,
   mdiHeadphones,
   mdiBookOpenVariant,
@@ -45,6 +44,7 @@ import {
   mdiHammerWrench,
   mdiGlassCocktail,
   mdiStorefrontOutline,
+  mdiNotebookOutline,
 } from "@mdi/js";
 
 type IconGlyphProps = {
@@ -56,7 +56,7 @@ const MDI_PATHS: Record<IconId, string> = {
   settings: mdiCogOutline,
   chat: mdiMessageProcessing,
   favorites: mdiBookmark,
-  diary: mdiBookOpenPageVariant,
+  journal: mdiNotebookOutline,
   music: mdiMusic,
   asmr: mdiHeadphones,
   reading: mdiBookOpenVariant,

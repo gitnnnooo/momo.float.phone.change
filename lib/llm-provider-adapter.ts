@@ -181,6 +181,7 @@ function normalizeNativeToolMessageAdjacency(messages: LlmRequestMessage[]): Llm
                 role: "user",
                 content: `[tool_result name="${message.name}"]\n${message.content}`,
                 marker: message.marker ? `${message.marker} | protocol:orphan-tool-result` : "protocol:orphan-tool-result",
+                entries: message.entries,
             });
             continue;
         }
@@ -199,6 +200,7 @@ function ensureProviderHasUserMessage(messages: LlmRequestMessage[]): LlmRequest
             role: "user",
             content: message.content,
             marker: message.marker ? `${message.marker} | protocol:user-from-system` : "protocol:user-from-system",
+            entries: message.entries,
         };
         return messages.map((item, itemIndex) => itemIndex === index ? converted : item);
     }
@@ -223,6 +225,7 @@ function splitLeadingSystemMessages(messages: LlmRequestMessage[]): { systemText
             role: "user" as const,
             content: message.content,
             marker: message.marker ? `${message.marker} | protocol:user-from-system` : "protocol:user-from-system",
+            entries: message.entries,
         }
         : message);
     return { systemText, rest };

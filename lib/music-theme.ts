@@ -1,5 +1,5 @@
 // lib/music-theme.ts — Day/Night theme management for the Music App
-// Supports "light", "dark", or "auto" (follow system).
+// 只有日间 / 夜间两种实际外观：默认夜间，且不跟随系统（旧数据里的 "auto" 一律按夜间处理）。
 // Changes broadcast via window event.
 
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
@@ -16,9 +16,10 @@ export function loadMusicThemeMode(): MusicThemeMode {
     if (typeof window === "undefined") return "dark";
     try {
         const stored = kvGet(MUSIC_THEME_KEY);
-        if (stored === "light" || stored === "dark" || stored === "auto") {
+        if (stored === "light" || stored === "dark") {
             return stored;
         }
+        // 没存过或存的是历史遗留的 "auto"：统一走夜间
         return "dark";
     } catch {
         return "dark";
@@ -35,14 +36,7 @@ export function saveMusicThemeMode(mode: MusicThemeMode): void {
     }
 }
 
-export function getSystemPreferredMusicTheme(): ResolvedMusicTheme {
-    if (typeof window === "undefined") return "dark";
-    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
 export function resolveMusicTheme(mode: MusicThemeMode): ResolvedMusicTheme {
-    if (mode === "auto") {
-        return getSystemPreferredMusicTheme();
-    }
-    return mode;
+    // 不再跟随系统：只有明确选过日间才用白色主题
+    return mode === "light" ? "light" : "dark";
 }

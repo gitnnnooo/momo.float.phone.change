@@ -21,6 +21,7 @@ const BACK_CONTROL_SELECTOR = [
   // 前缀匹配：各应用的返回键命名不一（「返回」「返回上一页」「返回主页」
   // 「返回播放器」），只认精确的「返回」会让播放页里滑动手势空转、直接退出应用
   '[aria-label^="返回"]',
+  ".mp-dismiss",
   '[aria-label="取消搜索"]',
   '[aria-label="缩小通话"]',
   '[aria-label="关闭"]',
@@ -152,7 +153,9 @@ export function installEdgeBackGesture(root: HTMLElement, onBack: () => void): (
     if (event.pointerType === "mouse" && event.button !== 0) return;
 
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest("input, textarea, select, [contenteditable='true'], [contenteditable=''], [data-no-back-swipe]")) {
+    // 只有文本类输入才让位；播放器的进度条是 input[type=range]，
+    // 全屏播放页从边缘起滑常常落在它上面，一并排除会让手势失效
+    if (target?.closest('textarea, select, [contenteditable="true"], [contenteditable=""], input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), [data-no-back-swipe]')) {
       return;
     }
 

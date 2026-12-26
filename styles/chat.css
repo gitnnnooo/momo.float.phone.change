@@ -455,6 +455,16 @@
   width: 40px;
   height: 40px;
 }
+
+/* 群名可能很长（成员名拼接）：只占一行的省略号，别压到右侧的图标按钮上 */
+.page-title-wrap > .page-title {
+  min-width: 0;
+  max-width: 100%;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .page-title:has(.chat-header-search-bar) {
   font-size: inherit;
   font-weight: normal;
@@ -3023,11 +3033,13 @@
 
 /* 标题与情绪上下排：情绪跟在名字下面 */
 .page-title-wrap {
-  display: inline-flex;
+  /* inline-flex 在 grid 里会按内容撑宽，把右侧按钮顶飞；用 flex 才能吃掉列宽 */
+  display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 1px;
   min-width: 0;
+  max-width: 100%;
 }
 
 /* ── Group chat sender name (above bubble) ── */
@@ -9438,10 +9450,15 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 1px;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
 }
 .chat-app .chat-room-wrapper[data-qingjiao] .qj-header-name {
+  display: block;
   min-width: 0;
+  /* 没有 max-width 时宽度按整段文字算，ellipsis 永远不触发，还会盖住右侧按钮 */
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

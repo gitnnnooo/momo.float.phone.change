@@ -43,7 +43,6 @@ import { CHECKPHONE_APP_SPECS, type CheckPhoneAppId } from "@/lib/checkphone-con
 import { hydrateReadingStorage, loadBooks, loadChapters, loadAnnotations } from "@/lib/reading-storage";
 import { previewReadingAnnotationPrompt, previewReadingDiscussPrompt } from "@/lib/reading-engine";
 import { previewDwellingPromptPayload, type DwellingRefreshMode } from "@/lib/dwelling-engine";
-import { loadDiaryEntries } from "@/lib/diary-entry-storage";
 import { previewDiaryEntryPromptPayload } from "@/lib/diary-entry-engine";
 import { fetchNoteWall, fetchNoteWallComments } from "@/lib/notewall-client";
 import { previewNoteWallPromptPayload, type NoteWallReplyCandidate } from "@/lib/notewall-engine";
@@ -104,7 +103,13 @@ function stringifyContent(content: UnifiedMessage["content"]): string {
 
 function splitMarkerBadges(marker?: string): string[] {
     if (!marker) return [];
-    return marker.split(" + ").map(part => part.trim()).filter(Boolean);
+    // 装配器用 " + " 连接多段来源；协议适配层（Gemini/Anthropic）会用 " | " 追加
+    // protocol:* 标记，这里一并拆开。protocol:* 只是协议转换的内部注记，不展示。
+    return marker
+        .split(/\s+\+\s+|\s+\|\s+/)
+        .map(part => part.trim())
+        .filter(Boolean)
+        .filter(part => !part.startsWith("protocol:"));
 }
 
 /** 与 llm-prompt-assembler 的 toXmlTag 保持一致，用于从合并后的消息里截取 marker 条目正文 */
@@ -689,9 +694,9 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
                 }
             } else if (extraAppId === "dwelling") {
                 result = await previewDwellingPromptPayload(extraCharacterId, dwellingMode);
-            } else if (extraAppId === "diary") {
-                const entries = loadDiaryEntries().filter(entry => entry.characterId === extraCharacterId);
-                result = await previewDiaryEntryPromptPayload(extraCharacterId, entries);
+            } else if (extraAppId === "journal") {
+                // 日记簿与旧日记历史不互通，生成时传空历史，预览保持一致
+                result = await previewDiaryEntryPromptPayload(extraCharacterId, [], { bindingAppId: "journal" });
             } else if (extraAppId === "notewall") {
                 const wall = await fetchNoteWall().catch(() => ({ notes: [] }));
                 const candidates: NoteWallReplyCandidate[] = noteWallMode === "reply"

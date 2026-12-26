@@ -65,6 +65,21 @@ export async function persistShortMemoryChanges(characterId: string): Promise<vo
   }
 }
 
+/** 按 id 删除手动导入的短期记忆（如删除日记/随笔时清理对应记忆） */
+export function deleteManualShortMemoriesByIds(characterId: string, ids: string[]): number {
+  if (!characterId || ids.length === 0) return 0;
+  const remove = new Set(ids);
+  const raw = read(MANUAL + characterId);
+  const kept = raw.filter(value => !(value && typeof value === "object" && typeof (value as NativeTimelineEntry).id === "string" && remove.has((value as NativeTimelineEntry).id)));
+  const removed = raw.length - kept.length;
+  if (removed > 0) {
+    kvSet(MANUAL + characterId, JSON.stringify(kept));
+    void persistShortMemoryChanges(characterId);
+    changed(characterId);
+  }
+  return removed;
+}
+
 export function mergeShortMemoryEntries(characterId: string, native: NativeTimelineEntry[], includeDeleted = false, after?: string): NativeTimelineEntry[] {
   const map = new Map(native.map(entry => [getNativeTimelineEntryKey(entry), entry]));
   loadManualShortMemories(characterId).forEach(entry => { if (!after || entry.timestamp > after) map.set(getNativeTimelineEntryKey(entry), entry); });

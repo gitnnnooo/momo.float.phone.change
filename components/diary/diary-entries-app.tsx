@@ -81,16 +81,25 @@ function formatEntryTime(value: string): string {
   return `${date.getFullYear()}.${String(date.getMonth() + 1).padStart(2, "0")}.${String(date.getDate()).padStart(2, "0")}`;
 }
 
-function formatEntryDay(value: string): string {
+/** 正文页顶部日期：12月25日 星期四 */
+function formatEntryDateLine(value: string): string {
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "--";
-  return String(date.getDate()).padStart(2, "0");
+  if (Number.isNaN(date.getTime())) return value || "";
+  const weekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${weekdays[date.getDay()]}`;
 }
 
 function formatEntryShortDate(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
   return `${String(date.getMonth() + 1).padStart(2, "0")}.${String(date.getDate()).padStart(2, "0")}`;
+}
+
+/** 时间轴左侧的小时:分钟 */
+function formatEntryClock(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
 function clipText(value: string, maxLength: number): string {
@@ -599,10 +608,15 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
   });
   const activeBookBusy = Boolean(activeBook && generatingCharacterIds.includes(activeBook.characterId));
   const coverVisible = !activeBook || bookView === "index" || !readerEntry;
-  const coverTitle = activeBook ? `${activeBook.characterName} 的日记` : "日记本";
+  const coverTitle = activeBook ? `${activeBook.characterName} 的日记` : "日记簿";
   const coverSubtitle = activeBook
     ? `共 ${activeBook.entries.length} 篇手写日常`
-    : "每个角色一本，点开翻阅";
+    : "MY DIARY";
+  // 顶部标题下的季节与日期（照参考图的「冬日 · 12月」，不编造天气数据）
+  const today = new Date();
+  const todayMonth = today.getMonth() + 1;
+  const seasonLabel = todayMonth === 12 || todayMonth <= 2 ? "冬日" : todayMonth <= 5 ? "春日" : todayMonth <= 8 ? "夏日" : "秋日";
+  const todayLabel = `${todayMonth}月${today.getDate()}日`;
 
   return (
     <section className={`diary-app diary-entry-app ${entryDrag ? "is-entry-dragging" : ""}`} style={diaryEntryStyle}>
@@ -673,6 +687,12 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
               <div className="diary-cover">
                 <h2 className="diary-cover-title">{coverTitle}</h2>
                 <p className="diary-cover-sub">{coverSubtitle}</p>
+                {activeBook ? null : (
+                  <div className="diary-cover-meta">
+                    <span className="diary-cover-season">{seasonLabel}</span>
+                    <span className="diary-cover-day">{todayLabel}</span>
+                  </div>
+                )}
                 <span className="diary-cover-flourish" aria-hidden="true" />
               </div>
             ) : null}
@@ -707,7 +727,7 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
                 <div ref={readerScrollRef} className="diary-reader-scroll diary-reader-scroll--paged">
                   <div className="diary-reader-page">
                     <header>
-                      <span className="diary-reader-date">{formatEntryTime(readerEntry.createdAt)}</span>
+                      <span className="diary-reader-date">{formatEntryDateLine(readerEntry.createdAt)}</span>
                       <h2>{readerEntry.title}</h2>
                     </header>
                       <div className="diary-entry-blocks">
@@ -804,6 +824,7 @@ export function DiaryEntriesApp({ onBack, onNotice, onReadingChange }: DiaryEntr
           onClick={() => generateForCharacters([activeBook.characterId])}
         >
           <WandSparkles size={18} strokeWidth={1.7} />
+          <span>记录今天</span>
         </button>
       ) : null}
 
@@ -938,7 +959,10 @@ function DiaryEntryCardContent({ entry }: { entry: DiaryEntry }) {
   const markers = getEntryMarkers(entry);
   return (
     <>
-      <span className="diary-entry-row-mark" aria-hidden="true">{formatEntryDay(entry.createdAt)}</span>
+      <span className="diary-entry-row-mark" aria-hidden="true">
+        <b className="diary-entry-row-day">{formatEntryShortDate(entry.createdAt)}</b>
+        <i className="diary-entry-row-clock">{formatEntryClock(entry.createdAt)}</i>
+      </span>
       <span className="diary-entry-row-body">
         <strong>{entry.title}</strong>
         <span className="diary-entry-card-text">{clipText(preview || entry.body, 60)}</span>
@@ -949,7 +973,6 @@ function DiaryEntryCardContent({ entry }: { entry: DiaryEntry }) {
         ) : null}
       </span>
       <span className="diary-entry-row-tail">
-        <time>{formatEntryShortDate(entry.createdAt)}</time>
         <ChevronRight size={15} strokeWidth={2} aria-hidden="true" />
       </span>
     </>

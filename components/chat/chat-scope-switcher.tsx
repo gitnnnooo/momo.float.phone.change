@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronRight, Globe2, MessageCircleMore, Plus, RotateCcw, SlidersHorizontal, UserRound } from "lucide-react";
+import { Check, ChevronRight, Flower, Globe2, MessageCircleMore, Plus, RotateCcw, SlidersHorizontal, UserRound } from "lucide-react";
 import { BottomSheet } from "@/components/ui/modal";
 import { loadUserIdentities, resolveUserIdentity } from "@/lib/settings-storage";
 import { loadCharacterWorldGroups } from "@/lib/character-world-storage";
@@ -23,7 +23,7 @@ import {
     deleteChatAltAccount,
 } from "@/lib/chat-alt-account-storage";
 
-export function ChatScopeSwitcher({ onScopeChange, children }: { onScopeChange?: (scope: ChatScopeState) => void; children?: ReactNode }) {
+export function ChatScopeSwitcher({ onScopeChange, showAllOption, children }: { onScopeChange?: (scope: ChatScopeState) => void; showAllOption?: boolean; children?: ReactNode }) {
     const hasCustomTrigger = children !== undefined;
     const [open, setOpen] = useState(false);
     const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
@@ -82,7 +82,10 @@ export function ChatScopeSwitcher({ onScopeChange, children }: { onScopeChange?:
     const worlds = allWorlds;
     const accounts = open ? loadChatAltAccounts().filter(account => !account.deletedAt) : [];
     const isFiltered = Boolean(scope.chatAccountId || scope.userIdentityId || scope.worldId);
-    const activeIdentityId = scope.userIdentityId || (open ? resolveUserIdentity()?.id : null);
+    // 提供「全部」时选中态只认显式选择的身份，不再回落到默认身份
+    const activeIdentityId = hasCustomTrigger && showAllOption
+        ? scope.userIdentityId
+        : scope.userIdentityId || (open ? resolveUserIdentity()?.id : null);
 
     return (
         <span ref={customRootRef} className={hasCustomTrigger ? "relative inline-flex min-w-0 max-w-full items-center justify-center" : "contents"}>
@@ -114,7 +117,22 @@ export function ChatScopeSwitcher({ onScopeChange, children }: { onScopeChange?:
                     className="absolute left-1/2 top-[calc(100%+7px)] z-[1500] block w-max min-w-[132px] max-w-[210px] -translate-x-1/2 rounded-[14px] border-0 bg-[var(--c-card)] p-[4px] text-left shadow-[0_6px_20px_rgba(0,0,0,0.08)]"
                 >
                     <span className="block px-[8px] pb-[3px] pt-[3px] ts-11 font-medium text-[var(--c-icon)]">切换面具</span>
-                    {identities.length === 0 ? (
+                    {showAllOption && (
+                        <button
+                            type="button"
+                            aria-label="查看全部身份"
+                            className={`flex w-full items-center gap-[6px] rounded-[10px] px-[7px] py-[5px] text-left ${!scope.userIdentityId ? "bg-[var(--c-page-body-bg)]" : ""}`}
+                            onClick={() => {
+                                update({ userIdentityId: null, worldId: null });
+                                setOpen(false);
+                            }}
+                        >
+                            <span className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-full bg-[rgba(236,220,198,0.85)] text-[#a0917b]"><Flower size={15} strokeWidth={1.6} /></span>
+                            <span className="max-w-[118px] truncate ts-12 font-medium text-[var(--c-text-title)]">全部</span>
+                            {!scope.userIdentityId && <span className="ml-auto mr-[3px] h-[6px] w-[6px] shrink-0 rounded-full bg-[var(--c-text-title)]" aria-hidden="true" />}
+                        </button>
+                    )}
+                    {identities.length === 0 && !showAllOption ? (
                         <span className="block px-[10px] py-[10px] ts-12 text-[var(--c-icon)]">暂无可切换面具</span>
                     ) : identities.map(identity => {
                         const selected = activeIdentityId === identity.id;
