@@ -26,6 +26,7 @@ import {
 } from "./settings-storage";
 import { cleanStreamText } from "./stream-preview";
 import { looksLikeLLMRefusal } from "./llm-refusal";
+import { deleteManualShortMemoriesByIds, importShortMemories, loadManualShortMemories, persistShortMemoryChanges, SHORT_MEMORY_CHANGED } from "./short-term-memory-records";
 import {
   addMailboxLetter,
   countNightLettersInMonth,
@@ -362,6 +363,38 @@ function createLetterFromGenerated(
   };
 }
 
+/** 把角色写出的信写入其短期记忆；信件被删除后由 deleteMailboxLetter / 孤儿清理移除 */
+async function writeMailboxLetterMemory(letter: MailboxLetter): Promise<void> {
+  const characterId = letter.characterId;
+  if (!characterId) return;
+  const exists = () => loadMailboxLetters().some(item => item.id === letter.id);
+  if (!exists()) return;
+  const memoryId = `mailbox_letter_${letter.id}`;
+  if (!loadManualShortMemories(characterId).some(item => item.id === memoryId)) {
+    const userName = loadUserIdentities()[0]?.name || "用户";
+    const title = letter.title.trim() || "未命名信件";
+    const body = letter.body.trim();
+    importShortMemories(characterId, [{
+      id: memoryId,
+      sourceApp: "diary",
+      sourceDetail: "diary_entry",
+      authorType: "character",
+      memoryScope: "short",
+      timestamp: letter.createdAt,
+      content: `我给${userName}写了一封信：《${title}》${body ? `\n信件内容：${body}` : ""}`,
+    }]);
+  }
+  await persistShortMemoryChanges(characterId);
+  // 写入记忆期间信件被删除：回滚刚写入的记忆
+  if (!exists()) {
+    deleteManualShortMemoriesByIds(characterId, [memoryId]);
+    return;
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(SHORT_MEMORY_CHANGED, { detail: { characterId } }));
+  }
+}
+
 /**
  * 夜间自动结算：挑出近期有互动、且本月还没到上限的角色，一次批量判断并生成信件。
  * 不修改 lastSettlementAt，由定时服务在结算尝试后统一记录。
@@ -417,6 +450,7 @@ export async function runMailboxNightSettlement(params?: { now?: Date; signal?: 
   for (const item of generated) {
     const letter = createLetterFromGenerated(item, "night", createdAt);
     addMailboxLetter(letter);
+    await writeMailboxLetterMemory(letter).catch(() => {});
     saved.push(letter);
   }
   return saved;
@@ -441,5 +475,6 @@ export async function writeMailboxLetterNow(characterId: string): Promise<Mailbo
   if (generated.length === 0) throw new Error("模型这次没有写出信来，请重试。");
   const letter = createLetterFromGenerated(generated[0], "manual", now.toISOString());
   addMailboxLetter(letter);
+  await writeMailboxLetterMemory(letter).catch(() => {});
   return letter;
 }

@@ -65,7 +65,7 @@ function normalizeTodoItems(value: unknown): DiaryEntryTodoItem[] {
     .slice(0, 10);
 }
 
-function normalizeBlocks(value: unknown, fallbackBody: string): DiaryEntryBlock[] {
+export function normalizeBlocks(value: unknown, fallbackBody: string): DiaryEntryBlock[] {
   const raw = Array.isArray(value) ? value : [];
   const blocks = raw
     .map((block): DiaryEntryBlock | null => {

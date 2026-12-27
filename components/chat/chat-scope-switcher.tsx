@@ -8,9 +8,11 @@ import { loadUserIdentities, resolveUserIdentity } from "@/lib/settings-storage"
 import { loadCharacterWorldGroups } from "@/lib/character-world-storage";
 import {
     CHAT_SCOPE_UPDATED_EVENT,
+    DEFAULT_CHAT_SCOPE,
     clearChatScope,
     getChatScopeLabel,
     loadChatScope,
+    normalizeChatScope,
     resolveBoundUserIdentityId,
     saveChatScope,
     type ChatScopeState,
@@ -23,19 +25,28 @@ import {
     deleteChatAltAccount,
 } from "@/lib/chat-alt-account-storage";
 
-export function ChatScopeSwitcher({ onScopeChange, showAllOption, children }: { onScopeChange?: (scope: ChatScopeState) => void; showAllOption?: boolean; children?: ReactNode }) {
+export function ChatScopeSwitcher({ onScopeChange, showAllOption, children, scope: controlledScope }: {
+    onScopeChange?: (scope: ChatScopeState) => void;
+    showAllOption?: boolean;
+    children?: ReactNode;
+    /** 受控模式：由调用方提供并保存 scope；不传时读写全局聊天 scope */
+    scope?: ChatScopeState;
+}) {
     const hasCustomTrigger = children !== undefined;
+    const isControlled = controlledScope !== undefined;
     const [open, setOpen] = useState(false);
     const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
     const [expanded, setExpanded] = useState<"account" | "identity" | "world" | null>(null);
-    const [scope, setScope] = useState<ChatScopeState>(() => loadChatScope());
+    const [internalScope, setInternalScope] = useState<ChatScopeState>(() => loadChatScope());
+    const scope = controlledScope ?? internalScope;
     const [creatingAccount, setCreatingAccount] = useState(false);
     const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
     const [accountDraft, setAccountDraft] = useState({ userIdentityId: "", nickname: "", gender: "", age: "", signature: "", avatarUrl: "" });
     const customRootRef = useRef<HTMLSpanElement>(null);
 
     useEffect(() => {
-        const sync = () => setScope(loadChatScope());
+        if (isControlled) return;
+        const sync = () => setInternalScope(loadChatScope());
         window.addEventListener(CHAT_SCOPE_UPDATED_EVENT, sync);
         window.addEventListener("character-worlds-updated", sync);
         window.addEventListener("user-identities-updated", sync);
@@ -46,7 +57,7 @@ export function ChatScopeSwitcher({ onScopeChange, showAllOption, children }: { 
             window.removeEventListener("user-identities-updated", sync);
             window.removeEventListener(CHAT_ALT_ACCOUNTS_UPDATED_EVENT, sync);
         };
-    }, []);
+    }, [isControlled]);
 
     useEffect(() => {
         if (!open || !hasCustomTrigger) return;
@@ -65,14 +76,15 @@ export function ChatScopeSwitcher({ onScopeChange, showAllOption, children }: { 
     }, [open, hasCustomTrigger]);
 
     const update = (patch: Partial<ChatScopeState>) => {
-        const next = saveChatScope({ ...scope, ...patch });
-        setScope(next);
+        const merged = normalizeChatScope({ ...scope, ...patch });
+        const next = isControlled ? merged : saveChatScope(merged);
+        if (!isControlled) setInternalScope(next);
         onScopeChange?.(next);
     };
 
     const reset = () => {
-        const next = clearChatScope();
-        setScope(next);
+        const next = isControlled ? { ...DEFAULT_CHAT_SCOPE } : clearChatScope();
+        if (!isControlled) setInternalScope(next);
         setExpanded(null);
         onScopeChange?.(next);
     };

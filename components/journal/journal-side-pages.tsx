@@ -8,7 +8,6 @@ import { ChevronRight, Eye, Smile } from "lucide-react";
 import { loadCharacters } from "@/lib/character-storage";
 import { loadUserIdentities } from "@/lib/settings-storage";
 import { resolveChatScopeUserIdentity } from "@/lib/chat-scope-storage";
-import { nextRunLabel } from "@/lib/journal-timer-service";
 import {
   loadMailboxSettings,
   saveMailboxSettings,
@@ -188,7 +187,31 @@ export function JournalMineView({ entries, settings, timer, onChange, onTimerCha
 }) {
   const characters = useMemo(() => loadCharacters(), []);
   const imageCount = useMemo(() => entries.filter(entry => Boolean(entry.image)).length, [entries]);
+  const maxResonanceCount = Math.max(1, characters.length);
+  const resonanceCount = Math.min(maxResonanceCount, Math.max(1, settings.resonanceCount ?? 2));
+  const [resonanceDraft, setResonanceDraft] = useState(String(resonanceCount));
   const [mailbox, setMailbox] = useState<MailboxSettings>(() => loadMailboxSettings());
+
+  useEffect(() => {
+    setResonanceDraft(String(resonanceCount));
+  }, [resonanceCount]);
+
+  const handleResonanceInput = (raw: string) => {
+    setResonanceDraft(raw);
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= maxResonanceCount && parsed !== resonanceCount) {
+      onChange({ resonanceCount: parsed });
+    }
+  };
+
+  const commitResonanceDraft = () => {
+    const parsed = Number.parseInt(resonanceDraft, 10);
+    const next = Number.isFinite(parsed)
+      ? Math.min(maxResonanceCount, Math.max(1, parsed))
+      : resonanceCount;
+    setResonanceDraft(String(next));
+    if (next !== resonanceCount) onChange({ resonanceCount: next });
+  };
 
   useEffect(() => {
     const refresh = () => setMailbox(loadMailboxSettings());
@@ -209,13 +232,6 @@ export function JournalMineView({ entries, settings, timer, onChange, onTimerCha
     const next = base.includes(id) ? base.filter(item => item !== id) : [...base, id];
     // 全选时回退成空数组，语义更清楚
     updateMailbox({ characterIds: next.length === characters.length ? [] : next });
-  };
-
-  const formatSettlementTime = (iso?: string): string => {
-    if (!iso) return "还没有";
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return "还没有";
-    return `${date.getMonth() + 1}月${date.getDate()}日 ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
   };
 
   /** 定时参与角色：空数组代表全部角色 */
@@ -306,14 +322,13 @@ export function JournalMineView({ entries, settings, timer, onChange, onTimerCha
             className="jb-count-input"
             type="number"
             min={1}
-            max={Math.max(1, characters.length)}
-            value={settings.resonanceCount ?? 2}
-            onChange={event => onChange({
-              resonanceCount: Math.min(
-                Math.max(1, characters.length),
-                Math.max(1, Number(event.target.value) || 1),
-              ),
-            })}
+            max={maxResonanceCount}
+            value={resonanceDraft}
+            onChange={event => handleResonanceInput(event.target.value)}
+            onBlur={commitResonanceDraft}
+            onKeyDown={event => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
           />
         </label>
         <label className="jb-switch-row">
@@ -408,8 +423,6 @@ export function JournalMineView({ entries, settings, timer, onChange, onTimerCha
               );
             })}
           </div>
-
-          {timer.enabled ? <p className="jb-mine-hint jb-mine-next">下次预计：{nextRunLabel()}</p> : null}
         </fieldset>
       </section>
 
@@ -474,7 +487,6 @@ export function JournalMineView({ entries, settings, timer, onChange, onTimerCha
             })}
           </div>
           <p className="jb-mine-hint">只在夜里 22:00–03:00 结算；手动「让 TA 写信」不占每月上限。</p>
-          <p className="jb-mine-hint jb-mine-next">上次夜间结算：{formatSettlementTime(mailbox.lastSettlementAt)}</p>
         </fieldset>
       </section>
     </div>

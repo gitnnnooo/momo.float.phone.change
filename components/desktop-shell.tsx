@@ -55,7 +55,7 @@ import { CoCreateApp } from "@/components/cocreate/cocreate-app";
 import { AppMarketApp } from "@/components/app-market/app-market-app";
 import { CustomAppRunner } from "@/components/app-market/custom-app-runner";
 import { hydrateKvDb, kvGet, kvSet, kvRemove, kvKeysWithPrefix } from "@/lib/kv-db";
-import { installEdgeBackGesture, isRecentSidebarTouch, requestAppBack, resolveAndTriggerBack } from "@/lib/phone-back";
+import { closeOpenMusicPlayer, installEdgeBackGesture, isRecentSidebarTouch, requestAppBack, resolveAndTriggerBack } from "@/lib/phone-back";
 import { deleteDatabase } from "@/lib/data-management/idb";
 import { hydrateStoryStorage } from "@/lib/story-storage";
 import { hydrateMomentsStorage } from "@/lib/moments-storage";
@@ -4235,6 +4235,13 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       // 侧边栏贴在屏幕边缘，拖动的横滑会被系统先识别成边缘返回。这类「假返回」
       // 直接吞掉并恢复哨兵：不计入桌面双击退出，也不关闭当前应用。
       if (isRecentSidebarTouch()) {
+        desktopBackAtRef.current = 0;
+        restoreSentinel();
+        return;
+      }
+
+      // 桌面态但全屏播放器开着（例如从桌面悬浮条/小组件打开）：返回先关播放器
+      if (!activeAppRef.current && closeOpenMusicPlayer(root)) {
         desktopBackAtRef.current = 0;
         restoreSentinel();
         return;

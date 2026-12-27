@@ -260,7 +260,7 @@ export default function MusicPlayer() {
             coverUrl: work.coverUrl,
             liked: false,
             addedAt: new Date().toISOString(),
-            streamUrl: blgoStreamUrl(code),
+            streamUrl: blgoStreamUrl(work.slug, work.section, code),
             workSection: work.section,
             workSlug: work.slug,
         };

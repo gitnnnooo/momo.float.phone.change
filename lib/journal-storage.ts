@@ -2,6 +2,8 @@
 // 全部走 kv（IndexedDB），与旧「手记」的角色日记数据互不影响。
 
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
+import type { DiaryEntryBlock } from "./diary-entry-types";
+import { normalizeBlocks } from "./diary-entry-utils";
 
 export const JOURNAL_ENTRIES_KEY = "ai_phone_journal_entries_v1";
 export const JOURNAL_SETTINGS_KEY = "ai_phone_journal_settings_v1";
@@ -39,6 +41,8 @@ export type JournalEntry = {
   /** 天气与温度（手动填写，不接外部接口） */
   weather?: string;
   temperature?: string;
+  /** 角色日记的页面结构块（段落 / 引用 / 涂改 / 待办等），旧条目可能没有 */
+  blocks?: DiaryEntryBlock[];
   /** 插图：data URL 或 /journal/xxx */
   image?: string;
   /** 标题下的英文小标题，如 a quiet night */
@@ -135,6 +139,8 @@ export type JournalPeekReaction = {
   /** 角色第一人称观后感心声 */
   text: string;
   createdAt: string;
+  /** 是否还没被 user 在某篇随笔的阅读页里看过 */
+  unread?: boolean;
 };
 
 export type JournalDailyNote = { date: string; text: string };
@@ -186,6 +192,9 @@ function sanitizeEntry(raw: unknown): JournalEntry | null {
       : undefined,
     weather: typeof item.weather === "string" ? item.weather : undefined,
     temperature: typeof item.temperature === "string" ? item.temperature : undefined,
+    blocks: Array.isArray(item.blocks) && item.blocks.length > 0
+      ? normalizeBlocks(item.blocks, typeof item.body === "string" ? item.body : "")
+      : undefined,
     image: typeof item.image === "string" && item.image ? item.image : undefined,
     subtitle: typeof item.subtitle === "string" ? item.subtitle : undefined,
     imageCaption: typeof item.imageCaption === "string" ? item.imageCaption : undefined,
@@ -331,6 +340,7 @@ function sanitizePeekReaction(raw: unknown): JournalPeekReaction | null {
     premise: typeof item.premise === "string" ? item.premise : "",
     text: typeof item.text === "string" ? item.text : "",
     createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+    unread: item.unread === true,
   };
 }
 
@@ -349,12 +359,30 @@ export function loadJournalPeekReactions(): JournalPeekReaction[] {
 
 export function upsertJournalPeekReaction(reaction: JournalPeekReaction): JournalPeekReaction[] {
   const list = loadJournalPeekReactions();
-  const next = list.some(item => item.id === reaction.id)
-    ? list.map(item => (item.id === reaction.id ? reaction : item))
-    : [reaction, ...list];
+  const existing = list.find(item => item.id === reaction.id);
+  // 新收到的共鸣默认未读；同一 id 重复保存时保留原来的已读状态
+  const nextReaction: JournalPeekReaction = {
+    ...reaction,
+    unread: reaction.unread ?? existing?.unread ?? true,
+  };
+  const next = existing
+    ? list.map(item => (item.id === reaction.id ? nextReaction : item))
+    : [nextReaction, ...list];
   writeJson(JOURNAL_PEEK_KEY, next);
   if (typeof window !== "undefined") window.dispatchEvent(new Event(JOURNAL_PEEK_UPDATED_EVENT));
   return next;
+}
+
+/** 打开某篇随笔阅读页后，把这篇随笔下所有共鸣心声标为已读 */
+export function markJournalEntryPeekRead(entryId: string): void {
+  if (!entryId) return;
+  const list = loadJournalPeekReactions();
+  if (!list.some(item => item.entryId === entryId && item.unread)) return;
+  const next = list.map(item => (
+    item.entryId === entryId && item.unread ? { ...item, unread: false } : item
+  ));
+  writeJson(JOURNAL_PEEK_KEY, next);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(JOURNAL_PEEK_UPDATED_EVENT));
 }
 
 export function deleteJournalPeekReactionsForEntry(entryId: string): void {
@@ -448,4 +476,26 @@ export function saveJournalTimer(patch: Partial<JournalTimerSettings>): JournalT
   const next = { ...loadJournalTimer(), ...patch };
   writeJson(JOURNAL_TIMER_KEY, next);
   return next;
+}
+
+/** 角色写完一篇日记后更新定时记录：间隔模式以这篇的时间重新计时，并清掉该角色旧的待写排队 */
+export function recordCharacterJournalWritten(characterId: string, at: string | Date): JournalTimerSettings {
+  const when = typeof at === "string" ? new Date(at) : at;
+  const stamp = Number.isNaN(when.getTime()) ? new Date().toISOString() : when.toISOString();
+  const day = journalDayKey(stamp);
+  const latest = loadJournalTimer();
+  const pending = { ...(latest.pendingRunAtByCharacter ?? {}) };
+  delete pending[characterId];
+  return saveJournalTimer({
+    ...latest,
+    lastRunAtByCharacter: {
+      ...latest.lastRunAtByCharacter,
+      [characterId]: stamp,
+    },
+    lastDayByCharacter: {
+      ...latest.lastDayByCharacter,
+      [characterId]: day,
+    },
+    pendingRunAtByCharacter: pending,
+  });
 }

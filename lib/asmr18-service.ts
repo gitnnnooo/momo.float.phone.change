@@ -1,6 +1,6 @@
-// ASMR18（asmr18.fans）音源：作品列表/搜索走后端路由，音频直连 CDN。
+// ASMR18（asmr18.fans）音源：作品列表/搜索走后端路由。
 // 站点是 WordPress，解析都在 /api/music/asmr18 路由里做。
-// 音频是 HLS（cdn3.cloudintech.net），分片相对路径、允许任意来源，浏览器可直接播放。
+// 音频是 HLS：地址由站点签名且只放行站点 Origin，统一走后端代理（/api/music/asmr18/stream.m3u8）。
 
 export type Asmr18Work = {
     /** 作品 slug，形如 rj01478161。 */
@@ -22,8 +22,6 @@ export type Asmr18WorkDetail = {
     streamUrl: string;
 };
 
-const CDN_ORIGIN = "https://cdn3.cloudintech.net";
-
 /** 封面走后端代理：DLsite 图床 CORS 与网络都不友好，浏览器直连显示不出来。 */
 export function asmr18CoverUrl(url: string): string {
     return `/api/music/asmr18/cover?url=${encodeURIComponent(url)}`;
@@ -34,10 +32,10 @@ export function asmr18RjCode(slug: string): string {
     return slug.trim().toUpperCase();
 }
 
-/** 播放地址规律：/file/<RJ号>/<RJ号>.m3u8。 */
-export function asmr18StreamUrl(slug: string): string {
-    const code = asmr18RjCode(slug);
-    return `${CDN_ORIGIN}/file/${code}/${code}.m3u8`;
+/** 播放地址：站点签名 CDN 只放行站点自己的 Origin，浏览器直连会 403，走同源代理。 */
+export function asmr18StreamUrl(slug: string, section = "girls"): string {
+    const params = new URLSearchParams({ slug: slug.trim().toLowerCase(), section: section || "girls" });
+    return `/api/music/asmr18/stream.m3u8?${params.toString()}`;
 }
 
 /** 站点导航上的六个分类：三个受众向 + 三个排序榜。 */
@@ -76,7 +74,7 @@ export function toAsmr18Detail(work: Asmr18Work): Asmr18WorkDetail {
         slug: work.slug,
         title: work.title,
         coverUrl: work.coverUrl,
-        streamUrl: asmr18StreamUrl(work.slug),
+        streamUrl: asmr18StreamUrl(work.slug, work.section),
     };
 }
 

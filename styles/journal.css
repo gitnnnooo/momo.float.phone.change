@@ -45,6 +45,7 @@
 /* ── 顶栏 ───────────────────────────────────────────────── */
 
 .jb-header {
+  position: relative;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -92,7 +93,9 @@
 
 .jb-avatar-wrap {
   position: absolute;
-  top: var(--page-header-safe-top, 48px);
+  /* 相对 header 底边定位，避免依赖 safe-top（桌面浏览器 vs PWA 安全区取值不同）：
+     header 底边 + 滚动区 4px + 标题上边距 4px 后是「日记簿」标题行 */
+  top: calc(100% + 1px);
   right: 14px;
   z-index: 5;
   display: inline-flex;
@@ -1525,6 +1528,11 @@
   box-shadow: none;
 }
 
+.jb-char-picker button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 /* ── 记录今天：角色多选弹窗 ─────────────────────────────── */
 
 .jb-picker {
@@ -2208,6 +2216,87 @@
 
 .jb-page-empty {
   color: var(--jb-ink-faint);
+}
+
+/* 涂改块：划掉原句，旁边补写改写后的新句 */
+.jb-page-body .jb-page-correction {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  white-space: normal;
+}
+
+.jb-page-correction del {
+  color: rgba(92, 74, 58, 0.42);
+  text-decoration: line-through;
+  text-decoration-thickness: 2px;
+}
+
+.jb-page-correction ins {
+  color: #47372a;
+  text-decoration: none;
+}
+
+/* 引用块：随手写下的一句话 */
+.jb-page-body .jb-page-quote-line {
+  margin: 0 0 13px;
+  padding-left: 12px;
+  border-left: 2px solid rgba(92, 74, 58, 0.24);
+  font-size: calc(14.5px * var(--app-text-scale, 1));
+  line-height: 2.06;
+  letter-spacing: 0.4px;
+  color: #5c4a3a;
+  white-space: pre-wrap;
+}
+
+/* 待办清单块 */
+.jb-page-body .jb-page-todo {
+  margin: 0 0 13px;
+}
+
+.jb-page-body .jb-page-todo-title {
+  margin: 0 0 8px;
+  font-weight: 600;
+  color: #5b452f;
+}
+
+.jb-page-todo ul {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.jb-page-todo li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.jb-page-todo li > span {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  margin-top: 9px;
+  border: 1.5px solid rgba(92, 74, 58, 0.45);
+  border-radius: 3px;
+}
+
+.jb-page-todo li[data-done="true"] > span {
+  background: rgba(92, 74, 58, 0.55);
+}
+
+.jb-page-body .jb-page-todo li p {
+  margin: 0;
+  flex: 1 1 auto;
+}
+
+.jb-page-todo li[data-done="true"] p {
+  color: rgba(92, 74, 58, 0.5);
+  text-decoration: line-through;
 }
 
 /* 照片：白相框内衬 + 两侧米色半透明胶带 + 图注，整体略带手贴的歪斜感 */

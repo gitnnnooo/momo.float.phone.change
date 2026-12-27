@@ -4,9 +4,15 @@
 
 import { bgSetInterval } from "./bg-timer";
 import { loadCharacters } from "./character-storage";
-import { hasCharacterWrittenToday, writeCharacterJournal } from "./journal-engine";
+import {
+  hasCharacterWrittenToday,
+  isManualJournalWriteInProgress,
+  JournalWritePreemptedError,
+  writeCharacterJournal,
+} from "./journal-engine";
 import {
   journalDayKey,
+  loadJournalEntries,
   loadJournalSettings,
   loadJournalTimer,
   saveJournalTimer,
@@ -59,13 +65,14 @@ function dueAtFor(
   characterId: string,
   now: Date,
   today: string,
+  latestEntryAt: number,
 ): number | null {
   if (settings.mode === "interval") {
-    // 间隔模式：只看上次生成时间，一天可以写多篇；多人同时到点时由排队表错峰
+    // 间隔模式：从该角色最新一篇日记（手动或定时）重新计时；多人同时到点时由排队表错峰
     const last = settings.lastRunAtByCharacter[characterId];
-    if (!last) return 0;
-    const lastTime = new Date(last).getTime();
-    if (!Number.isFinite(lastTime)) return 0;
+    const stampedAt = last ? new Date(last).getTime() : 0;
+    const lastTime = Math.max(Number.isFinite(stampedAt) ? stampedAt : 0, latestEntryAt);
+    if (lastTime <= 0) return 0;
     const intervalMs = Math.max(1, settings.intervalHours) * 60 * 60 * 1000;
     const dueAt = lastTime + intervalMs;
     return dueAt <= now.getTime() ? dueAt : null;
@@ -115,6 +122,63 @@ function stampCharacters(characterIds: string[], when: Date): void {
 
 type DueCandidate = { characterId: string; dueAt: number };
 
+/**
+ * 用户刚开启或修改定时设置时的基线：
+ * 如果按新设置今天的时间已经过了，就把角色记成「今天已处理」，
+ * 从下一次排期开始，不会因为刚设好时间就立刻补写一篇。
+ */
+export function computeJournalTimerBaseline(
+  next: JournalTimerSettings,
+  now: Date = new Date(),
+): Partial<JournalTimerSettings> {
+  if (!next.enabled) return {};
+  const targetIds = resolveTargets(next);
+  if (targetIds.length === 0) return {};
+  const today = journalDayKey(now);
+  const nowTime = now.getTime();
+  const nowIso = now.toISOString();
+  const latestEntryAt = new Map<string, number>();
+  for (const entry of loadJournalEntries()) {
+    if (entry.author !== "character" || !entry.characterId) continue;
+    const time = new Date(entry.createdAt).getTime();
+    if (!Number.isFinite(time)) continue;
+    if (time > (latestEntryAt.get(entry.characterId) ?? 0)) latestEntryAt.set(entry.characterId, time);
+  }
+
+  if (next.mode === "interval") {
+    const intervalMs = Math.max(1, next.intervalHours) * 60 * 60 * 1000;
+    const lastRun = { ...next.lastRunAtByCharacter };
+    let changed = false;
+    for (const id of targetIds) {
+      const stamped = lastRun[id] ? new Date(lastRun[id]).getTime() : 0;
+      const last = Math.max(Number.isFinite(stamped) ? stamped : 0, latestEntryAt.get(id) ?? 0);
+      if (last <= 0 || nowTime - last >= intervalMs) {
+        lastRun[id] = nowIso;
+        changed = true;
+      }
+    }
+    return changed
+      ? { lastRunAtByCharacter: lastRun, pendingRunAtByCharacter: {} }
+      : {};
+  }
+
+  const lastDay = { ...next.lastDayByCharacter };
+  const previousDayKey = journalDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  let changed = false;
+  for (const id of targetIds) {
+    if (lastDay[id] === today) continue;
+    if (lastDay[id] === undefined || lastDay[id] === previousDayKey) {
+      // 刚开启/改时间：今天时刻已过就记为今天已处理（从明天开始），
+      // 还没到点则只标记「已初始化」，等今天到点（或之后补写）时照常写
+      lastDay[id] = nowTime >= todayScheduledAt(next, id, now) ? today : previousDayKey;
+      changed = true;
+    }
+  }
+  return changed
+    ? { lastDayByCharacter: lastDay, pendingRunAtByCharacter: {} }
+    : {};
+}
+
 function pendingAt(pending: Record<string, string>, characterId: string): number | null {
   const value = pending[characterId];
   if (!value) return null;
@@ -127,18 +191,51 @@ export async function runJournalTimerCheck(): Promise<void> {
 
   const settings = loadJournalTimer();
   if (!settings.enabled) return;
+  // 用户正在手动「记录今天」：定时先让位，避免同一时间多写一篇；下一次检查再判定
+  if (isManualJournalWriteInProgress()) return;
 
   const now = new Date();
   const nowTime = now.getTime();
   const today = journalDayKey(now);
   const targets = resolveTargets(settings);
+  const latestEntryAtById = new Map<string, number>();
+  for (const entry of loadJournalEntries()) {
+    if (entry.author !== "character" || !entry.characterId) continue;
+    const time = new Date(entry.createdAt).getTime();
+    if (!Number.isFinite(time)) continue;
+    if (time > (latestEntryAtById.get(entry.characterId) ?? 0)) {
+      latestEntryAtById.set(entry.characterId, time);
+    }
+  }
 
-  // 到点的角色：daily 含错峰与补写窗口；interval 只看到点
+  // 到点的角色：daily 含错峰与补写窗口；interval 以最新日记时间重新计时
   const candidates: DueCandidate[] = [];
+  const firstTimeSkips: string[] = [];
   for (const characterId of targets) {
-    if (settings.mode === "daily" && hasCharacterWrittenToday(characterId)) continue;
-    const dueAt = dueAtFor(settings, characterId, now, today);
+    if (settings.mode === "daily") {
+      if (hasCharacterWrittenToday(characterId)) continue;
+      // 从没参与过定时（没有上次记录也没有日记）：今天时刻已过也不算「错过」，从下一次排期开始
+      const neverScheduledBefore = settings.lastDayByCharacter[characterId] === undefined
+        && (latestEntryAtById.get(characterId) ?? 0) === 0;
+      if (neverScheduledBefore && nowTime >= todayScheduledAt(settings, characterId, now)) {
+        firstTimeSkips.push(characterId);
+        continue;
+      }
+    }
+    const dueAt = dueAtFor(settings, characterId, now, today, latestEntryAtById.get(characterId) ?? 0);
     if (dueAt !== null) candidates.push({ characterId, dueAt });
+  }
+
+  // 首次到点的角色记为今天已处理，避免刚开启定时就立刻补写
+  if (firstTimeSkips.length > 0) {
+    const latestTimer = loadJournalTimer();
+    const nextLastDay = { ...latestTimer.lastDayByCharacter };
+    const nextPending = { ...(latestTimer.pendingRunAtByCharacter ?? {}) };
+    for (const id of firstTimeSkips) {
+      nextLastDay[id] = today;
+      delete nextPending[id];
+    }
+    saveJournalTimer({ lastDayByCharacter: nextLastDay, pendingRunAtByCharacter: nextPending });
   }
 
   const currentPending = settings.pendingRunAtByCharacter ?? {};
@@ -195,20 +292,28 @@ export async function runJournalTimerCheck(): Promise<void> {
   running = true;
   let createdName = "";
   let failed = false;
+  let preempted = false;
   try {
     const journalSettings = loadJournalSettings();
     try {
-      const entry = await writeCharacterJournal(chosen, journalSettings);
+      const entry = await writeCharacterJournal(chosen, journalSettings, { origin: "timer" });
       createdName = entry.characterName || "角色";
     } catch (error) {
-      failed = true;
-      console.warn("[JournalTimer] 生成失败:", chosen, error);
+      if (error instanceof JournalWritePreemptedError) {
+        // 生成期间用户手动写了日记：这次不落库、不算失败、不标记已写，留给下一次检查
+        preempted = true;
+      } else {
+        failed = true;
+        console.warn("[JournalTimer] 生成失败:", chosen, error);
+      }
     }
-    // 无论成功或失败都标记已尝试，避免失败后反复重试
-    stampCharacters([chosen], new Date());
+    // 无论成功或失败都标记已尝试，避免失败后反复重试；被手动写作让位时不算已写过
+    if (!preempted) stampCharacters([chosen], new Date());
   } finally {
     running = false;
   }
+
+  if (preempted) return;
 
   if (createdName) {
     dispatchEntriesUpdated();
@@ -250,9 +355,20 @@ export function nextRunLabel(): string {
   const settings = loadJournalTimer();
   if (!settings.enabled) return "";
   if (settings.mode === "interval") {
-    const last = Object.values(settings.lastRunAtByCharacter).sort().pop();
-    if (!last) return "很快就写";
-    const next = new Date(new Date(last).getTime() + Math.max(1, settings.intervalHours) * 3600_000);
+    const targets = new Set(resolveTargets(settings));
+    let latest = 0;
+    for (const characterId of targets) {
+      const stamp = settings.lastRunAtByCharacter[characterId];
+      const time = stamp ? new Date(stamp).getTime() : 0;
+      if (Number.isFinite(time) && time > latest) latest = time;
+    }
+    for (const entry of loadJournalEntries()) {
+      if (entry.author !== "character" || !entry.characterId || !targets.has(entry.characterId)) continue;
+      const time = new Date(entry.createdAt).getTime();
+      if (Number.isFinite(time) && time > latest) latest = time;
+    }
+    if (latest <= 0) return "很快就写";
+    const next = new Date(latest + Math.max(1, settings.intervalHours) * 3600_000);
     return `约 ${next.getMonth() + 1}月${next.getDate()}日 ${String(next.getHours()).padStart(2, "0")}:${String(next.getMinutes()).padStart(2, "0")}`;
   }
   return `每天 ${settings.dailyTime} 前后`;

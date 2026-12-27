@@ -11,6 +11,27 @@ import { getListeningPlayScope, clearListeningPlayScope, type ListeningPlayScope
 import { getListeningRoom, leaveListeningRoom } from "./listen-together";
 import { pushChatMessage } from "./chat-storage";
 import { loadAsmrSubtitle } from "./asmr-service";
+import { asmr18StreamUrl } from "./asmr18-service";
+import { blgoStreamUrl } from "./blgo-service";
+
+/** 旧版 Fans / Blgo 曲目存的是 CDN 直链（现已拒绝浏览器跨域请求），播放前换成本地代理地址。 */
+function repairFansStreamUrl(track: MusicTrack): MusicTrack {
+    const url = track.streamUrl;
+    if (!url || !url.includes("cdn3.cloudintech.net")) return track;
+    if (track.id.startsWith("asmr18_")) {
+        const slug = track.id.slice("asmr18_".length);
+        if (!slug) return track;
+        return { ...track, streamUrl: asmr18StreamUrl(slug, track.workSection || "girls") };
+    }
+    if (track.id.startsWith("blgo_")) {
+        const slug = track.workSlug || /^blgo_(\d+)_/.exec(track.id)?.[1] || "";
+        const prefix = `blgo_${slug}_`;
+        const code = slug && track.id.startsWith(prefix) ? track.id.slice(prefix.length) : "";
+        if (!slug || !code) return track;
+        return { ...track, streamUrl: blgoStreamUrl(slug, track.workSection || "asmr", code) };
+    }
+    return track;
+}
 
 /** 一起听的播放范围播完后：结束一起听并告知聊天 */
 function endListeningScope(scope: ListeningPlayScope) {
@@ -126,7 +147,7 @@ function loadPersistedQueue(scope: MusicScope = "music"): MusicTrack[] {
         const list = arr as MusicTrack[];
         // 音乐通道只放音乐：历史版本可能把 ASMR 曲目写进来过，载入时剔除
         const cleaned = scope === "music" ? list.filter(track => !isAsmrTrack(track)) : list;
-        return cleaned.slice(0, QUEUE_MAX_SIZE);
+        return cleaned.slice(0, QUEUE_MAX_SIZE).map(repairFansStreamUrl);
     } catch { return []; }
 }
 
@@ -149,7 +170,7 @@ function loadPersistedCurrentTrack(scope: MusicScope = "music"): MusicTrack | nu
         if (!parsed || typeof parsed.id !== "string") return null;
         // 音乐通道恢复的「上一首」不该是 ASMR 曲目
         if (scope === "music" && isAsmrTrack(parsed)) return null;
-        return parsed;
+        return repairFansStreamUrl(parsed);
     } catch { return null; }
 }
 
@@ -310,7 +331,9 @@ export function MusicProvider({ children }: { children: ReactNode }) {
             setCurrentTime(0);
             setDuration(0);
             const src = audio.src || "";
-            const isAsmr = src.includes("/api/music/asmr/");
+            const isAsmr = src.includes("/api/music/asmr/")
+                || src.includes("/api/music/asmr18/")
+                || src.includes("/api/music/blgo/");
             window.dispatchEvent(new CustomEvent("music-playback-failed", {
                 detail: { message: isAsmr ? "音频链接已失效，请回到 ASMR 页面重新点一次" : "音频加载失败，可能是 VIP 歌曲或版权限制" }
             }));
@@ -444,6 +467,7 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     const loadAndPlay = useCallback(async (track: MusicTrack) => {
         const audio = audioRef.current;
         if (!audio) return;
+        track = repairFansStreamUrl(track);
 
         destroyHls();
         cleanupBlobUrl();

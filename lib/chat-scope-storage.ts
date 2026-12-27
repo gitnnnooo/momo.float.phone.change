@@ -22,7 +22,7 @@ export const DEFAULT_CHAT_SCOPE: ChatScopeState = {
     chatAccountId: null,
 };
 
-function normalizeScope(value: Partial<ChatScopeState> | null | undefined): ChatScopeState {
+export function normalizeChatScope(value: Partial<ChatScopeState> | null | undefined): ChatScopeState {
     const identities = loadUserIdentities();
     const worlds = loadCharacterWorldGroups();
     const selectedAccount = typeof value?.chatAccountId === "string"
@@ -44,14 +44,14 @@ export function loadChatScope(): ChatScopeState {
     if (typeof window === "undefined") return DEFAULT_CHAT_SCOPE;
     try {
         const raw = kvGet(CHAT_SCOPE_KEY);
-        return normalizeScope(raw ? JSON.parse(raw) as Partial<ChatScopeState> : null);
+        return normalizeChatScope(raw ? JSON.parse(raw) as Partial<ChatScopeState> : null);
     } catch {
         return DEFAULT_CHAT_SCOPE;
     }
 }
 
 export function saveChatScope(scope: ChatScopeState): ChatScopeState {
-    const normalized = normalizeScope(scope);
+    const normalized = normalizeChatScope(scope);
     if (typeof window !== "undefined") {
         kvSet(CHAT_SCOPE_KEY, JSON.stringify(normalized));
         window.dispatchEvent(new CustomEvent(CHAT_SCOPE_UPDATED_EVENT, { detail: normalized }));

@@ -2,9 +2,10 @@
 // 绑定优先解析「日记簿」，未单独设置时回退到「手记」。
 
 import { loadCharacters } from "./character-storage";
+import { loadMailboxLetters } from "./mailbox-storage";
 import { getCharacterWorldGroupId } from "./character-world-storage";
 import { generateDiaryEntryForCharacter } from "./diary-entry-engine";
-import type { DiaryEntry } from "./diary-entry-types";
+import type { DiaryEntry, DiaryEntryBlock } from "./diary-entry-types";
 import { loadWorldState } from "./world-state-storage";
 import { formatWorldDateKey, resolveWorldNow } from "./world-state-clock";
 import { resolveHourlyWeather } from "./world-state-weather";
@@ -14,9 +15,11 @@ import {
 } from "./image-generation-service";
 import {
   createJournalEntry,
+  deleteJournalPeekReactionsForEntry,
   journalDayKey,
   loadJournalEntries,
   loadJournalPeekReactions,
+  recordCharacterJournalWritten,
   upsertJournalEntry,
   JOURNAL_QUOTE_TEXT,
   type JournalEntry,
@@ -28,6 +31,7 @@ import { looksLikeLLMRefusal } from "./llm-refusal";
 export type GeneratedJournalDraft = {
   title: string;
   body: string;
+  blocks?: DiaryEntryBlock[];
   mood: string;
   characterId: string;
   characterName: string;
@@ -154,6 +158,7 @@ export async function generateJournalDraft(characterId: string): Promise<Generat
   return {
     title: parsed.title || "无题",
     body: parsed.body || "",
+    blocks: parsed.blocks,
     mood: moodWord,
     moods,
     characterId,
@@ -190,12 +195,81 @@ function snapshotCharacterWeather(characterId: string, settings: JournalSettings
   return { weather: settings.weather || undefined, temperature: settings.temperature || undefined };
 }
 
+/** 定时写日记被手动写作让位时抛出的错误：不落库、不标记失败，下次检查再试 */
+export class JournalWritePreemptedError extends Error {
+  constructor() {
+    super("手动写作进行中，定时日记已让位");
+    this.name = "JournalWritePreemptedError";
+  }
+}
+
+export type JournalWriteOrigin = "manual" | "timer";
+
+/** 「记录今天」正在手动生成的手动写作计数 */
+let manualJournalWriteDepth = 0;
+/** 每次手动生成开始时自增，用来识别「生成途中用户手动写了日记」 */
+let manualJournalWriteEpoch = 0;
+
+export function beginManualJournalWrite(): void {
+  manualJournalWriteDepth += 1;
+  manualJournalWriteEpoch += 1;
+}
+
+export function endManualJournalWrite(): void {
+  manualJournalWriteDepth = Math.max(0, manualJournalWriteDepth - 1);
+}
+
+export function isManualJournalWriteInProgress(): boolean {
+  return manualJournalWriteDepth > 0;
+}
+
+/** 同一角色正在写的日记：定时与手动同时触发时复用同一次生成，避免一次写出多篇 */
+const inFlightJournalWrites = new Map<string, Promise<JournalEntry>>();
+
 /** 生成并直接写进日记簿，返回落库的条目。 */
-export async function writeCharacterJournal(
+export function writeCharacterJournal(
   characterId: string,
   settings: JournalSettings,
+  options?: { origin?: JournalWriteOrigin },
 ): Promise<JournalEntry> {
+  const origin = options?.origin ?? "manual";
+  const existing = inFlightJournalWrites.get(characterId);
+  if (existing) {
+    // 手动「记录今天」优先：若正在进行的定时写作被手动写作打断取消，就补写一篇
+    if (origin === "manual") {
+      return existing.catch(error => {
+        if (error instanceof JournalWritePreemptedError) {
+          return writeCharacterJournal(characterId, settings, options);
+        }
+        throw error;
+      });
+    }
+    return existing;
+  }
+  const task = performWriteCharacterJournal(characterId, settings, origin).finally(() => {
+    if (inFlightJournalWrites.get(characterId) === task) {
+      inFlightJournalWrites.delete(characterId);
+    }
+  });
+  inFlightJournalWrites.set(characterId, task);
+  return task;
+}
+
+async function performWriteCharacterJournal(
+  characterId: string,
+  settings: JournalSettings,
+  origin: JournalWriteOrigin,
+): Promise<JournalEntry> {
+  const epochAtStart = manualJournalWriteEpoch;
+  const ensureStillWanted = () => {
+    if (origin !== "timer") return;
+    // 定时生成期间用户手动「记录今天」：让位，不写入这篇日记
+    if (manualJournalWriteDepth > 0 || manualJournalWriteEpoch !== epochAtStart) {
+      throw new JournalWritePreemptedError();
+    }
+  };
   const draft = await generateJournalDraft(characterId);
+  ensureStillWanted();
 
   // 尝试连接生图模型（只有当日记簿设置开启了生图，且系统生图接口启用时才触发）
   let imageUrl: string | undefined = undefined;
@@ -216,10 +290,12 @@ export async function writeCharacterJournal(
   }
 
   const snapshot = snapshotCharacterWeather(characterId, settings);
+  ensureStillWanted();
   const entry = createJournalEntry({
     author: "character",
     title: draft.title,
     body: draft.body,
+    blocks: draft.blocks,
     image: imageUrl,
     imageSource: imageUrl ? "ai" : undefined,
     imageCaption: draft.imageCaption,
@@ -235,6 +311,8 @@ export async function writeCharacterJournal(
     characterName: draft.characterName,
   });
   upsertJournalEntry(entry);
+  // 手动或定时写完都算一次最新日记：间隔模式从这篇的 createdAt 重新计时
+  recordCharacterJournalWritten(characterId, entry.createdAt);
   await writeJournalDiaryMemory(entry);
   return entry;
 }
@@ -304,6 +382,11 @@ export function forgetJournalResonanceMemories(entryId: string): void {
 /** Remove orphaned journal memories whose diary/essay no longer exists. */
 export function pruneOrphanJournalMemories(): void {
   const entryIds = new Set(loadJournalEntries().map(entry => entry.id));
+  const letterIds = new Set(loadMailboxLetters().map(letter => letter.id));
+  // 随笔已删除但共鸣记录还残留（如生成期间删除）的，先清掉共鸣记录，再按孤儿清理记忆
+  for (const entryId of new Set(loadJournalPeekReactions().filter(reaction => !entryIds.has(reaction.entryId)).map(reaction => reaction.entryId))) {
+    deleteJournalPeekReactionsForEntry(entryId);
+  }
   const reactions = new Map(loadJournalPeekReactions().map(reaction => [reaction.id, reaction]));
   for (const character of loadCharacters()) {
     const toRemove: string[] = [];
@@ -313,6 +396,8 @@ export function pruneOrphanJournalMemories(): void {
       } else if (memory.id.startsWith("journal_peek_")) {
         const reaction = reactions.get(memory.id.slice("journal_peek_".length));
         if (!reaction || !entryIds.has(reaction.entryId)) toRemove.push(memory.id);
+      } else if (memory.id.startsWith("mailbox_letter_")) {
+        if (!letterIds.has(memory.id.slice("mailbox_letter_".length))) toRemove.push(memory.id);
       }
     }
     if (toRemove.length > 0) deleteManualShortMemoriesByIds(character.id, toRemove);

@@ -12,6 +12,7 @@ import {
   type JournalEntry,
   type JournalSettings,
 } from "@/lib/journal-storage";
+import { CachedImage, useCachedImageUrl } from "@/lib/use-cached-image";
 
 type ImageSource = "ai" | "upload";
 
@@ -72,6 +73,7 @@ export function JournalImageManager({ entries, settings, onBack, onRefresh }: {
   onRefresh: () => void;
 }) {
   const [filter, setFilter] = useState<ImageFilter>("all");
+  const paperBgSrc = useCachedImageUrl(settings.paperBgUrl?.trim() || DEFAULT_PAPER_BG_URL);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [cleanupMenuOpen, setCleanupMenuOpen] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
@@ -212,7 +214,7 @@ export function JournalImageManager({ entries, settings, onBack, onRefresh }: {
     <section
       className="jb-app jb-imgmgr-app"
       data-paper-bg={settings.usePaperBg ? "" : undefined}
-      style={{ "--jb-paper-bg-url": `url("${encodeURI(settings.paperBgUrl?.trim() || DEFAULT_PAPER_BG_URL)}")` } as CSSProperties}
+      style={paperBgSrc ? { "--jb-paper-bg-url": `url("${encodeURI(paperBgSrc)}")` } as CSSProperties : undefined}
     >
       <header className="jb-header jb-read-header">
         <button type="button" className="jb-icon-btn" onClick={onBack} aria-label="返回">
@@ -287,7 +289,7 @@ export function JournalImageManager({ entries, settings, onBack, onRefresh }: {
                 aria-label={`查看${SOURCE_LABELS[item.source]}图片`}
                 onClick={() => setPreviewId(item.entryId)}
               >
-                <img src={item.url} alt="" loading="lazy" />
+                <CachedImage src={item.url} alt="" loading="lazy" />
                 <span className="jb-imgmgr-cell-src">{SOURCE_LABELS[item.source]}</span>
               </button>
             ))}
@@ -304,7 +306,7 @@ export function JournalImageManager({ entries, settings, onBack, onRefresh }: {
           onClick={() => setPreviewId(null)}
         >
           <div className="jb-imgmgr-preview-card" onClick={event => event.stopPropagation()}>
-            <img src={preview.url} alt="" />
+            <CachedImage src={preview.url} alt="" />
             <div className="jb-imgmgr-preview-top">
               <div className="jb-imgmgr-preview-meta">
                 <div className="jb-imgmgr-preview-title">

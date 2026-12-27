@@ -1,6 +1,6 @@
-// BLGO18（blgo18.fans）音源：BL 音声作品列表/搜索走后端路由，音频直连 CDN。
+// BLGO18（blgo18.fans）音源：BL 音声作品列表/搜索走后端路由。
 // 站点是 WordPress，解析都在 /api/music/blgo 路由里做。
-// 音频是 HLS（cdn3.cloudintech.net），分片相对路径、允许任意来源，浏览器可直接播放。
+// 音频是 HLS：地址由站点签名且只放行站点 Origin，统一走后端代理（/api/music/blgo/stream.m3u8）。
 
 export type BlgoWork = {
     /** 作品编号（站点上的数字 id）。 */
@@ -38,17 +38,15 @@ export const BLGO_CATEGORIES: { id: BlgoCategory; label: string }[] = [
     { id: "rated", label: "高评分" },
 ];
 
-const CDN_ORIGIN = "https://cdn3.cloudintech.net";
-
 /** 封面走后端代理：DLsite 图床 CORS 与网络都不友好，浏览器直连显示不出来。 */
 export function blgoCoverUrl(url: string): string {
     return `/api/music/blgo/cover?url=${encodeURIComponent(url)}`;
 }
 
-/** 播放地址规律：/file/<编号>/<编号>.m3u8。 */
-export function blgoStreamUrl(code: string): string {
-    const value = code.trim();
-    return `${CDN_ORIGIN}/file/${value}/${value}.m3u8`;
+/** 播放地址：站点签名 CDN 只放行站点自己的 Origin，浏览器直连会 403，走同源代理。 */
+export function blgoStreamUrl(slug: string, section: string, code: string): string {
+    const params = new URLSearchParams({ slug, section: section || "asmr", code: code.trim() });
+    return `/api/music/blgo/stream.m3u8?${params.toString()}`;
 }
 
 /** 分区名，用作列表里的副标题。 */

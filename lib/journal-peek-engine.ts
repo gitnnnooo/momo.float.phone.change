@@ -5,6 +5,8 @@ import type { Character } from "./character-types";
 import { loadCharacters } from "./character-storage";
 import { sendLLMRequest } from "./chat-engine";
 import {
+  deleteJournalPeekReactionsForEntry,
+  loadJournalEntries,
   upsertJournalPeekReaction,
   type JournalEntry,
   type JournalPeekReaction,
@@ -18,7 +20,7 @@ import {
   loadUserIdentities,
   resolveBindingWithFallback,
 } from "./settings-storage";
-import { importShortMemories, loadManualShortMemories, persistShortMemoryChanges, SHORT_MEMORY_CHANGED } from "./short-term-memory-records";
+import { deleteManualShortMemoriesByIds, importShortMemories, loadManualShortMemories, persistShortMemoryChanges, SHORT_MEMORY_CHANGED } from "./short-term-memory-records";
 import { cleanStreamText } from "./stream-preview";
 import { looksLikeLLMRefusal } from "./llm-refusal";
 
@@ -188,6 +190,8 @@ export async function saveJournalPeekReaction(
   remember = true,
   options?: { entryBody?: string; identityName?: string },
 ): Promise<void> {
+  // 生成期间随笔可能已被删除：随笔不在了就不再写入共鸣记录与角色记忆
+  if (!loadJournalEntries().some(entry => entry.id === reaction.entryId)) return;
   upsertJournalPeekReaction(reaction);
   if (!remember) return;
   const memoryId = `journal_peek_${reaction.id}`;
@@ -206,6 +210,12 @@ export async function saveJournalPeekReaction(
     }]);
   }
   await persistShortMemoryChanges(reaction.characterId);
+  // 写入记忆期间随笔被删除：回滚刚写入的共鸣记录与记忆
+  if (!loadJournalEntries().some(entry => entry.id === reaction.entryId)) {
+    deleteJournalPeekReactionsForEntry(reaction.entryId);
+    deleteManualShortMemoriesByIds(reaction.characterId, [memoryId]);
+    return;
+  }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(SHORT_MEMORY_CHANGED, { detail: { characterId: reaction.characterId } }));
   }

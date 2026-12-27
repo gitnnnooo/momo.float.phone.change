@@ -29,7 +29,7 @@ import { ThermometerSimple } from "@phosphor-icons/react";
 import { ChatScopeSwitcher } from "@/components/chat/chat-scope-switcher";
 import { loadCharacters } from "@/lib/character-storage";
 import { useDiaryGenerating } from "@/lib/diary-generating-tracker";
-import { forgetJournalEntryMemories, forgetJournalResonanceMemories, generateImageForJournal, isJournalImageGenerationEnabled, pruneOrphanJournalMemories, writeCharacterJournal } from "@/lib/journal-engine";
+import { beginManualJournalWrite, endManualJournalWrite, forgetJournalEntryMemories, forgetJournalResonanceMemories, generateImageForJournal, isJournalImageGenerationEnabled, pruneOrphanJournalMemories, writeCharacterJournal } from "@/lib/journal-engine";
 import {
   JOURNAL_RESONANCE_PREMISE,
   generateJournalResonanceVoices,
@@ -37,6 +37,7 @@ import {
   saveJournalPeekReaction,
 } from "@/lib/journal-peek-engine";
 import { compressImageFile } from "@/lib/journal-image";
+import { CachedImage, useCachedImageUrl } from "@/lib/use-cached-image";
 import {
   DEFAULT_DAILY_PHOTO_URL,
   DEFAULT_JOURNAL_PHOTO_CROP,
@@ -47,6 +48,7 @@ import {
   createJournalEntry,
   createJournalPeekReactionId,
   deleteJournalEntry,
+  deleteJournalPeekReactionsForEntry,
   journalDayKey,
   loadJournalDaily,
   loadJournalEntries,
@@ -54,6 +56,7 @@ import {
   loadJournalSettings,
   loadJournalTimer,
   loadJournalUnreadIds,
+  markJournalEntryPeekRead,
   markJournalEntryRead,
   saveJournalDaily,
   saveJournalSettings,
@@ -65,11 +68,11 @@ import {
   type JournalSettings,
   type JournalTimerSettings,
 } from "@/lib/journal-storage";
-import { JOURNAL_ENTRIES_UPDATED_EVENT, JOURNAL_TIMER_UPDATED_EVENT } from "@/lib/journal-timer-service";
+import { computeJournalTimerBaseline, JOURNAL_ENTRIES_UPDATED_EVENT, JOURNAL_TIMER_UPDATED_EVENT } from "@/lib/journal-timer-service";
 import {
-  CHAT_SCOPE_UPDATED_EVENT,
+  DEFAULT_CHAT_SCOPE,
   characterMatchesChatScope,
-  loadChatScope,
+  normalizeChatScope,
   resolveChatScopeCharacterIds,
   resolveChatScopeUserIdentity,
   type ChatScopeState,
@@ -152,10 +155,14 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
   /** 已写好但还没点开阅读的角色日记 id */
   const [unreadJournalIds, setUnreadJournalIds] = useState<string[]>(() => loadJournalUnreadIds());
   const [settings, setSettings] = useState<JournalSettings>(() => loadJournalSettings());
+  // 网络图片第一次取回后缓存在本地，之后进入应用直接读本地副本，不再重复下载
+  const paperBgSrc = useCachedImageUrl(settings.paperBgUrl?.trim() || DEFAULT_PAPER_BG_URL);
+  const dailyPhotoSrc = useCachedImageUrl(settings.dailyPhotoUrl?.trim() || DEFAULT_DAILY_PHOTO_URL);
   const [timer, setTimer] = useState<JournalTimerSettings>(() => loadJournalTimer());
   /** 设置页「图片管理」子页 */
   const [imageManagerOpen, setImageManagerOpen] = useState(false);
-  const [scope, setScope] = useState<ChatScopeState>(() => loadChatScope());
+  /** 日记簿有独立的筛选状态：每次进入首页默认「全部」，不继承聊天室当前面具 */
+  const [scope, setScope] = useState<ChatScopeState>(DEFAULT_CHAT_SCOPE);
   const [view, setView] = useState<JournalView>(null);
   /** 信箱标签页：当前是否在阅读某封信（顶栏返回与标题跟随） */
   const [mailboxReader, setMailboxReader] = useState<MailboxReaderState>({ open: false });
@@ -170,7 +177,7 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
       !letter.readAt && (!allowed || allowed.has(letter.characterId))
     )).length;
   }, []);
-  const [mailboxUnreadCount, setMailboxUnreadCount] = useState(() => countMailboxUnread(loadChatScope()));
+  const [mailboxUnreadCount, setMailboxUnreadCount] = useState(() => countMailboxUnread(DEFAULT_CHAT_SCOPE));
   useEffect(() => {
     const refresh = () => setMailboxUnreadCount(countMailboxUnread(scope));
     refresh();
@@ -179,6 +186,8 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
   }, [countMailboxUnread, scope]);
   const [daily, setDaily] = useState<string>(() => loadJournalDaily(journalDayKey()) || DEFAULT_DAILY_NOTE);
   const [generating, setGenerating] = useState(false);
+  const trackedGeneratingIds = useDiaryGenerating();
+  const writerBusy = generating || trackedGeneratingIds.length > 0;
   // 「日记」页按角色筛选：null 表示全部
   const [authorFilter, setAuthorFilter] = useState<string | null>(null);
   const [reactions, setReactions] = useState<JournalPeekReaction[]>(() => loadJournalPeekReactions());
@@ -295,6 +304,15 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
     return () => window.removeEventListener(JOURNAL_PEEK_UPDATED_EVENT, refresh);
   }, []);
 
+  // 正在阅读自己的随笔时，把这篇随笔下的共鸣心声都视为已查看
+  const readingSelfEntryId = view?.type === "read" ? view.id : null;
+  useEffect(() => {
+    if (!readingSelfEntryId) return;
+    const entry = entries.find(item => item.id === readingSelfEntryId);
+    if (entry?.author !== "self") return;
+    markJournalEntryPeekRead(readingSelfEntryId);
+  }, [readingSelfEntryId, entries, reactions]);
+
   // 启动时清理孤儿记忆：日记/随笔、共鸣记录已删除但短期记忆还残留的
   useEffect(() => {
     pruneOrphanJournalMemories();
@@ -324,14 +342,12 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entries, scope, settings.weather, weatherTick]);
 
-  // 用户身份 / 世界观切换 → 同步首页展示的角色世界
+  // 用户身份 / 世界观变动 → 校正日记簿筛选状态（不跟随聊天室 scope 变化）
   useEffect(() => {
-    const sync = () => setScope(loadChatScope());
-    window.addEventListener(CHAT_SCOPE_UPDATED_EVENT, sync);
+    const sync = () => setScope(current => normalizeChatScope(current));
     window.addEventListener("character-worlds-updated", sync);
     window.addEventListener("user-identities-updated", sync);
     return () => {
-      window.removeEventListener(CHAT_SCOPE_UPDATED_EVENT, sync);
       window.removeEventListener("character-worlds-updated", sync);
       window.removeEventListener("user-identities-updated", sync);
     };
@@ -339,7 +355,9 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
 
   /** 定时设置变化：落库并通知服务立即判定一次 */
   const handleTimerChange = useCallback((patch: Partial<JournalTimerSettings>) => {
-    const next = saveJournalTimer(patch);
+    // 刚开启/调整时间时写基线：如果按新设置今天的时间已经过了，从下一次排期开始，不立刻补写
+    const baseline = computeJournalTimerBaseline({ ...loadJournalTimer(), ...patch });
+    const next = saveJournalTimer({ ...patch, ...baseline });
     setTimer(next);
     window.dispatchEvent(new CustomEvent(JOURNAL_TIMER_UPDATED_EVENT));
     return next;
@@ -435,6 +453,9 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
         characterIds: picked.map(character => character.id),
         userName: identityName,
       });
+      // 生成期间随笔被删了：丢弃这次心声，不写共鸣也不写记忆
+      const entryStillExists = () => loadJournalEntries().some(item => item.id === entry.id);
+      if (!entryStillExists()) return;
       for (const voice of voices) {
         await saveJournalPeekReaction({
           id: createJournalPeekReactionId(),
@@ -446,6 +467,7 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
           text: voice.text,
           createdAt: new Date().toISOString(),
         }, currentSettings.resonanceRemember, { entryBody: entry.body, identityName });
+        if (!entryStillExists()) return;
         names.push(voice.characterName);
       }
     } catch (error) {
@@ -540,21 +562,26 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
   const handleDelete = useCallback((id: string) => {
     const target = entries.find(item => item.id === id);
     forgetJournalEntryMemories(id, target?.characterId);
+    deleteJournalPeekReactionsForEntry(id);
     deleteJournalEntry(id);
     setEntries(loadJournalEntries());
+    setReactions(loadJournalPeekReactions());
     setView(null);
     onNotice?.("这篇日记已删除");
   }, [entries, onNotice]);
 
   /** 「日记」页的记录今天：选一个或多个角色，串行各写一篇 */
   const handleGenerateMany = useCallback(async (characterIds: string[]) => {
-    if (characterIds.length === 0) return;
+    const ids = Array.from(new Set(characterIds.filter(Boolean)));
+    if (ids.length === 0) return;
     setGenerating(true);
+    // 标记为手动写作：定时写日记在此期间让位，不会同一时间再冒出另一篇
+    beginManualJournalWrite();
     const names: string[] = [];
     let failed = 0;
     let firstError = "";
     try {
-      for (const characterId of characterIds) {
+      for (const characterId of ids) {
         try {
           const entry = await writeCharacterJournal(characterId, settings);
           names.push(entry.characterName || "角色");
@@ -573,6 +600,7 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
         onNotice?.(firstError || "生成失败，请稍后再试");
       }
     } finally {
+      endManualJournalWrite();
       setGenerating(false);
     }
   }, [onNotice, settings]);
@@ -626,7 +654,9 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
     );
   }
 
-  const activeIdentity = resolveChatScopeUserIdentity();
+  const activeIdentity = scope.userIdentityId
+    ? loadUserIdentities().find(item => item.id === scope.userIdentityId) ?? null
+    : null;
   // 「全部」状态：未选择任何身份/世界，头像显示小花
   const showAllScope = !scope.userIdentityId && !scope.worldId;
 
@@ -640,6 +670,19 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
     (count, entry) => count + (unreadJournalSet.has(entry.id) ? 1 : 0),
     0,
   );
+  // 自己随笔收到的未读共鸣数（跟随当前身份/世界筛选）
+  const unreadResonanceCount = (() => {
+    if (reactions.length === 0) return 0;
+    const selfEntryIds = new Set(
+      entries
+        .filter(item => item.author === "self" && selfEntryMatchesChatScope(item, scope))
+        .map(item => item.id),
+    );
+    return reactions.reduce(
+      (count, reaction) => count + (reaction.unread === true && selfEntryIds.has(reaction.entryId) ? 1 : 0),
+      0,
+    );
+  })();
 
   return (
     <section
@@ -647,7 +690,7 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
       className="jb-app"
       data-paper-bg={settings.usePaperBg ? "" : undefined}
       style={{
-        "--jb-paper-bg-url": `url("${encodeURI(settings.paperBgUrl?.trim() || DEFAULT_PAPER_BG_URL)}")`,
+        ...(paperBgSrc ? { "--jb-paper-bg-url": `url("${encodeURI(paperBgSrc)}")` } : {}),
         "--jb-paper-bg-position": `${(settings.paperBgCrop ?? DEFAULT_JOURNAL_PHOTO_CROP).x}% ${(settings.paperBgCrop ?? DEFAULT_JOURNAL_PHOTO_CROP).y}%`,
         "--jb-paper-bg-scale": settings.paperBgCrop?.zoom ?? 1,
       } as CSSProperties}
@@ -669,12 +712,12 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
         </button>
         {tab === "home" ? (
           <div className="jb-avatar-wrap">
-            <ChatScopeSwitcher showAllOption>
+            <ChatScopeSwitcher showAllOption scope={scope} onScopeChange={setScope}>
               <span className="jb-avatar" title={showAllScope ? "查看全部身份 · 切换身份" : activeIdentity ? `${activeIdentity.name} · 切换身份` : "切换用户身份"}>
                 {showAllScope ? (
                   <Flower size={22} strokeWidth={1.5} aria-hidden="true" />
                 ) : activeIdentity?.avatarUrl ? (
-                  <img src={activeIdentity.avatarUrl} alt="" />
+                  <CachedImage src={activeIdentity.avatarUrl} alt="" />
                 ) : (
                   <UserRound size={18} strokeWidth={1.7} aria-hidden="true" />
                 )}
@@ -768,10 +811,10 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
           type="button"
           className="jb-compose"
           onClick={() => { setPicked([]); setPickerOpen(true); }}
-          disabled={generating}
+          disabled={writerBusy}
         >
           <Plus size={16} strokeWidth={2} aria-hidden="true" />
-          <span>{generating ? "正在写…" : "记录今天"}</span>
+          <span>{writerBusy ? "正在写…" : "记录今天"}</span>
         </button>
       ) : tab === "essays" ? (
         <button
@@ -786,14 +829,19 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
 
       {pickerOpen ? (
         <CharacterPicker
+          busyIds={trackedGeneratingIds}
           onClose={() => setPickerOpen(false)}
           picked={picked}
           onToggle={id => setPicked(current => (
             current.includes(id) ? current.filter(item => item !== id) : [...current, id]
           ))}
           onConfirm={() => {
-            const ids = picked;
+            const ids = picked.filter(id => !trackedGeneratingIds.includes(id));
             setPickerOpen(false);
+            if (ids.length === 0) {
+              onNotice?.("选中的角色正在写日记，等 TA 写完再试");
+              return;
+            }
             void handleGenerateMany(ids);
           }}
         />
@@ -818,7 +866,7 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
               title="拖动图片选择展示区域"
             >
               <img
-                src={settings.dailyPhotoUrl?.trim() || DEFAULT_DAILY_PHOTO_URL}
+                src={dailyPhotoSrc}
                 alt=""
                 draggable={false}
                 style={photoCropStyle(photoCrop)}
@@ -926,7 +974,7 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
               title="拖动图片选择展示区域"
             >
               <img
-                src={settings.paperBgUrl?.trim() || DEFAULT_PAPER_BG_URL}
+                src={paperBgSrc}
                 alt=""
                 draggable={false}
                 style={photoCropStyle(bgCrop)}
@@ -1031,7 +1079,14 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
           <span>日记</span>
         </button>
         <button type="button" data-active={tab === "essays" ? "" : undefined} onClick={() => setTab("essays")}>
-          <PenLine size={20} strokeWidth={1.7} aria-hidden="true" />
+          <span className="jb-tab-icon">
+            <PenLine size={20} strokeWidth={1.7} aria-hidden="true" />
+            {unreadResonanceCount > 0 ? (
+              <span className="jb-tab-badge" aria-label={`${unreadResonanceCount} 条未读共鸣`}>
+                {unreadResonanceCount > 9 ? "9+" : unreadResonanceCount}
+              </span>
+            ) : null}
+          </span>
           <span>随笔</span>
         </button>
         <button type="button" data-active={tab === "mailbox" ? "" : undefined} onClick={() => setTab("mailbox")}>
@@ -1070,6 +1125,7 @@ function HomeView({ entries, scope, settings, daily, onDailyChange, onEditPhoto,
   unreadIds?: Set<string>;
 }) {
   const today = useMemo(() => new Date(), []);
+  const dailyPhotoSrc = useCachedImageUrl(settings.dailyPhotoUrl?.trim() || DEFAULT_DAILY_PHOTO_URL);
   // 今日随笔卡片：只看当前身份/世界下 user 最新一篇随笔（entries 已按创建时间倒序），否则展示默认小记
   const latestSelfEntry = useMemo(
     () => entries.find(entry => entry.author === "self" && selfEntryMatchesChatScope(entry, scope)),
@@ -1251,7 +1307,7 @@ function HomeView({ entries, scope, settings, daily, onDailyChange, onEditPhoto,
               <span className="jb-daily-photo-frame">
                 <img
                   className="jb-daily-photo"
-                  src={settings.dailyPhotoUrl?.trim() || DEFAULT_DAILY_PHOTO_URL}
+                  src={dailyPhotoSrc}
                   alt=""
                   style={photoCropStyle(settings.dailyPhotoCrop ?? DEFAULT_JOURNAL_PHOTO_CROP)}
                 />
@@ -1365,14 +1421,17 @@ function ListView({ entries, authorFilter, onFilterChange, onOpenEntry, scrollRe
 
 /* ── 「日记」页记录今天：选角色（可多选）立即写 ─────────────────── */
 
-function CharacterPicker({ picked, onToggle, onConfirm, onClose }: {
+function CharacterPicker({ picked, busyIds, onToggle, onConfirm, onClose }: {
   picked: string[];
+  busyIds: string[];
   onToggle: (id: string) => void;
   onConfirm: () => void;
   onClose: () => void;
 }) {
   const characters = useMemo(() => loadCharacters(), []);
-  const allPicked = characters.length > 0 && picked.length === characters.length;
+  const busySet = useMemo(() => new Set(busyIds), [busyIds]);
+  const selectable = characters.filter(character => !busySet.has(character.id));
+  const allPicked = selectable.length > 0 && selectable.every(character => picked.includes(character.id));
 
   return (
     <div
@@ -1390,26 +1449,30 @@ function CharacterPicker({ picked, onToggle, onConfirm, onClose }: {
         ) : (
           <>
             <div className="jb-char-picker jb-picker-list">
-              {characters.map(character => (
-                <button
-                  key={character.id}
-                  type="button"
-                  data-active={picked.includes(character.id) ? "" : undefined}
-                  onClick={() => onToggle(character.id)}
-                >
-                  {character.name}
-                </button>
-              ))}
+              {characters.map(character => {
+                const busy = busySet.has(character.id);
+                return (
+                  <button
+                    key={character.id}
+                    type="button"
+                    disabled={busy}
+                    data-active={picked.includes(character.id) ? "" : undefined}
+                    onClick={() => onToggle(character.id)}
+                  >
+                    {character.name}{busy ? " · 正在写" : ""}
+                  </button>
+                );
+              })}
             </div>
             <button
               type="button"
               className="jb-picker-all"
               onClick={() => {
-                // 全选 / 全不选
+                // 全选 / 全不选（正在写的角色不可选）
                 if (allPicked) {
-                  characters.forEach(character => { if (picked.includes(character.id)) onToggle(character.id); });
+                  selectable.forEach(character => { if (picked.includes(character.id)) onToggle(character.id); });
                 } else {
-                  characters.forEach(character => { if (!picked.includes(character.id)) onToggle(character.id); });
+                  selectable.forEach(character => { if (!picked.includes(character.id)) onToggle(character.id); });
                 }
               }}
             >
@@ -1419,8 +1482,16 @@ function CharacterPicker({ picked, onToggle, onConfirm, onClose }: {
         )}
         <div className="jb-modal-actions">
           <button type="button" onClick={onClose}>取消</button>
-          <button type="button" className="jb-picker-go" disabled={picked.length === 0} onClick={onConfirm}>
-            {picked.length > 0 ? `让 ${picked.length} 个角色写` : "开始写"}
+          <button
+            type="button"
+            className="jb-picker-go"
+            disabled={picked.filter(id => !busySet.has(id)).length === 0}
+            onClick={onConfirm}
+          >
+            {(() => {
+              const count = picked.filter(id => !busySet.has(id)).length;
+              return count > 0 ? `让 ${count} 个角色写` : "开始写";
+            })()}
           </button>
         </div>
       </div>

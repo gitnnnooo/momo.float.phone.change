@@ -102,6 +102,22 @@ function dismissVisibleModal(): boolean {
 }
 
 /**
+ * 全屏播放器盖在应用/桌面之上，但 DOM 顺序排在应用面板之前，
+ * 若直接按整页 DOM 找返回控件会误点到下面应用自己的返回键（应用退回桌面、播放器却还开着）。
+ * 因此先只在播放器内部找它自己的返回控件（含评论/收藏夹等子页的「返回播放器」）。
+ * @returns true 表示已点击播放器内的返回控件（播放器已消费本次返回）
+ */
+export function closeOpenMusicPlayer(root: HTMLElement): boolean {
+  const player = findLastVisible(root, ".music-player");
+  if (!player) return false;
+  const dismiss = findLastVisible(player, '[aria-label^="返回"]')
+    ?? findLastVisible(player, ".mp-dismiss:not(.mp-top-share)");
+  if (!dismiss) return false;
+  dismiss.click();
+  return true;
+}
+
+/**
  * 执行一次「返回上一级」。
  * @param root 手机外壳根节点（.phone-shell）
  * @returns true 表示已消费（弹层已关 / 已触发返回控件）；false 表示需要退回桌面
@@ -109,6 +125,12 @@ function dismissVisibleModal(): boolean {
 export function resolveAndTriggerBack(root: HTMLElement): boolean {
   if (typeof document === "undefined") return false;
   if (dismissVisibleModal()) return true;
+  // 全屏播放器优先于下面应用的返回键
+  if (closeOpenMusicPlayer(root)) return true;
+  if (findLastVisible(root, ".music-player")) {
+    // 播放器开着但内部没有可点的返回控件时，也不要把返回落到下面被盖住的应用
+    return true;
+  }
 
   const control = findLastVisible(root, BACK_CONTROL_SELECTOR);
   if (control) {

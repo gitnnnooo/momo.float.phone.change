@@ -2,6 +2,7 @@
 // 全部走 kv（IndexedDB），与日记簿的日记/随笔数据互不影响。
 
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
+import { deleteManualShortMemoriesByIds } from "./short-term-memory-records";
 
 export const MAILBOX_LETTERS_KEY = "ai_phone_mailbox_letters_v1";
 export const MAILBOX_SETTINGS_KEY = "ai_phone_mailbox_settings_v1";
@@ -178,9 +179,13 @@ export function updateMailboxLetter(id: string, patch: Partial<MailboxLetter>): 
 }
 
 export function deleteMailboxLetter(id: string): MailboxLetter[] {
-  const next = loadMailboxLetters().filter(item => item.id !== id);
+  const letters = loadMailboxLetters();
+  const target = letters.find(item => item.id === id);
+  const next = letters.filter(item => item.id !== id);
   saveMailboxLetters(next);
   notifyLettersUpdated();
+  // 信件删除后，同时清掉角色短期记忆里为这封信写入的内容
+  if (target?.characterId) deleteManualShortMemoriesByIds(target.characterId, [`mailbox_letter_${id}`]);
   return next;
 }
 

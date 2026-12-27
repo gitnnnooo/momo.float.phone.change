@@ -14,6 +14,7 @@ import { formatWorldDateKey, resolveWorldNow } from "@/lib/world-state-clock";
 import { refreshWorldWeather, resolveHourlyWeather } from "@/lib/world-state-weather";
 import { CITY_WEATHER_UPDATED_EVENT } from "@/lib/world-weather-city-store";
 import { compressImageFile } from "@/lib/journal-image";
+import { CachedImage, useCachedImageUrl } from "@/lib/use-cached-image";
 import { loadManualShortMemories } from "@/lib/short-term-memory-records";
 import { DEFAULT_PAPER_BG_URL, JOURNAL_MOOD_PRESETS, JOURNAL_QUOTE_TEXT, loadJournalEntries, upsertJournalEntry, type JournalEntry, type JournalPeekReaction, type JournalSettings } from "@/lib/journal-storage";
 
@@ -76,6 +77,9 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
   const [confirmingSettle, setConfirmingSettle] = useState(false);
   const [confirmingResonate, setConfirmingResonate] = useState(false);
   const [currentImage, setCurrentImage] = useState<string | undefined>(entry.image);
+  // 网络图片走本地缓存：第一次下载后就不再重复请求
+  const paperBgSrc = useCachedImageUrl(settings.paperBgUrl?.trim() || DEFAULT_PAPER_BG_URL);
+  const displayImage = useCachedImageUrl(currentImage);
   const [generatingImg, setGeneratingImg] = useState(false);
   const [imgError, setImgError] = useState("");
   const [showPrompt, setShowPrompt] = useState(false);
@@ -86,6 +90,8 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
   }, [entry.image]);
 
   const paragraphs = entry.body.split(/\n+/).map(line => line.trim()).filter(Boolean);
+  // 角色日记按结构块渲染（涂改块保留划掉的原句）；图片块由下方配图区展示
+  const bodyBlocks = (entry.blocks ?? []).filter(block => block.type !== "image");
   const created = new Date(entry.createdAt);
   const stampDay = Number.isNaN(created.getTime())
     ? "--.--"
@@ -161,7 +167,7 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
     <section
       className="jb-app jb-read-app"
       data-paper-bg={settings.usePaperBg ? "" : undefined}
-      style={{ "--jb-paper-bg-url": `url("${encodeURI(settings.paperBgUrl?.trim() || DEFAULT_PAPER_BG_URL)}")` } as CSSProperties}
+      style={paperBgSrc ? { "--jb-paper-bg-url": `url("${encodeURI(paperBgSrc)}")` } as CSSProperties : undefined}
     >
       <header className="jb-header jb-read-header">
         <button type="button" className="jb-icon-btn" onClick={onBack} aria-label="返回">
@@ -244,7 +250,36 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
           </div>
 
           <div className="jb-page-body">
-            {paragraphs.length > 0
+            {bodyBlocks.length > 0 ? bodyBlocks.map((block, index2) => {
+              if (block.type === "correction") {
+                return (
+                  <p key={`${index2}-${block.text.slice(0, 6)}`} className="jb-page-correction">
+                    <del>{block.text}</del>
+                    {block.replacement ? <ins>{block.replacement}</ins> : null}
+                  </p>
+                );
+              }
+              if (block.type === "quote") {
+                return <blockquote key={`${index2}-${block.text.slice(0, 6)}`} className="jb-page-quote-line">{block.text}</blockquote>;
+              }
+              if (block.type === "todo") {
+                return (
+                  <div key={`${index2}-${block.title ?? ""}`} className="jb-page-todo">
+                    {block.title ? <p className="jb-page-todo-title">{block.title}</p> : null}
+                    <ul>
+                      {block.items.map((item, itemIndex) => (
+                        <li key={`${itemIndex}-${item.text.slice(0, 6)}`} data-done={item.done ? "true" : "false"}>
+                          <span aria-hidden="true" />
+                          <p>{item.text}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              }
+              if (block.type !== "paragraph") return null;
+              return <p key={`${index2}-${block.text.slice(0, 6)}`}>{block.text}</p>;
+            }) : paragraphs.length > 0
               ? paragraphs.map((line, index2) => <p key={`${index2}-${line.slice(0, 6)}`}>{line}</p>)
               : <p className="jb-page-empty">这一篇还没有内容。</p>}
           </div>
@@ -253,7 +288,7 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
             <>
               <figure className="jb-page-photo">
                 <div className="jb-page-photo-frame">
-                  <img src={currentImage} alt="" />
+                  <img src={displayImage} alt="" />
                   {/* 角色日记配图：查看提示词 / 重新生成 叠在图片底部 */}
                   {entry.author === "character" ? (
                     <div className="jb-photo-tools jb-photo-tools--on-photo">
@@ -512,6 +547,9 @@ export function JournalWriteView({ entry, settings, onCancel, onSave, onAddMood 
   const [customMoodOpen, setCustomMoodOpen] = useState(false);
   const [customMood, setCustomMood] = useState("");
   const [image, setImage] = useState(entry?.image ?? "");
+  // 网络图片走本地缓存：第一次下载后就不再重复请求
+  const paperBgSrc = useCachedImageUrl(settings.paperBgUrl?.trim() || DEFAULT_PAPER_BG_URL);
+  const displayImage = useCachedImageUrl(image);
   const [imageSource, setImageSource] = useState<"ai" | "upload" | undefined>(entry?.imageSource);
   const [imagePrompt, setImagePrompt] = useState(entry?.imagePrompt ?? "");
   // 点「文字生图」后把照片位变成画面描述编辑框
@@ -670,7 +708,7 @@ export function JournalWriteView({ entry, settings, onCancel, onSave, onAddMood 
     <section
       className="jb-app jb-write-app"
       data-paper-bg={settings.usePaperBg ? "" : undefined}
-      style={{ "--jb-paper-bg-url": `url("${encodeURI(settings.paperBgUrl?.trim() || DEFAULT_PAPER_BG_URL)}")` } as CSSProperties}
+      style={paperBgSrc ? { "--jb-paper-bg-url": `url("${encodeURI(paperBgSrc)}")` } as CSSProperties : undefined}
     >
       <header className="jb-header jb-read-header">
         <button type="button" className="jb-icon-btn" onClick={onCancel} aria-label="返回">
@@ -727,7 +765,7 @@ export function JournalWriteView({ entry, settings, onCancel, onSave, onAddMood 
           {image ? (
             <figure className="jb-page-photo jb-write-photo">
               <div className="jb-page-photo-frame">
-                <img src={image} alt="" />
+                <img src={displayImage} alt="" />
               </div>
               <button
                 type="button"
@@ -861,7 +899,7 @@ export function JournalWriteView({ entry, settings, onCancel, onSave, onAddMood 
                       }}
                     >
                       {identity.avatarUrl ? (
-                        <img src={identity.avatarUrl} alt="" />
+                        <CachedImage src={identity.avatarUrl} alt="" />
                       ) : (
                         <span className="jb-identity-avatar"><UserRound size={12} aria-hidden="true" /></span>
                       )}
