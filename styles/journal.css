@@ -27,7 +27,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  background-image: var(--jb-paper-bg-url, url("https://i.ibb.co/ZpsdCtFS/QQ-20261226080936.jpg"));
+  background-image: var(--jb-paper-bg-url, url("/journal/paper-bg.png"));
   background-size: cover;
   background-position: var(--jb-paper-bg-position, center top);
   transform: scale(var(--jb-paper-bg-scale, 1));
