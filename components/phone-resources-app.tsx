@@ -1,18 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Brain, Filter, HeartPulse, Map, MoreHorizontal, Sparkles, Trash2 } from "lucide-react";
+import { Brain, CloudSun, Filter, HeartPulse, Map, MoreHorizontal, Sparkles, Trash2 } from "lucide-react";
 import { MemoryBankPage } from "./memory/memory-bank-page";
 import { VnAssetPage } from "./vn/vn-asset-page";
+import { WeatherResourcePage } from "./weather/weather-resource-page";
 import { loadCharacters } from "@/lib/character-storage";
 import { PageShell } from "./ui/page-shell";
 import { FeaturedCard, type FeaturedCardItem } from "./ui/card-grid";
 import { BINDING_ACCENTS, CONTENT_APP_ACCENTS } from "@/lib/ui-accent-colors";
 
-export type ResourceSubPage = "main" | "memory" | "vn_assets";
+export type ResourceSubPage = "main" | "memory" | "vn_assets" | "weather";
 type MemoryView = "list" | "detail" | "settings";
-/** 资源库里的条目：前两项是独立 App（交给桌面壳打开），后两项是本应用内的子页。 */
-type ResourceTarget = "world_state" | "emotion" | "memory" | "vn_assets";
+/** 资源库里的条目：前两项是独立 App（交给桌面壳打开），其余是本应用内的子页。 */
+type ResourceTarget = "world_state" | "emotion" | "weather" | "memory" | "vn_assets";
 
 const RESOURCE_MENU: (Omit<FeaturedCardItem, "onClick"> & { target: ResourceTarget })[] = [
     {
@@ -23,6 +24,14 @@ const RESOURCE_MENU: (Omit<FeaturedCardItem, "onClick"> & { target: ResourceTarg
         iconColor: "var(--c-icon-blue)",
         glassIcon: "world-state",
         target: "world_state",
+    },
+    {
+        id: "weather",
+        icon: CloudSun,
+        label: "天气",
+        desc: "现实城市天气与角色绑定",
+        iconColor: "var(--c-icon-amber)",
+        target: "weather",
     },
     {
         id: "emotion",
@@ -131,7 +140,8 @@ export function PhoneResourcesApp({
                 : memoryView === "detail" ? (memoryCharName || "记忆详情")
                     : "记忆库")
             : currentPage === "vn_assets" ? "漫卷资源"
-                : "资源库";
+                : currentPage === "weather" ? "天气"
+                    : "资源库";
 
     const showSettingsIcon = currentPage === "memory" && memoryView !== "settings";
     const showMemoryFilterIcon = currentPage === "memory" && memoryView === "detail" && memoryFilterState.visible && !memoryFilterState.bulkSelecting;
@@ -216,6 +226,10 @@ export function PhoneResourcesApp({
 
                 {currentPage === "vn_assets" && (
                     <VnAssetPage onNotice={onNotice} />
+                )}
+
+                {currentPage === "weather" && (
+                    <WeatherResourcePage onNotice={onNotice} />
                 )}
 
                 {currentPage === "memory" && (

@@ -37,7 +37,6 @@ import {
     appendEmptyGenerateGuardMessage,
     applyCustomPromptProfileToPreset,
     stripOnlineThinkingTag,
-    stripPresetTexts,
     type ChatCompletionCallbacks,
     type NativeChatToolBundle,
 } from "./chat-engine";
@@ -58,7 +57,6 @@ import {
     loadRegexes,
 } from "./settings-storage";
 import { resolveChatAccountUserIdentity } from "./chat-scope-storage";
-import { buildChineseThinkingPrompt, resolveChineseThinkingPrompt, withChineseThinkingPrompt } from "./chinese-thinking-prompt";
 import {
     assembleGroupPromptPayload,
     formatRichMediaForHistory,
@@ -339,11 +337,6 @@ async function buildGroupChatPromptMessages(
         ? [...baseAppTags, "spectator"]
         : baseAppTags;
     const isOfflineMode = activeAppTags.includes("offline");
-    const chineseThinking = resolveChineseThinkingPrompt(session, loadChatAppSettings());
-    const chineseThinkingEnabled = chineseThinking.enabled && !isOfflineMode && !promptProfile
-        && activeAppTags.includes("group_chat");
-    preset = withChineseThinkingPrompt(preset, chineseThinkingEnabled);
-
     const memConfig = loadMemoryConfig();
     const allWorldBooks = loadWorldBooks();
 
@@ -464,6 +457,7 @@ async function buildGroupChatPromptMessages(
         : worldGroup
             ? buildWorldStateBrief({
                 groupId: worldGroup.id,
+                members: members.map(member => ({ characterId: member.character.id, name: member.character.name })),
                 scene: resolveWorldBriefScene({
                     offline: isOfflineMode,
                     isGroup: true,
@@ -548,7 +542,7 @@ async function buildGroupChatPromptMessages(
         statusRegionComposition: resolveStatusRegionComposition(statusRegionCfg),
         statusRegionFullExample: resolveStatusRegionFullExample(statusRegionCfg),
         offlineBilingualInstruction,
-        offlineSummaryTag: preset?.story_summary_tag?.trim() || "summary",
+        offlineSummaryTag: "summary",
         nativeToolHistory: usesNativeActions,
     });
     if (!isOfflineMode) {
@@ -557,12 +551,6 @@ async function buildGroupChatPromptMessages(
         if (listening) llmMessages.push({role: "system", content: listening});
     }
 
-    if (chineseThinkingEnabled) {
-        llmMessages.push({ role: "system", content: buildChineseThinkingPrompt(
-            userName, preset?.online_thinking_tag?.trim() || "thinking", memberNames,
-            chineseThinking.length,
-        ) });
-    }
     if (promptProfile?.output === "plain_text") {
         llmMessages.push({
             role: "system",
@@ -643,7 +631,8 @@ async function runNativeGroupToolLoop(params: {
     const { session, llmMessages, config, preset, regexes, nameToId, memberNames, enabledTools, appTags, signal, callbacks } = params;
     const MAX_TOOL_ROUNDS = 5;
     const onlineThinkingEnabled = preset?.online_thinking_enabled === true;
-    const onlineThinkingTag = preset?.online_thinking_tag?.trim() || "thinking";
+    const onlineThinkingTag = "thinking";
+    let lastTagThinking = "";
     const persistedSession = loadChatSessions().find(item => item.id === session.id);
     let expandedSourceIds = normalizeNativeExpandedToolSourceIds(
         persistedSession?.nativeExpandedToolSourceIds || session.nativeExpandedToolSourceIds,
@@ -694,21 +683,23 @@ async function runNativeGroupToolLoop(params: {
         }
         throwIfAborted(signal);
 
-        // 线上思维链标签解析：开启时每轮从正文提取 <tag> 思维链（覆盖原生），并剥离标签后再做后续解析
+        // 线上思维链：预设开启标签解析时优先取正文 <tag> 思维链；没有标签则回退模型原生 reasoning
         let displayContent = result.content;
+        let tagThinking = "";
         if (onlineThinkingEnabled) {
-            const tagThinking = extractThinkingTag(displayContent, onlineThinkingTag);
-            if (tagThinking) callbacks?.onReasoning?.(tagThinking);
+            tagThinking = extractThinkingTag(displayContent, onlineThinkingTag);
+            if (tagThinking) {
+                lastTagThinking = tagThinking;
+                callbacks?.onReasoning?.(tagThinking);
+            }
             displayContent = stripOnlineThinkingTag(displayContent, onlineThinkingTag);
         }
-        // 剔除预设配置的文本片段（<思考结束> 等残留标签）
-        displayContent = stripPresetTexts(displayContent, preset);
         const assistantForToolContext = stripStateAndInnerForPrompt(displayContent);
         if (result.toolCalls.length === 0) {
             throwIfAborted(signal);
             // 无工具调用的最终轮：把解析到的思维链交给回调（随后由 processGroupParts 挂到本轮首条气泡）
-            // 标签解析开启时已用标签思维链覆盖，此处不再重复喂原生
-            if (result.reasoning && !onlineThinkingEnabled) callbacks?.onReasoning?.(result.reasoning);
+            // 预设标签解析开启时优先用标签思维链；整轮都没有标签时回退模型原生 reasoning
+            if (result.reasoning && (onlineThinkingEnabled ? !lastTagThinking : true)) callbacks?.onReasoning?.(result.reasoning);
             finalRawOutput = displayContent;
             break;
         }
@@ -717,7 +708,7 @@ async function runNativeGroupToolLoop(params: {
         await callbacks?.onNativeToolAssistantTurn?.({
             content: displayContent,
             rawContent: displayContent,
-            reasoning: onlineThinkingEnabled ? (extractThinkingTag(result.content, onlineThinkingTag) || undefined) : result.reasoning,
+            reasoning: tagThinking || result.reasoning,
             openRouterReasoningDetails: onlineThinkingEnabled ? undefined : result.openRouterReasoningDetails,
             toolCalls: result.toolCalls,
         });
@@ -824,7 +815,7 @@ async function runNativeGroupToolLoop(params: {
         requestMessages.push({
             role: "assistant",
             content: assistantForToolContext,
-            reasoning: onlineThinkingEnabled ? (extractThinkingTag(result.content, onlineThinkingTag) || undefined) : result.reasoning,
+            reasoning: tagThinking || result.reasoning,
             openRouterReasoningDetails: onlineThinkingEnabled ? undefined : result.openRouterReasoningDetails,
             toolCalls: result.toolCalls,
         });
@@ -886,7 +877,7 @@ export async function generateGroupChatCompletion(
     let finalRawOutput = "";
     // 线上思维链标签解析：预设开启时从正文提取 <tag> 思维链（覆盖原生），并剥离标签后再做后续解析
     const onlineThinkingEnabled = preset?.online_thinking_enabled === true;
-    const onlineThinkingTag = preset?.online_thinking_tag?.trim() || "thinking";
+    const onlineThinkingTag = "thinking";
 
     if (nativeToolProtocolForConfig(config) && enabledTools.length > 0) {
         finalRawOutput = await runNativeGroupToolLoop({
@@ -914,9 +905,9 @@ export async function generateGroupChatCompletion(
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         let filteredOutput: string;
+        let roundNativeReasoning = "";
         try {
             if (isSessionStreamingEnabled(session, true)) {
-                let streamReasoning = "";
                 const streamResult = await sendLLMStreamRequest(config, preset, llmMessages, regexes, meta, {
                     appId: "group_chat",
                     appTags,
@@ -924,9 +915,12 @@ export async function generateGroupChatCompletion(
                     signal: options?.signal,
                 }, {
                     onDelta: (text) => callbacks?.onStreamDelta?.(text),
-                    // 流式下 onReasoningDelta 是单段增量：累积后再喂 onReasoning（保持整段请求语义）
-                    // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
-                    onReasoningDelta: onlineThinkingEnabled ? undefined : (text) => { streamReasoning += text; callbacks?.onReasoning?.(streamReasoning); },
+                    // 流式下 onReasoningDelta 是单段增量：本地累积后再喂 onReasoning（保持整段请求语义）
+                    // 预设开启「线上标签解析」时先不透传原生，标签缺失时再回退原生思维链
+                    onReasoningDelta: (text) => {
+                        roundNativeReasoning += text;
+                        if (!onlineThinkingEnabled) callbacks?.onReasoning?.(roundNativeReasoning);
+                    },
                 });
                 filteredOutput = streamResult.content;
             } else {
@@ -935,8 +929,11 @@ export async function generateGroupChatCompletion(
                     appTags,
                     debugSessionId: session.id,
                     signal: options?.signal,
-                    // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
-                    onReasoning: onlineThinkingEnabled ? undefined : callbacks?.onReasoning,
+                    // 预设开启「线上标签解析」时先不透传原生，标签缺失时再回退原生思维链
+                    onReasoning: (text) => {
+                        roundNativeReasoning = text;
+                        if (!onlineThinkingEnabled) callbacks?.onReasoning?.(text);
+                    },
                 });
             }
         } catch (err) {
@@ -949,14 +946,16 @@ export async function generateGroupChatCompletion(
         }
         throwIfAborted(options?.signal);
 
-        // 线上思维链标签解析：开启时每轮从正文提取 <tag> 思维链（覆盖原生），并剥离标签后再做后续解析
+        // 线上思维链：预设开启标签解析时优先取正文 <tag> 思维链；没有标签则回退模型原生 reasoning
         if (onlineThinkingEnabled) {
             const tagThinking = extractThinkingTag(filteredOutput, onlineThinkingTag);
-            if (tagThinking) callbacks?.onReasoning?.(tagThinking);
+            if (tagThinking) {
+                callbacks?.onReasoning?.(tagThinking);
+            } else if (roundNativeReasoning) {
+                callbacks?.onReasoning?.(roundNativeReasoning);
+            }
             filteredOutput = stripOnlineThinkingTag(filteredOutput, onlineThinkingTag);
         }
-        // 剔除预设配置的文本片段（<思考结束> 等残留标签），不进入消息/提示词
-        filteredOutput = stripPresetTexts(filteredOutput, preset);
 
         const toolFetches = parseToolFetches(filteredOutput);
         const { toolCalls } = parseToolCalls(filteredOutput);
@@ -1090,8 +1089,8 @@ export async function generateGroupChatCompletion(
 
             if (round === MAX_TOOL_ROUNDS - 1) {
                 try {
+                    let roundNativeReasoning = "";
                     if (isSessionStreamingEnabled(session, true)) {
-                        let streamReasoning = "";
                         const streamFinal = await sendLLMStreamRequest(config, preset, llmMessages, regexes, meta, {
                             appId: "group_chat",
                             appTags,
@@ -1099,9 +1098,12 @@ export async function generateGroupChatCompletion(
                             signal: options?.signal,
                         }, {
                             onDelta: (text) => callbacks?.onStreamDelta?.(text),
-                            // 流式下 onReasoningDelta 是单段增量：累积后再喂 onReasoning（保持整段请求语义）
-                            // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
-                            onReasoningDelta: onlineThinkingEnabled ? undefined : (text) => { streamReasoning += text; callbacks?.onReasoning?.(streamReasoning); },
+                            // 流式下 onReasoningDelta 是单段增量：本地累积后再喂 onReasoning（保持整段请求语义）
+                            // 预设开启「线上标签解析」时先不透传原生，标签缺失时再回退原生思维链
+                            onReasoningDelta: (text) => {
+                                roundNativeReasoning += text;
+                                if (!onlineThinkingEnabled) callbacks?.onReasoning?.(roundNativeReasoning);
+                            },
                         });
                         finalRawOutput = streamFinal.content;
                     } else {
@@ -1110,19 +1112,24 @@ export async function generateGroupChatCompletion(
                             appTags,
                             debugSessionId: session.id,
                             signal: options?.signal,
-                            // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
-                            onReasoning: onlineThinkingEnabled ? undefined : callbacks?.onReasoning,
+                            // 预设开启「线上标签解析」时先不透传原生，标签缺失时再回退原生思维链
+                            onReasoning: (text) => {
+                                roundNativeReasoning = text;
+                                if (!onlineThinkingEnabled) callbacks?.onReasoning?.(text);
+                            },
                         });
                     }
                     throwIfAborted(options?.signal);
-                    // 线上思维链标签解析：开启时从正文提取 <tag> 思维链并剥离标签
+                    // 线上思维链：预设开启标签解析时优先取正文 <tag> 思维链；没有标签则回退模型原生 reasoning
                     if (onlineThinkingEnabled) {
                         const tagThinking = extractThinkingTag(finalRawOutput, onlineThinkingTag);
-                        if (tagThinking) callbacks?.onReasoning?.(tagThinking);
+                        if (tagThinking) {
+                            callbacks?.onReasoning?.(tagThinking);
+                        } else if (roundNativeReasoning) {
+                            callbacks?.onReasoning?.(roundNativeReasoning);
+                        }
                         finalRawOutput = stripOnlineThinkingTag(finalRawOutput, onlineThinkingTag);
                     }
-                    // 剔除预设配置的文本片段（<思考结束> 等残留标签）
-                    finalRawOutput = stripPresetTexts(finalRawOutput, preset);
                 } catch {
                     throwIfAborted(options?.signal);
                     /* use last output */
@@ -1225,8 +1232,8 @@ export async function generateGroupOfflineChatCompletion(
     if (options?.continuationHint?.trim()) {
         llmMessages.push({ role: "user", content: options.continuationHint.trim() });
     }
-    const summaryTag = preset?.story_summary_tag?.trim() || "summary";
-    const thinkingTag = preset?.thinking_tag?.trim() || "thinking";
+    const summaryTag = "summary";
+    const thinkingTag = "thinking";
     const offlineTagEnabled = preset?.offline_thinking_enabled === true;
     let reasoning = "";
     const meta = { characterName: `群聊:${session.groupName || "群聊"}` };
@@ -1252,8 +1259,6 @@ export async function generateGroupOfflineChatCompletion(
     } else {
         rawOutput = await sendLLMRequest(config, preset, llmMessages, regexes, meta, requestOptions);
     }
-    // 剔除预设配置的文本片段（<思考结束> 等残留标签），不进入记录/提示词
-    rawOutput = stripPresetTexts(rawOutput, preset);
     let parsed = parseOfflineResponse(rawOutput, summaryTag);
     // 思维链：预设开启「线下标签解析」时从正文提取 <thinking> 标签；关闭时走模型原生 reasoning（官方默认行为）
     if (offlineTagEnabled) {
@@ -1288,7 +1293,7 @@ export async function generateGroupOfflineChatCompletion(
         ];
         throwIfAborted(options?.signal);
         // 补提请求不带 onReasoning：避免用补提请求的思维链覆盖主请求已累积的完整思维链
-        const retryRaw = stripPresetTexts(await sendLLMRequest(config, preset, retryMessages, regexes, meta, { ...requestOptions, onReasoning: undefined }), preset);
+        const retryRaw = await sendLLMRequest(config, preset, retryMessages, regexes, meta, { ...requestOptions, onReasoning: undefined });
         const retried = parseOfflineResponse(retryRaw, summaryTag);
         if (retried.summary.trim()) {
             parsed = { ...parsed, summary: retried.summary.trim() };

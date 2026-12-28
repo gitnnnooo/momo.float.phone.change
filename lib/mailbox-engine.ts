@@ -14,7 +14,9 @@ import {
 } from "./chat-storage";
 import { loadChatOfflineTurns } from "./chat-offline-storage";
 import { sendLLMRequest } from "./chat-engine";
-import { loadJournalEntries } from "./journal-storage";
+import { loadJournalEntries, loadJournalSettings } from "./journal-storage";
+import { DEFAULT_JOURNAL_BILINGUAL_PROMPT, resolveBilingualPrompt } from "./bilingual-prompt-defaults";
+import { getBilingualOriginal } from "./bilingual-text";
 import { loadAnchors, loadMemoryEntriesByType } from "./memory-storage";
 import { resolveMemoryStatus } from "./memory-types";
 import {
@@ -26,6 +28,7 @@ import {
 } from "./settings-storage";
 import { cleanStreamText } from "./stream-preview";
 import { looksLikeLLMRefusal } from "./llm-refusal";
+import { buildGroupCharacterAppLanguageInstruction, resolveCharacterForeignLanguage } from "./character-language";
 import { deleteManualShortMemoriesByIds, importShortMemories, loadManualShortMemories, persistShortMemoryChanges, SHORT_MEMORY_CHANGED } from "./short-term-memory-records";
 import {
   addMailboxLetter,
@@ -55,6 +58,8 @@ type MailboxPromptProfile = {
   手写锚点: string;
   最近互动: string;
   最近写过的日记: string;
+  /** 非中文角色的设定语言（中文角色不输出此字段） */
+  语言?: string;
 };
 
 type GeneratedMailboxLetter = {
@@ -149,7 +154,7 @@ async function buildProfile(character: Character, events: EventCollection, userN
   const recentDiary = loadJournalEntries()
     .filter(entry => entry.author === "character" && entry.characterId === character.id)
     .slice(0, 2)
-    .map(entry => `${entry.title || "无题"}：${squashText(entry.body).slice(0, 70)}`)
+    .map(entry => `${getBilingualOriginal(entry.title) || "无题"}：${squashText(getBilingualOriginal(entry.body)).slice(0, 70)}`)
     .join(" / ")
     .slice(0, 320);
   return {
@@ -161,6 +166,7 @@ async function buildProfile(character: Character, events: EventCollection, userN
     手写锚点: anchorText,
     最近互动: events.lines.length > 0 ? events.lines.join("\n") : `（最近 ${userName} 没有新的聊天或线下记录）`,
     最近写过的日记: recentDiary,
+    语言: resolveCharacterForeignLanguage(character.language),
   };
 }
 
@@ -252,7 +258,7 @@ function parseGeneratedLetters(
       characterName: profile.角色名,
       title,
       salutation,
-      body: body.slice(0, 6000),
+      body: body.slice(0, 12000),
       signature,
     }];
   });
@@ -306,15 +312,32 @@ async function requestLetters(params: {
   const instruction = params.force
     ? `${baseInstruction}\n- 本次角色已经决定提笔：请为角色列表里的角色写一封信，必须出现在 letters 里，不能省略。`
     : baseInstruction;
+  const languageInstruction = buildGroupCharacterAppLanguageInstruction(
+    params.profiles.map(profile => ({ name: profile.角色名, language: profile.语言 })),
+  );
+  const journalSettings = loadJournalSettings();
+  const bilingualInstruction = resolveBilingualPrompt(
+    journalSettings.bilingualTranslationEnabled === true,
+    journalSettings.bilingualTranslationPrompt,
+    DEFAULT_JOURNAL_BILINGUAL_PROMPT,
+  );
+  const bilingualSection = bilingualInstruction
+    ? [
+        "<journal_bilingual_instruction>",
+        bilingualInstruction,
+        "</journal_bilingual_instruction>",
+      ].join("\n")
+    : "";
+  const fullInstruction = [instruction, languageInstruction, bilingualSection].filter(Boolean).join("\n\n");
   const stamp = `${params.now.getFullYear()}-${String(params.now.getMonth() + 1).padStart(2, "0")}-${String(params.now.getDate()).padStart(2, "0")} ${String(params.now.getHours()).padStart(2, "0")}:${String(params.now.getMinutes()).padStart(2, "0")}`;
-  const stripXmlTags = ["think", "thinking", "analysis", "reasoning", preset?.online_thinking_tag || ""];
+  const stripXmlTags = ["think", "thinking", "analysis", "reasoning"];
 
   throwIfAborted(params.signal);
   const result = await sendLLMRequest(
     api,
     preset,
     [
-      { role: "system", content: instruction },
+      { role: "system", content: fullInstruction },
       {
         role: "user",
         content: JSON.stringify({
@@ -329,7 +352,7 @@ async function requestLetters(params: {
     ],
     [],
     { characterName: params.profiles.map(profile => profile.角色名).join("、"), userName: params.userName },
-    { signal: params.signal, appId: "mailbox", appTags: ["mailbox", "letters"] },
+    { signal: params.signal, appId: "journal", appTags: ["journal", "mailbox"] },
   );
   const raw = cleanStreamText(result, { stripXmlTags })
     .replace(/^```(?:json)?\s*|\s*```$/gi, "")
@@ -372,8 +395,8 @@ async function writeMailboxLetterMemory(letter: MailboxLetter): Promise<void> {
   const memoryId = `mailbox_letter_${letter.id}`;
   if (!loadManualShortMemories(characterId).some(item => item.id === memoryId)) {
     const userName = loadUserIdentities()[0]?.name || "用户";
-    const title = letter.title.trim() || "未命名信件";
-    const body = letter.body.trim();
+    const title = getBilingualOriginal(letter.title).trim() || "未命名信件";
+    const body = getBilingualOriginal(letter.body).trim();
     importShortMemories(characterId, [{
       id: memoryId,
       sourceApp: "diary",
@@ -405,9 +428,7 @@ export async function runMailboxNightSettlement(params?: { now?: Date; signal?: 
   const characters = loadCharacters();
   if (characters.length === 0) return [];
   const selectedIds = new Set(settings.characterIds);
-  const eligibleCharacters = selectedIds.size > 0
-    ? characters.filter(character => selectedIds.has(character.id))
-    : characters;
+  const eligibleCharacters = characters.filter(character => selectedIds.has(character.id));
   if (eligibleCharacters.length === 0) return [];
 
   const sessions = loadChatSessions();

@@ -24,6 +24,7 @@ const OWN_FIELDS = [
     "prompt_order",
     "promptGroups",
     "promptGroupMap",
+    "promptChoiceGroups",
     "composedFrom",
 ] as const;
 

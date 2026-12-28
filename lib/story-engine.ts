@@ -207,7 +207,7 @@ function resolveStoryConfigs(characterId: string): {
   const worldBooks = (activeSlot.worldBookIds || [])
     .map((id) => allWorldBooks.find((worldBook) => worldBook.id === id))
     .filter(Boolean) as WorldBookConfig[];
-  const summaryTag = preset?.story_summary_tag?.trim() || "summary";
+  const summaryTag = "summary";
 
   return {
     apiConfig,

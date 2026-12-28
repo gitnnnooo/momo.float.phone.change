@@ -6,6 +6,8 @@ import { useEffect, useMemo, useState, type RefObject } from "react";
 import { ChevronRight, Eye, Smile } from "lucide-react";
 
 import { loadCharacters } from "@/lib/character-storage";
+import { DEFAULT_JOURNAL_BILINGUAL_PROMPT } from "@/lib/bilingual-prompt-defaults";
+import { getBilingualOriginal } from "@/lib/bilingual-text";
 import { loadUserIdentities } from "@/lib/settings-storage";
 import { resolveChatScopeUserIdentity } from "@/lib/chat-scope-storage";
 import {
@@ -41,7 +43,7 @@ export function TimelineRow({ entry, onOpen, unread }: { entry: JournalEntry; on
         ) : selfName ? (
           <span className="jb-card-name">{selfName}</span>
         ) : null}
-        <strong>{entry.title || "无题"}</strong>
+        <strong>{getBilingualOriginal(entry.title) || "无题"}</strong>
         <span className="jb-card-text">{previewText(entry.body)}</span>
         <span className="jb-card-foot">
           {entry.mood ? (
@@ -174,7 +176,7 @@ export function JournalEssaysView({
   );
 }
 
-export function JournalMineView({ entries, settings, timer, onChange, onTimerChange, onEditBackground, onOpenImageManager }: {
+export function JournalMineView({ entries, settings, timer, onChange, onTimerChange, onEditBackground, onOpenImageManager, onEditBilingualPrompt }: {
   entries: JournalEntry[];
   settings: JournalSettings;
   timer: JournalTimerSettings;
@@ -184,6 +186,8 @@ export function JournalMineView({ entries, settings, timer, onChange, onTimerCha
   onEditBackground: () => void;
   /** 点击「图片管理」：打开日记配图管理页 */
   onOpenImageManager: () => void;
+  /** 点击「双语提示词」：打开编辑提示词的弹窗 */
+  onEditBilingualPrompt: () => void;
 }) {
   const characters = useMemo(() => loadCharacters(), []);
   const imageCount = useMemo(() => entries.filter(entry => Boolean(entry.image)).length, [entries]);
@@ -225,26 +229,28 @@ export function JournalMineView({ entries, settings, timer, onChange, onTimerCha
     window.dispatchEvent(new CustomEvent(MAILBOX_SETTINGS_UPDATED_EVENT));
   };
 
-  /** 自动写信参与角色：空数组代表全部角色 */
-  const mailboxAllSelected = mailbox.characterIds.length === 0;
+  /** 自动写信参与角色：空数组表示未选择任何角色 */
   const toggleMailboxCharacter = (id: string) => {
-    const base = mailboxAllSelected ? characters.map(character => character.id) : mailbox.characterIds;
-    const next = base.includes(id) ? base.filter(item => item !== id) : [...base, id];
-    // 全选时回退成空数组，语义更清楚
-    updateMailbox({ characterIds: next.length === characters.length ? [] : next });
+    const next = mailbox.characterIds.includes(id)
+      ? mailbox.characterIds.filter(item => item !== id)
+      : [...mailbox.characterIds, id];
+    updateMailbox({ characterIds: next });
   };
 
-  /** 定时参与角色：空数组代表全部角色 */
-  const timerAllSelected = timer.characterIds.length === 0;
+  /** 定时参与角色：空数组表示未选择任何角色 */
   const toggleTimerCharacter = (id: string) => {
-    const base = timerAllSelected ? characters.map(character => character.id) : timer.characterIds;
-    const next = base.includes(id) ? base.filter(item => item !== id) : [...base, id];
-    // 全选时回退成空数组，语义更清楚
-    onTimerChange({ characterIds: next.length === characters.length ? [] : next });
+    const next = timer.characterIds.includes(id)
+      ? timer.characterIds.filter(item => item !== id)
+      : [...timer.characterIds, id];
+    onTimerChange({ characterIds: next });
   };
 
   /** 可来共鸣的角色池 */
   const resonancePool = settings.resonancePool ?? [];
+  const bilingualEnabled = settings.bilingualTranslationEnabled === true;
+  const collapseBilingualTranslation = settings.collapseBilingualTranslation !== false;
+  const customBilingualPrompt = (settings.bilingualTranslationPrompt ?? "").trim();
+  const bilingualPromptCustomized = customBilingualPrompt !== "" && customBilingualPrompt !== DEFAULT_JOURNAL_BILINGUAL_PROMPT;
   const toggleResonanceCharacter = (id: string) => {
     const next = resonancePool.includes(id)
       ? resonancePool.filter(item => item !== id)
@@ -342,6 +348,38 @@ export function JournalMineView({ entries, settings, timer, onChange, onTimerCha
       </section>
 
       <section className="jb-mine-block">
+        <h2>双语翻译</h2>
+        <label className="jb-switch-row">
+          <span>双语翻译</span>
+          <input
+            type="checkbox"
+            checked={bilingualEnabled}
+            onChange={event => onChange({ bilingualTranslationEnabled: event.target.checked })}
+          />
+        </label>
+        <p className="jb-mine-hint">外语角色写日记、写信、留心声时自动附上中文译文。</p>
+        {bilingualEnabled ? (
+          <>
+            <label className="jb-switch-row">
+              <span>折叠中文译文</span>
+              <input
+                type="checkbox"
+                checked={collapseBilingualTranslation}
+                onChange={event => onChange({ collapseBilingualTranslation: event.target.checked })}
+              />
+            </label>
+            <button type="button" className="jb-mine-row-btn" onClick={onEditBilingualPrompt}>
+              <span className="jb-mine-row-main">双语提示词</span>
+              <span className="jb-mine-row-val">
+                {bilingualPromptCustomized ? "已自定义" : "默认"}
+                <ChevronRight size={15} strokeWidth={1.8} aria-hidden="true" />
+              </span>
+            </button>
+          </>
+        ) : null}
+      </section>
+
+      <section className="jb-mine-block">
         <header className="jb-mine-head">
           <h2>日记</h2>
           <label className="jb-switch-inline">
@@ -350,7 +388,6 @@ export function JournalMineView({ entries, settings, timer, onChange, onTimerCha
               checked={timer.enabled}
               onChange={event => onTimerChange({ enabled: event.target.checked })}
             />
-            <span>{timer.enabled ? "已开启" : "已关闭"}</span>
           </label>
         </header>
         {/* 未勾选开启时整块置灰且不可操作 */}
@@ -407,10 +444,10 @@ export function JournalMineView({ entries, settings, timer, onChange, onTimerCha
             />
           </label>
 
-          <p className="jb-field-label">参与的角色 {timerAllSelected ? "（全部）" : `（${timer.characterIds.length} 个）`}</p>
+          <p className="jb-field-label">参与的角色 {timer.characterIds.length > 0 ? `（${timer.characterIds.length} 个）` : "（未选择）"}</p>
           <div className="jb-char-picker">
             {characters.map(character => {
-              const checked = timerAllSelected || timer.characterIds.includes(character.id);
+              const checked = timer.characterIds.includes(character.id);
               return (
                 <button
                   key={character.id}
@@ -435,7 +472,6 @@ export function JournalMineView({ entries, settings, timer, onChange, onTimerCha
               checked={mailbox.enabled}
               onChange={event => updateMailbox({ enabled: event.target.checked })}
             />
-            <span>{mailbox.enabled ? "已开启" : "已关闭"}</span>
           </label>
         </header>
         <fieldset
@@ -470,10 +506,10 @@ export function JournalMineView({ entries, settings, timer, onChange, onTimerCha
               })}
             />
           </label>
-          <p className="jb-field-label">参与的角色 {mailboxAllSelected ? "（全部）" : `（${mailbox.characterIds.length} 个）`}</p>
+          <p className="jb-field-label">参与的角色 {mailbox.characterIds.length > 0 ? `（${mailbox.characterIds.length} 个）` : "（未选择）"}</p>
           <div className="jb-char-picker">
             {characters.map(character => {
-              const checked = mailboxAllSelected || mailbox.characterIds.includes(character.id);
+              const checked = mailbox.characterIds.includes(character.id);
               return (
                 <button
                   key={character.id}

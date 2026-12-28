@@ -13,6 +13,7 @@ import {
   type JournalSettings,
 } from "@/lib/journal-storage";
 import { CachedImage, useCachedImageUrl } from "@/lib/use-cached-image";
+import { getBilingualOriginal } from "@/lib/bilingual-text";
 
 type ImageSource = "ai" | "upload";
 
@@ -109,7 +110,7 @@ export function JournalImageManager({ entries, settings, onBack, onRefresh }: {
         entryId: entry.id,
         url,
         source: resolveImageSource(entry),
-        title: entry.title?.trim() || "无题",
+        title: getBilingualOriginal(entry.title ?? "").trim() || "无题",
         authorType: entry.author === "character" ? "diary" : "essay",
         authorName: entry.characterName?.trim() || (entry.author === "self" ? "我" : ""),
         createdAt: entry.createdAt,

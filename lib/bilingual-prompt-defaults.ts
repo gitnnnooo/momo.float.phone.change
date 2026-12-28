@@ -83,6 +83,18 @@ export const DEFAULT_ADVENTURE_BILINGUAL_PROMPT = [
   "- **json结构不变**：必须严格保持 JSON 结构和字段名不变",
 ].join("\n");
 
+export const DEFAULT_JOURNAL_BILINGUAL_PROMPT = [
+  "【日记簿双语规则（仅非中文角色使用，中文角色忽略此规则）】",
+  "- 如果本次输出本来就是中文，正常输出中文，不要添加 |译文。",
+  "- 如果本次输出使用非中文语言，必须逐段翻译：每个字段、每个段落单独写成“该段完整原文|对应的简体中文译文”。",
+  "- 必须一段一个竖线 |：每个段落各自使用一个 |，段落之间保留原来的换行或 \\n\\n 分段；禁止把整篇长文合并成一个 |，也禁止把全部译文集中堆在最后。",
+  "- 竖线 | 只作为同一段原文与译文之间的分隔符，一段里只出现一次；不要改动 JSON 结构、字段名、括号与转义。",
+  "- 角色写日记时：title 与 blocks 中每个 paragraph/quote/correction 的 text、replacement 各自独立双语；body 的每个自然段也各自独立双语，并与 blocks 对应一致。",
+  "- 角色写信时：title、salutation、signature 分别整体双语；body 的每一个自然段各自写成“段落原文|段落译文”，段落之间仍用 \\n\\n 分隔。",
+  "- 角色留下共鸣心声时：每条心声的 text 整体写成“完整原文|对应的简体中文译文”（只需一个 |）。",
+  "- 不翻译、不要添加 |：mood、tags、weather、image 的 caption/description、characterId、characterName 等非正文内容。",
+].join("\n");
+
 export function resolveBilingualPrompt(enabled: boolean, customPrompt: string | undefined, defaultPrompt: string): string {
   if (!enabled) return "";
   const prompt = customPrompt?.trim();

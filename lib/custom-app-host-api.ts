@@ -41,6 +41,7 @@ import {
 import { flattenCompletionResult, generateChatCompletion } from "./chat-engine";
 import { generateGroupRawCompletion } from "./group-chat-engine";
 import { buildWorldStateBrief, resolveWorldBriefScene, type WorldSceneIntent, type WorldSceneOccasion } from "./world-state-brief";
+import { resolveCharacterMappedWeather, resolveWorldWeatherCity } from "./weather-resource-store";
 import { loadWorldState, resolveWorldWeather } from "./world-state-storage";
 import {
   formatWorldClock,
@@ -1277,6 +1278,7 @@ export function writeCustomAppCharacter(app: InstalledCustomApp, record: Record<
       briefPersona: cleanText(record.briefPersona, 20_000) || undefined,
       tags: cleanStringList(record.tags, 100, 80),
       timeZone: cleanText(record.timeZone, 120) || undefined,
+      location: cleanText(record.location, 60) || undefined,
       wechatID: cleanText(record.wechatID, 80) || undefined,
     });
     saveCharacters([character, ...characters]);
@@ -1294,6 +1296,7 @@ export function writeCustomAppCharacter(app: InstalledCustomApp, record: Record<
     briefPersona: has("briefPersona") ? cleanText(record.briefPersona, 20_000) || undefined : existing.briefPersona,
     tags: has("tags") ? cleanStringList(record.tags, 100, 80) : existing.tags,
     timeZone: has("timeZone") ? cleanText(record.timeZone, 120) || undefined : existing.timeZone,
+    location: has("location") ? cleanText(record.location, 60) || undefined : existing.location,
     wechatID: has("wechatID") ? cleanText(record.wechatID, 80) || existing.wechatID : existing.wechatID,
     updatedAt: new Date().toISOString(),
   };
@@ -1645,7 +1648,7 @@ export function buildCustomAppWorldStateBrief(
     else if (/约会|恋爱|见面/.test(hintText)) scene.occasion = "date";
   }
 
-  return buildWorldStateBrief({ groupId: group.id, scene, currentSchedule: schedule });
+  return buildWorldStateBrief({ groupId: group.id, characterId: anchorId, scene, currentSchedule: schedule });
 }
 
 /**
@@ -1676,13 +1679,15 @@ export function readCustomAppWorldBrief(app: InstalledCustomApp, record: Record<
   const requestedIntent = normalizeWorldIntent(record.intent);
   if (requestedOccasion !== "unspecified") scene.occasion = requestedOccasion;
   if (requestedIntent !== "idle") scene.intent = requestedIntent;
-  const brief = buildWorldStateBrief({ groupId, scene, currentSchedule });
+  const brief = buildWorldStateBrief({ groupId, characterId: characterId || undefined, scene, currentSchedule });
 
   const state = loadWorldState(groupId);
   const worldNow = resolveWorldNow(state);
   const todayKey = formatWorldDateKey(worldNow);
   const tomorrow = new Date(worldNow.getFullYear(), worldNow.getMonth(), worldNow.getDate() + 1);
   const tomorrowKey = formatWorldDateKey(tomorrow);
+  const mappedToday = characterId ? resolveCharacterMappedWeather(characterId, todayKey) : null;
+  const mappedTomorrow = characterId ? resolveCharacterMappedWeather(characterId, tomorrowKey) : null;
 
   return {
     ok: true,
@@ -1691,7 +1696,7 @@ export function readCustomAppWorldBrief(app: InstalledCustomApp, record: Record<
       id: group.id,
       name: group.name,
       city: group.city,
-      weatherCity: state.weatherCity?.trim() || group.city || "",
+      weatherCity: resolveWorldWeatherCity(group),
       description: group.description,
     },
     timeMode: resolveWorldTimeMode(),
@@ -1707,8 +1712,10 @@ export function readCustomAppWorldBrief(app: InstalledCustomApp, record: Record<
       intent: normalizeWorldIntent(scene.intent),
     },
     weather: {
-      today: resolveWorldWeather(state, todayKey),
-      tomorrow: resolveWorldWeather(state, tomorrowKey),
+      today: mappedToday?.day ?? resolveWorldWeather(state, todayKey),
+      tomorrow: mappedTomorrow && mappedTomorrow.day.date === tomorrowKey
+        ? mappedTomorrow.day
+        : resolveWorldWeather(state, tomorrowKey),
     },
     weekly: state.weekly,
     lifeDetails: state.lifeDetails,

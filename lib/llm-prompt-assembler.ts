@@ -17,8 +17,108 @@ import { stripStateAndInnerForPrompt } from "./prompt-sanitizer";
 import { formatPromptTimestamp, getPromptTimestampOptionsForTimeContext, resolvePromptTimeAware, type PromptTimestampOptions } from "./prompt-time";
 import { formatCharacterRelationsForPrompt } from "./character-world-storage";
 import { buildCharacterTimeContext, buildGroupTimeContext, type CharacterTimeContext } from "./character-time";
+import { buildCharacterAppLanguageInstruction, buildCharacterLanguageInstruction, buildGroupCharacterAppLanguageInstruction, buildGroupCharacterLanguageInstruction, isCharacterOwnVoiceAppTags } from "./character-language";
 import { formatShoppingPaymentRequestHistory } from "./shopping-payment-request";
 import { buildGroupAdminBracketText } from "./group-admin";
+import { isBuiltinRuleSectionGroup } from "./builtin-preset";
+
+/** 本轮规则清单：程序汇总本轮实际生效的规则卡片标题，放在末尾自检之前供逐项核对 */
+function buildRoundRuleListContent(titles: string[]): string {
+    if (titles.length === 0) return "";
+    return [
+        "<round_rule_list>",
+        `本轮生效的规则卡片（共 ${titles.length} 项，须全部遵守；末尾自检时逐项核对）：`,
+        ...titles.map((title, index) => `${index + 1}. ${title}`),
+        "</round_rule_list>",
+    ].join("\n");
+}
+
+type ActiveThinkingChain = { steps: string; sceneGoals: boolean };
+
+/** 找出本轮实际生效的思考链条目，让 <thinking> 标签块的写法与启用的思维链保持一致。 */
+function resolveActiveThinkingChain(
+    preset: PresetConfig,
+    activeTags: string[],
+    filterEnabled: boolean,
+): ActiveThinkingChain | null {
+    const order = buildProcessingOrder(preset);
+    const isActive = (identifier: string): boolean => {
+        const prompt = order.find(item => item.identifier === identifier);
+        if (!prompt || prompt.marker) return false;
+        if (!isPromptEnabled(prompt, preset.prompt_order)) return false;
+        if (filterEnabled) {
+            if (isPromptScopeExplicitNone(prompt)) return false;
+            if (!matchesAnyPromptScopeTagSet(getPromptScopeTagSets(prompt), activeTags)) return false;
+        }
+        return true;
+    };
+    const hasPerspective = isActive("thinking_perspective");
+    const hasFull = isActive("thinking_chain_full");
+    const hasLight = isActive("thinking_chain_light");
+    const sceneGoals = isActive("thinking_scene_goals");
+    if (!hasPerspective && !hasFull && !hasLight && !sceneGoals) return null;
+    const steps = hasFull
+        ? "读懂本轮输入 → 确认场景、在场角色与关系 → 定下本轮目标 → 核对视角、人称与禁用项 → 检查是否复述前文 → 估算推进节奏 → 想好结尾落点"
+        : hasLight
+            ? "读懂本轮输入 → 确认场景、在场角色与关系 → 定下本轮目标 → 核对视角、人称与禁用项"
+            : "";
+    return { steps, sceneGoals };
+}
+
+function buildThinkingProcessLine(chain: ActiveThinkingChain | null): string {
+    if (!chain) return "写下本轮角色自己的思考过程（第一人称、符合人设与当前情境）。";
+    const parts = ["用简短的步骤分析写出思考过程"];
+    if (chain.steps) parts.push(`按顺序写清每一步的判断：${chain.steps}`);
+    else parts.push("写清本轮输入、当前情境与回应思路");
+    if (chain.sceneGoals) parts.push("并回答：角色此刻想要什么、挡在面前的是什么、这一轮结束时局面有什么具体变化");
+    return `${parts.join("，")}；不要写成角色第一人称的内心独白、台词或正式回复内容。`;
+}
+
+/**
+ * 预设开启「线上/线下思维链解析」时，要求模型按配置的标签名把思考过程输出成标签块，
+ * 供引擎提取展示；未开启解析时不注入，避免思考标签混进正文或聊天记录。
+ */
+function buildPresetThinkingOutputInstruction(
+    preset: PresetConfig | null | undefined,
+    activeTags: string[],
+    filterEnabled = true,
+): string {
+    if (!preset) return "";
+    const hasOffline = activeTags.includes("offline");
+    const isStory = activeTags.includes("story");
+    const isChat = activeTags.includes("chat") || activeTags.includes("group_chat");
+    const processLine = buildThinkingProcessLine(resolveActiveThinkingChain(preset, activeTags, filterEnabled));
+    if (isStory && preset.offline_thinking_enabled === true) {
+        const tag = "thinking";
+        return [
+            "<thinking_output_rule>",
+            `在正文之前先输出一个 <${tag}>…</${tag}> 标签块。${processLine}`,
+            "该标签块只用于展示思考过程，不写进正文，也不要解释或省略标签；之后按原有格式正常输出正文。",
+            "</thinking_output_rule>",
+        ].join("\n");
+    }
+    if (!isChat) return "";
+    if (hasOffline && preset.offline_thinking_enabled === true) {
+        const tag = "thinking";
+        return [
+            "<thinking_output_rule>",
+            `在 <content> 之前先单独输出一个 <${tag}>…</${tag}> 标签块。${processLine}`,
+            "该标签块只用于展示思考过程，不属于正文、不计入正文字数，不要写进 <content> 内，也不要解释或省略标签。",
+            "这是对原有输出格式的唯一补充：除新增该标签块外，仍严格遵守原有输出格式。",
+            "</thinking_output_rule>",
+        ].join("\n");
+    }
+    if (!hasOffline && preset.online_thinking_enabled === true) {
+        const tag = "thinking";
+        return [
+            "<thinking_output_rule>",
+            `在正式回复之前先输出一个 <${tag}>…</${tag}> 标签块。${processLine}不替用户做决定。`,
+            "该标签块只用于展示思考过程，不要写进聊天正文、不要解释或省略标签；标签块之后按原有格式正常输出回复。",
+            "</thinking_output_rule>",
+        ].join("\n");
+    }
+    return "";
+}
 import { buildWorldStateBriefForCharacter, resolveWorldBriefScene } from "./world-state-brief";
 
 export type LLMMessageRole = "system" | "user" | "assistant" | "tool";
@@ -691,6 +791,9 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
 
         const engine = new MacroEngine(character.name, resolvedUserName);
         applyTimeContextToMacroEngine(engine, promptTimeContext);
+        engine.characterLanguageInstruction = isCharacterOwnVoiceAppTags(activeTags)
+            ? buildCharacterAppLanguageInstruction(character.language)
+            : buildCharacterLanguageInstruction(character.language);
         engine.lastUserMessage = history.filter(m => m.role === "user").pop()?.content ?? "";
         engine.lastCharMessage = history.filter(m => m.role === "assistant").pop()?.content ?? "";
         engine.lastMessage = history.length > 0 ? history[history.length - 1].content : "";
@@ -836,6 +939,8 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
         let afterOrderIdx = 0;
         const beforeHistoryDepth = resolveBeforeHistoryDepth(history.length, input.unifiedRecentItems?.length);
         const absoluteEntries: { prompt: Prompt; content: string; promptIndex: number }[] = [];
+        const roundRuleTitles: string[] = [];
+        let finalSelfCheckBlock: PromptBlock | undefined;
 
         for (let promptIndex = 0; promptIndex < processingOrder.length; promptIndex += 1) {
             const p = processingOrder[promptIndex];
@@ -903,32 +1008,63 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
             content = postProcessTrim(content).trim();
             if (!content) continue;
 
+            if (isBuiltinRuleSectionGroup(preset?.promptGroupMap?.[p.identifier])) {
+                roundRuleTitles.push(p.name || p.identifier);
+            }
+            const isFinalSelfCheck = p.identifier === "preset_final_selfcheck";
+
             const role = normalizeRole(p.role);
 
             if ((p.injection_position ?? 0) === 0) {
                 // RELATIVE entry
                 if (afterChatHistory) {
                     // After chatHistory marker → inject after chat history (depth 0)
-                    blocks.push({
+                    const block: PromptBlock = {
                         text: content,
                         role,
                         depth: 0,
                         order: 10 + afterOrderIdx++,
                         marker: p.name || p.identifier,
-                    });
+                    };
+                    blocks.push(block);
+                    if (isFinalSelfCheck) finalSelfCheckBlock = block;
                 } else {
                     // Before chatHistory marker -> system prompt area above the current history range.
-                    blocks.push({
+                    const block: PromptBlock = {
                         text: content,
                         role,
                         depth: beforeHistoryDepth,
                         order: orderIdx++,
                         marker: p.name || p.identifier,
-                    });
+                    };
+                    blocks.push(block);
+                    if (isFinalSelfCheck) finalSelfCheckBlock = block;
                 }
             } else {
                 // ABSOLUTE: will be injected at specific chat depth
                 absoluteEntries.push({ prompt: p, content, promptIndex });
+            }
+        }
+
+        // 本轮规则清单：放在末尾自检之前（没有末尾自检时放在本轮预设条目末尾）
+        const roundRuleListContent = buildRoundRuleListContent(roundRuleTitles);
+        if (roundRuleListContent) {
+            if (finalSelfCheckBlock) {
+                blocks.push({
+                    text: roundRuleListContent,
+                    role: "system",
+                    depth: finalSelfCheckBlock.depth,
+                    order: finalSelfCheckBlock.order - 0.5,
+                    marker: "round_rule_list",
+                });
+            } else {
+                blocks.push({
+                    text: roundRuleListContent,
+                    role: "system",
+                    depth: afterChatHistory ? 0 : beforeHistoryDepth,
+                    order: afterChatHistory ? 10 + afterOrderIdx++ : orderIdx++,
+                    marker: "round_rule_list",
+                });
             }
         }
 
@@ -1245,6 +1381,14 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
     }
     if (appId === "chat" && together) {
         finalPayload.push({ role: "system", content: together, _debugMeta: { marker: "listen_together", entries: debugEntryFor("listen_together", together) } });
+    }
+    const thinkingOutputInstruction = buildPresetThinkingOutputInstruction(preset, activeTags, filterEnabled);
+    if (thinkingOutputInstruction) {
+        finalPayload.push({
+            role: "system",
+            content: thinkingOutputInstruction,
+            _debugMeta: { marker: "thinking_output_rule", entries: debugEntryFor("thinking_output_rule", thinkingOutputInstruction) },
+        });
     }
 
     return finalPayload;
@@ -2019,6 +2163,9 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
         engine.description = char.persona ?? "";
         engine.personality = char.personality ?? "";
         engine.persona = userIdentity?.bio ?? "";
+        engine.characterLanguageInstruction = isCharacterOwnVoiceAppTags(activeTags)
+            ? buildGroupCharacterAppLanguageInstruction([{ name: char.name, language: char.language }])
+            : buildCharacterLanguageInstruction(char.language);
         engine.stateStr = formatStateValuesForPrompt(m.currentStateValues);
         engine.lastUserMessage = history.filter(msg => resolveHistoryPromptRole(msg) === "user").pop()?.content ?? "";
         engine.lastCharMessage = history.filter(msg => resolveHistoryPromptRole(msg) === "assistant").pop()?.content ?? "";
@@ -2195,9 +2342,18 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
         groupEngine.statusRegionFullExample = input.statusRegionFullExample ?? "";
         groupEngine.offlineBilingualInstruction = input.offlineBilingualInstruction ?? "";
         groupEngine.offlineSummaryTag = input.offlineSummaryTag ?? "summary";
+        groupEngine.characterLanguageInstruction = isCharacterOwnVoiceAppTags(activeTags)
+            ? buildGroupCharacterAppLanguageInstruction(
+                members.map(m => ({ name: m.character.name, language: m.character.language })),
+            )
+            : buildGroupCharacterLanguageInstruction(
+                members.map(m => ({ name: m.character.name, language: m.character.language })),
+            );
 
         let afterChatHistory = false;
         let afterOrderIdx = 0;
+        const roundRuleTitles: string[] = [];
+        let finalSelfCheckBlock: PromptBlock | undefined;
 
         for (let promptIndex = 0; promptIndex < processingOrder.length; promptIndex += 1) {
             const p = processingOrder[promptIndex];
@@ -2222,25 +2378,34 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
             content = postProcessTrim(content).trim();
             if (!content) continue;
 
+            if (isBuiltinRuleSectionGroup(preset?.promptGroupMap?.[p.identifier])) {
+                roundRuleTitles.push(p.name || p.identifier);
+            }
+            const isFinalSelfCheck = p.identifier === "preset_final_selfcheck";
+
             const role = normalizeRole(p.role);
 
             if ((p.injection_position ?? 0) === 0) {
                 if (afterChatHistory) {
-                    blocks.push({
+                    const block: PromptBlock = {
                         text: content,
                         role,
                         depth: 0,
                         order: 10 + afterOrderIdx++,
                         marker: p.name || p.identifier,
-                    });
+                    };
+                    blocks.push(block);
+                    if (isFinalSelfCheck) finalSelfCheckBlock = block;
                 } else {
-                    blocks.push({
+                    const block: PromptBlock = {
                         text: content,
                         role,
                         depth: beforeHistoryDepth,
                         order: orderIdx++,
                         marker: p.name || p.identifier,
-                    });
+                    };
+                    blocks.push(block);
+                    if (isFinalSelfCheck) finalSelfCheckBlock = block;
                 }
             } else {
                 // ABSOLUTE: inject at specific chat depth
@@ -2250,6 +2415,28 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
                     depth: p.injection_depth ?? 0,
                     order: promptIndex,
                     marker: p.name || p.identifier,
+                });
+            }
+        }
+
+        // 本轮规则清单：放在末尾自检之前（没有末尾自检时放在本轮预设条目末尾）
+        const roundRuleListContent = buildRoundRuleListContent(roundRuleTitles);
+        if (roundRuleListContent) {
+            if (finalSelfCheckBlock) {
+                blocks.push({
+                    text: roundRuleListContent,
+                    role: "system",
+                    depth: finalSelfCheckBlock.depth,
+                    order: finalSelfCheckBlock.order - 0.5,
+                    marker: "round_rule_list",
+                });
+            } else {
+                blocks.push({
+                    text: roundRuleListContent,
+                    role: "system",
+                    depth: afterChatHistory ? 0 : beforeHistoryDepth,
+                    order: afterChatHistory ? 10 + afterOrderIdx++ : orderIdx++,
+                    marker: "round_rule_list",
                 });
             }
         }
@@ -2474,6 +2661,15 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
             };
             finalPayload.splice(i, 1);
         }
+    }
+
+    const thinkingOutputInstruction = buildPresetThinkingOutputInstruction(preset, activeTags, true);
+    if (thinkingOutputInstruction) {
+        finalPayload.push({
+            role: "system",
+            content: thinkingOutputInstruction,
+            _debugMeta: { marker: "thinking_output_rule", entries: debugEntryFor("thinking_output_rule", thinkingOutputInstruction) },
+        });
     }
 
     return finalPayload;

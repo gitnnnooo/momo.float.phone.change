@@ -4,7 +4,8 @@
 // 布局参考网易云的收藏弹窗：新建歌单 / 我喜欢的音乐 / 已有歌单，一行一个。
 
 import { useEffect, useState } from "react";
-import { Folder, Heart, Plus, X } from "lucide-react";
+import { Folder, Heart, ListMusic, Plus, X } from "lucide-react";
+import { useAsmrBackground } from "@/lib/asmr-background-context";
 import {
     ASMR_COLLECTIONS_EVENT,
     addTracksToCollection,
@@ -21,6 +22,7 @@ export function AsmrCollectionPicker({ tracks, onClose }: {
     tracks: MusicTrack[];
     onClose: () => void;
 }) {
+    const bg = useAsmrBackground();
     const [collections, setCollections] = useState<AsmrCollection[]>(() => loadCollections());
     const [favorites, setFavorites] = useState<MusicTrack[]>(() => loadFavorites("asmr"));
     const [creating, setCreating] = useState(false);
@@ -62,6 +64,12 @@ export function AsmrCollectionPicker({ tracks, onClose }: {
         });
         setFavorites(loadFavorites("asmr"));
         setMessage(allLiked ? `已将${countLabel}从我喜欢的音乐移除` : `已将${countLabel}加入我喜欢的音乐`);
+    };
+
+    const handleAddBackground = () => {
+        if (!hasTracks) return;
+        const added = bg.addTracks(tracks);
+        setMessage(added > 0 ? `已将${countLabel}加入背景音乐` : `${countLabel}已在背景音乐里`);
     };
 
     const handleAdd = (collection: AsmrCollection) => {
@@ -121,14 +129,33 @@ export function AsmrCollectionPicker({ tracks, onClose }: {
                         </button>
                     )}
 
-                    {/* 我喜欢的音乐：已全部收藏时显示实心 */}
+                    {/* 我喜欢的音乐：有喜欢曲目时用第一首封面，角上叠心形；已全部收藏时心形实心 */}
                     <button type="button" className={styles.row} onClick={handleToggleLike} disabled={!hasTracks}>
                         <span className={styles.rowCover}>
-                            <Heart size={22} strokeWidth={1.8} fill={allLiked ? "currentColor" : "none"} />
+                            {favorites[0]?.coverUrl
+                                ? <img src={favorites[0].coverUrl} alt="" loading="lazy" />
+                                : <Heart size={22} strokeWidth={1.8} fill={allLiked ? "currentColor" : "none"} />}
+                            <span className={styles.rowCoverBadge}>
+                                <Heart size={12} strokeWidth={2} fill={allLiked ? "currentColor" : "none"} />
+                            </span>
                         </span>
                         <span className={styles.rowInfo}>
                             <span className={styles.rowTitle}>我喜欢的音乐</span>
                             <span className={styles.rowMeta}>{favorites.length}首</span>
+                        </span>
+                    </button>
+
+                    {/* 背景音乐：与 Home 页的背景歌单同一份列表 */}
+                    <button type="button" className={styles.row} onClick={handleAddBackground} disabled={!hasTracks}>
+                        <span className={styles.rowCover}>
+                            {bg.queue[0]?.coverUrl
+                                ? <img src={bg.queue[0].coverUrl} alt="" loading="lazy" />
+                                : <ListMusic size={22} strokeWidth={1.8} />}
+                            <span className={styles.rowCoverBadge}><ListMusic size={12} strokeWidth={2} /></span>
+                        </span>
+                        <span className={styles.rowInfo}>
+                            <span className={styles.rowTitle}>背景音乐</span>
+                            <span className={styles.rowMeta}>{bg.queue.length}首</span>
                         </span>
                     </button>
 

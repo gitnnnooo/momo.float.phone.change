@@ -12,6 +12,10 @@ export type Character = {
   wechatID?: string;     // 手机号格式的微信号
   personality?: string;    // 角色性格
   timeZone?: string;       // IANA 时区，例如 America/New_York；空值表示跟随系统时间
+  /** 角色所在地（可填真实或虚构地区/城市）；同一世界的角色可各不相同，留空时回退所在世界的城市 */
+  location?: string;
+  /** 角色设定语言（如 日语（日本語））；空值表示中文（中文角色不注入角色语言规则） */
+  language?: string;
   tags?: string[];
   createdAt: string;
   updatedAt: string;

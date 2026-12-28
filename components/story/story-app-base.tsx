@@ -2634,7 +2634,6 @@ export function StoryApp({ onClose }: StoryAppProps) {
                               illustrationPosition={showIllustration ? storyGlobalSettings.illustration?.placement ?? "tail" : undefined}
                               illustration={showIllustration ? <StoryIllustrationView isGroup={currentSession.ownerType === "group"} participantIds={currentSession.participantIds} sourceId={message.id} identityId={currentSession.facingIdentity !== undefined ? currentSession.facingIdentity?.id ?? null : resolveUserIdentity(currentSession.characterId,"story")?.id ?? null} leadId={currentSession.characterId} illustration={message.illustration}
                                 pending={illustrationPending} onRegenerate={details => storyIllustrations.regenerate(message, details)} selecting={storyMultiSelect} /> : undefined}
-                              summaryTag={boundPreset?.story_summary_tag}
                               serifIframeFallback
                             />
                             {!storyMultiSelect && versions.length > 1 && <div className="story-reply-versions" role="group" aria-label="剧情回复版本"

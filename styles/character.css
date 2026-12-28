@@ -1114,6 +1114,28 @@
   border-color: var(--c-text-title);
 }
 
+.char-location-input {
+  width: 100%;
+  min-height: 30px;
+  background: color-mix(in srgb, var(--c-input) 50%, transparent);
+  border: 1px dashed #666;
+  color: var(--c-text-title);
+  font-family: inherit;
+  font-size: calc(11.7px * var(--app-text-scale, 1));
+  line-height: 1.25;
+  padding: 4px 6px;
+}
+
+.char-location-input:focus {
+  outline: none;
+  border-color: var(--c-text-title);
+}
+
+.char-location-input::placeholder {
+  color: var(--c-text-secondary);
+  opacity: 0.7;
+}
+
 .char-timezone-sheet-backdrop {
   position: fixed;
   inset: 0;
@@ -1263,6 +1285,22 @@
   white-space: pre-wrap;
   margin: 0;
   color: var(--c-text-title);
+}
+
+/* Persona 正文固定高度，内容超长时在框内滚动查看 */
+.char-persona-scroll {
+  max-height: 300px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  padding-right: 4px;
+}
+
+.char-persona-textarea {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
 }
 
 .char-archive-actions {

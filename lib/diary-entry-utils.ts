@@ -70,7 +70,7 @@ export function normalizeBlocks(value: unknown, fallbackBody: string): DiaryEntr
   const blocks = raw
     .map((block): DiaryEntryBlock | null => {
       if (typeof block === "string") {
-        const text = cleanMultilineText(block, 900);
+        const text = cleanMultilineText(block, 1600);
         return text ? { type: "paragraph", text } : null;
       }
       if (!block || typeof block !== "object") return null;
@@ -88,8 +88,8 @@ export function normalizeBlocks(value: unknown, fallbackBody: string): DiaryEntr
       }
 
       if (type === "correction" || type === "strike" || type === "redaction") {
-        const text = cleanText(record.text ?? record.from ?? record.old, 220);
-        const replacement = cleanText(record.replacement ?? record.to ?? record.new, 220);
+        const text = cleanText(record.text ?? record.from ?? record.old, 360);
+        const replacement = cleanText(record.replacement ?? record.to ?? record.new, 360);
         if (!text && !replacement) return null;
         return { type: "correction", text: text || replacement, replacement: replacement || undefined };
       }
@@ -105,11 +105,11 @@ export function normalizeBlocks(value: unknown, fallbackBody: string): DiaryEntr
       }
 
       if (type === "quote") {
-        const text = cleanMultilineText(record.text ?? record.content ?? record.body, 500);
+        const text = cleanMultilineText(record.text ?? record.content ?? record.body, 900);
         return text ? { type: "quote", text } : null;
       }
 
-      const text = cleanMultilineText(record.text ?? record.content ?? record.body, 900);
+      const text = cleanMultilineText(record.text ?? record.content ?? record.body, 1600);
       return text ? { type: "paragraph", text } : null;
     })
     .filter((block): block is DiaryEntryBlock => Boolean(block))
@@ -117,7 +117,7 @@ export function normalizeBlocks(value: unknown, fallbackBody: string): DiaryEntr
 
   if (blocks.length > 0) return blocks;
 
-  const paragraphs = cleanMultilineText(fallbackBody, 3000)
+  const paragraphs = cleanMultilineText(fallbackBody, 6000)
     .split(/\n{2,}|\n/)
     .map(text => text.trim())
     .filter(Boolean)
@@ -133,7 +133,7 @@ export function parseDiaryEntryContent(content: string): ParsedDiaryEntry {
   const parsed = parseJsonLike(trimmed);
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    const body = cleanMultilineText(trimmed, 3000) || "今天也留下了一点痕迹。";
+    const body = cleanMultilineText(trimmed, 6000) || "今天也留下了一点痕迹。";
     return {
       title: body.slice(0, 20) || "未命名日记",
       dateLabel: "",
@@ -146,7 +146,7 @@ export function parseDiaryEntryContent(content: string): ParsedDiaryEntry {
   }
 
   const record = parsed as Record<string, unknown>;
-  const body = cleanMultilineText(record.body ?? record.content ?? record.text, 6000);
+  const body = cleanMultilineText(record.body ?? record.content ?? record.text, 12000);
   const blocks = normalizeBlocks(record.blocks ?? record.sections ?? record.items, body);
   const combinedBody = body || blocks.map(block => {
     if (block.type === "paragraph" || block.type === "quote") return block.text;

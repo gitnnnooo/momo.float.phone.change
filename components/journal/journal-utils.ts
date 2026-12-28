@@ -1,5 +1,7 @@
 // 日记簿 · 日期与文本格式化（纯函数，供各页面复用）
 
+import { getBilingualOriginal } from "@/lib/bilingual-text";
+
 const WEEKDAYS = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
 const MONTHS_EN = [
   "January", "February", "March", "April", "May", "June",
@@ -53,9 +55,9 @@ export function monthGroupLabel(value: string): string {
   return `${date.getFullYear()}年${date.getMonth() + 1}月`;
 }
 
-/** 卡片摘要：压成长度受控的一段 */
+/** 卡片摘要：压成长度受控的一段（双语文本只取原文） */
 export function previewText(body: string, maxLength = 52): string {
-  const normalized = body.replace(/\s+/g, " ").trim();
+  const normalized = getBilingualOriginal(body).replace(/\s+/g, " ").trim();
   return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}…` : normalized;
 }
 

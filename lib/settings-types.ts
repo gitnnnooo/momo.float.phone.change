@@ -105,6 +105,13 @@ export type PresetPromptGroup = {
     name: string;
 };
 
+/** 条目单选组：同一组内只允许开启一个条目（全部关闭表示不限制）。 */
+export type PresetPromptChoiceGroup = {
+    id: string;
+    name: string;
+    identifiers: string[];
+};
+
 export type PresetConfig = SettingItemMeta & {
     builtIn?: boolean;
     builtInVersion?: number;
@@ -114,6 +121,8 @@ export type PresetConfig = SettingItemMeta & {
     promptGroups?: PresetPromptGroup[];
     /** 条目 identifier → 分组 id；没有映射表示未加入分组 */
     promptGroupMap?: Record<string, string>;
+    /** 条目单选组：同组内同时只允许开启一个条目 */
+    promptChoiceGroups?: PresetPromptChoiceGroup[];
     temperature: number;
     top_p: number;
     top_k: number;
@@ -143,20 +152,10 @@ export type PresetConfig = SettingItemMeta & {
     wi_format?: string;
     scenario_format?: string;
     personality_format?: string;
-    story_summary_tag?: string;
-    /** 线下/剧情模式的思维链标签名：从模型输出的 XML 里提取思考过程（默认 thinking，兼容 thought）。
-     *  仅当 offline_thinking_enabled 开启时才启用标签解析；关闭时走模型原生 reasoning。 */
-    thinking_tag?: string;
-    /** 线上模式的思维链标签名：从模型输出的 XML 里提取思考过程（默认 thinking）。
-     *  仅当 online_thinking_enabled 开启时才启用标签解析；关闭时走模型原生 reasoning。 */
-    online_thinking_tag?: string;
     /** 线上模式是否启用思维链标签解析（默认关；关 = 走模型原生 reasoning） */
     online_thinking_enabled?: boolean;
     /** 线下模式是否启用思维链标签解析（默认关；关 = 走模型原生 reasoning） */
     offline_thinking_enabled?: boolean;
-    /** 模型回复中直接剔除的文本片段列表（字面量删除，不走正则）：如 <思考结束> 等残留标签，
-     *  生成时即删除，不进入消息、不进入发给模型的记录。 */
-    strip_texts?: string[];
     prompt_order?: PromptOrderEntry[];
     prompts: Prompt[];
 };

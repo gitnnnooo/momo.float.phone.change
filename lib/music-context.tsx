@@ -15,7 +15,7 @@ import { asmr18StreamUrl } from "./asmr18-service";
 import { blgoStreamUrl } from "./blgo-service";
 
 /** 旧版 Fans / Blgo 曲目存的是 CDN 直链（现已拒绝浏览器跨域请求），播放前换成本地代理地址。 */
-function repairFansStreamUrl(track: MusicTrack): MusicTrack {
+export function repairFansStreamUrl(track: MusicTrack): MusicTrack {
     const url = track.streamUrl;
     if (!url || !url.includes("cdn3.cloudintech.net")) return track;
     if (track.id.startsWith("asmr18_")) {
@@ -136,6 +136,28 @@ registerKvMigration(SCOPE_STORAGE_KEYS.asmr.queue);
 registerKvMigration(SCOPE_STORAGE_KEYS.asmr.current);
 registerKvMigration(SCOPE_STORAGE_KEYS.asmr.position);
 
+/** 音量按通道独立保存：主列表（ASMR）与背景列表互不覆盖 */
+export const MAIN_VOLUME_STORAGE_KEYS: Record<MusicScope, string> = {
+    music: "ai_phone_music_volume_v1",
+    asmr: "ai_phone_asmr_volume_v1",
+};
+registerKvMigration(MAIN_VOLUME_STORAGE_KEYS.music);
+registerKvMigration(MAIN_VOLUME_STORAGE_KEYS.asmr);
+
+function loadPersistedVolume(scope: MusicScope): number {
+    if (typeof window === "undefined") return 0.8;
+    try {
+        const raw = kvGet(MAIN_VOLUME_STORAGE_KEYS[scope]);
+        if (!raw) return 0.8;
+        const value = Number(raw);
+        return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0.8;
+    } catch { return 0.8; }
+}
+
+function persistVolume(scope: MusicScope, vol: number): void {
+    try { kvSet(MAIN_VOLUME_STORAGE_KEYS[scope], String(vol)); } catch { /* ignore */ }
+}
+
 /** 载入某通道的播放列表（音乐通道会剔除 ASMR 曲目）。 */
 function loadPersistedQueue(scope: MusicScope = "music"): MusicTrack[] {
     if (typeof window === "undefined") return [];
@@ -235,7 +257,8 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     const [duration, setDuration] = useState(0);
     const [playMode, setPlayMode] = useState<PlayMode>("sequence");
     const [queue, setQueueRaw] = useState<MusicTrack[]>(() => loadPersistedQueue("music"));
-    const [volume, setVolumeState] = useState(0.8);
+    const [volume, setVolumeState] = useState(() => loadPersistedVolume("music"));
+    const volumeRef = useRef(volume);
     const [showFullPlayer, setShowFullPlayer] = useState(false);
     const [floatDismissed, setFloatDismissed] = useState(false);
 
@@ -288,7 +311,7 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     // Initialize audio element once
     useEffect(() => {
         const audio = new Audio();
-        audio.volume = 0.8;
+        audio.volume = volumeRef.current;
         audioRef.current = audio;
 
         audio.addEventListener("timeupdate", () => {
@@ -446,9 +469,13 @@ export function MusicProvider({ children }: { children: ReactNode }) {
         setIsPlaying(false);
         setDuration(0);
 
-        // 3. 切到新通道
+        // 3. 切到新通道，载入该通道自己的音量
         scopeRef.current = next;
         setScope(next);
+        const nextVolume = loadPersistedVolume(next);
+        volumeRef.current = nextVolume;
+        setVolumeState(nextVolume);
+        if (audio) audio.volume = nextVolume;
 
         // 4. 载入新通道的数据；进度必须与当前曲目对得上，作为「待续播」位置
         const nextQueue = loadPersistedQueue(next);
@@ -628,8 +655,10 @@ export function MusicProvider({ children }: { children: ReactNode }) {
 
     const setVolume = useCallback((vol: number) => {
         const clamped = Math.max(0, Math.min(1, vol));
+        volumeRef.current = clamped;
         setVolumeState(clamped);
         if (audioRef.current) audioRef.current.volume = clamped;
+        persistVolume(scopeRef.current, clamped);
     }, []);
 
     const stop = useCallback(() => {

@@ -57,7 +57,7 @@ export type MailboxSettings = {
   intervalDays: number;
   /** 每个角色每月最多自动写几封（1–10） */
   monthlyLimit: number;
-  /** 可参与夜间自动写信的角色 id；空数组代表全部角色 */
+  /** 可参与夜间自动写信的角色 id；空数组表示未选择任何角色 */
   characterIds: string[];
   /** 信集封面 / 侧边照片；留空时使用默认图 */
   bookCoverUrl?: string;

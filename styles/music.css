@@ -2419,11 +2419,12 @@
     margin-left: auto;
 }
 
-/* 抽屉顶部页签：播放列表 / 收藏 */
+/* 抽屉底部页签：默认列表 / 背景 */
 .music-queue-tabs {
     display: flex;
     gap: 6px;
-    padding: 0 18px 8px;
+    padding: 8px 18px 12px;
+    border-top: 1px solid var(--c-music-surface);
     flex-shrink: 0;
 }
 
@@ -2659,6 +2660,99 @@
     font-size: calc(11px*var(--app-text-scale,1));
     line-height: 1.9;
     color: var(--c-music-accent);
+    opacity: 0.75;
+}
+
+/* ── ASMR 背景列表：顶端切换、背景播放界面与标签页控制区 ── */
+
+.mp-layer-switch {
+    position: absolute;
+    left: 50%;
+    top: 4px;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--c-music-text) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--c-music-text) 10%, transparent);
+    backdrop-filter: blur(12px);
+    z-index: 3;
+}
+
+.mp-layer-switch button {
+    min-width: 46px;
+    padding: 5px 12px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--c-music-accent);
+    font-family: inherit;
+    font-size: calc(11px * var(--app-text-scale, 1));
+    cursor: pointer;
+    transition: background 160ms ease, color 160ms ease;
+}
+
+.mp-layer-switch button[data-active] {
+    background: var(--c-music-surface-solid);
+    color: var(--c-music-text);
+    font-weight: 600;
+}
+
+.mp-layer-volume-panel {
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px 20px 2px;
+}
+
+.mp-controls .music-player-ctrl-btn[data-active] {
+    color: var(--c-music-primary);
+}
+
+.asmr-bg-volume-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: calc(10px * var(--app-text-scale, 1));
+    color: var(--c-music-accent);
+}
+
+.asmr-bg-volume-row > span:first-child {
+    flex: 0 0 auto;
+    min-width: 0;
+    color: var(--c-music-text);
+}
+
+.asmr-bg-volume-row input[type="range"] {
+    flex: 1;
+    min-width: 0;
+    height: 18px;
+    accent-color: var(--c-music-primary);
+    cursor: pointer;
+}
+
+.asmr-bg-volume-val {
+    flex: 0 0 auto;
+    min-width: 30px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.asmr-bg-reset-btn {
+    flex: 0 0 auto;
+    padding: 2px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--c-music-surface);
+    background: none;
+    color: var(--c-music-accent);
+    font-size: calc(9px * var(--app-text-scale, 1));
+    cursor: pointer;
+}
+
+.music-queue-item-bg {
     opacity: 0.75;
 }
 

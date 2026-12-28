@@ -10,7 +10,7 @@ import {
     resetBuiltinPreset,
     UNSUPPORTED_IMPORT_FORMAT,
 } from "@/lib/settings-storage";
-import type { CompositePresetSegment, GenerationParameterKey, PresetConfig, Prompt, PromptOrderEntry } from "@/lib/settings-types";
+import type { CompositePresetSegment, GenerationParameterKey, PresetConfig, PresetPromptGroup, Prompt, PromptOrderEntry } from "@/lib/settings-types";
 import {
     GENERATION_PARAMETER_KEYS,
     resolveEnabledGenerationParameters,
@@ -276,8 +276,14 @@ function buildPromptRenderItems(
 /**
  * 按预设自定义分组展示：保持条目原有顺序，连续且同组的条目收在一个组标题下。
  * 分组默认折叠，展开状态由 expandedGroupIds 控制；未分组的条目原样展示。
+ * showEmptyGroups 为真时，没有任何条目的分组也显示组标题（按 promptGroups 顺序落在相邻非空分组之间）。
  */
-function applyPromptGroups(preset: PresetConfig, items: PromptRenderItem[], expandedGroupIds: Set<string>): PromptRenderItem[] {
+function applyPromptGroups(
+    preset: PresetConfig,
+    items: PromptRenderItem[],
+    expandedGroupIds: Set<string>,
+    showEmptyGroups: boolean = false,
+): PromptRenderItem[] {
     const groups = preset.promptGroups;
     const mapping = preset.promptGroupMap;
     if (!groups?.length || !mapping) return items;
@@ -320,6 +326,62 @@ function applyPromptGroups(preset: PresetConfig, items: PromptRenderItem[], expa
         runPrompts.push(item.prompt);
     }
     flushRun();
+
+    if (showEmptyGroups) {
+        const nonEmptyGroupIds = new Set(
+            (preset.prompts ?? [])
+                .map(prompt => mapping[prompt.identifier])
+                .filter((groupId): groupId is string => Boolean(groupId)),
+        );
+        const emptyGroups = groups.filter(group => !nonEmptyGroupIds.has(group.id));
+        if (emptyGroups.length > 0) {
+            const headerIndexByGroup = new Map<string, number>();
+            out.forEach((item, index) => {
+                if (item.type === "prompt-group-header" && !headerIndexByGroup.has(item.groupKey)) {
+                    headerIndexByGroup.set(item.groupKey, index);
+                }
+            });
+            for (const group of emptyGroups) {
+                const groupIndex = groups.findIndex(entry => entry.id === group.id);
+                let insertAt = -1;
+                // 优先落在后一个已渲染的非空分组之前
+                for (let i = groupIndex + 1; i < groups.length; i += 1) {
+                    const nextHeader = headerIndexByGroup.get(groups[i].id);
+                    if (nextHeader !== undefined) {
+                        insertAt = nextHeader;
+                        break;
+                    }
+                }
+                // 后面没有非空分组时，落在前一个非空分组整块之后
+                if (insertAt < 0) {
+                    for (let i = groupIndex - 1; i >= 0; i -= 1) {
+                        const prevHeader = headerIndexByGroup.get(groups[i].id);
+                        if (prevHeader === undefined) continue;
+                        let end = prevHeader + 1;
+                        while (end < out.length) {
+                            const next = out[end];
+                            if (next.type === "item" && mapping[next.prompt.identifier] === groups[i].id) end += 1;
+                            else break;
+                        }
+                        insertAt = end;
+                        break;
+                    }
+                }
+                if (insertAt < 0) insertAt = out.length;
+                out.splice(insertAt, 0, {
+                    type: "prompt-group-header",
+                    groupKey: group.id,
+                    label: group.name,
+                    count: 0,
+                    prompts: [],
+                });
+                for (const [key, value] of headerIndexByGroup) {
+                    if (value >= insertAt) headerIndexByGroup.set(key, value + 1);
+                }
+                headerIndexByGroup.set(group.id, insertAt);
+            }
+        }
+    }
     return out;
 }
 
@@ -384,6 +446,11 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
     const [stitchSourcePresetId, setStitchSourcePresetId] = useState("");
     const [stitchSelectedIds, setStitchSelectedIds] = useState<Set<string>>(new Set());
     const [stitchInsertAfter, setStitchInsertAfter] = useState("__end__");
+    // 导入条目时放入目标预设的分组
+    const [stitchTargetGroupId, setStitchTargetGroupId] = useState("");
+    const [stitchNewGroupName, setStitchNewGroupName] = useState("");
+    const [stitchGroupPickerOpen, setStitchGroupPickerOpen] = useState(false);
+    const stitchGroupPickerRef = useRef<HTMLDivElement | null>(null);
 
     // ── 按 App 筛选（高亮/仅显示/仅折叠/同类折叠） ──
     const [appFilterMode, setAppFilterMode] = useState<AppFilterMode>("highlight");
@@ -476,8 +543,10 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
     const promptRenderItems = useMemo(() => {
         if (!activePreset) return [];
         // 缝合预设也支持自己的分组展示（用的是它自身的 promptGroups，不继承源预设）
-        return applyPromptGroups(activePreset, filteredPromptItems, expandedPromptGroups);
-    }, [activePreset, filteredPromptItems, expandedPromptGroups]);
+        // 空区块只在默认展示模式下插入（折叠/筛选模式下条目会被收敛成组，找不到可靠锚点）
+        const showEmptyGroups = appFilterMode === "highlight";
+        return applyPromptGroups(activePreset, filteredPromptItems, expandedPromptGroups, showEmptyGroups);
+    }, [activePreset, filteredPromptItems, expandedPromptGroups, appFilterMode]);
     // 可选集合：分组折叠只是隐藏条目，不影响它是否已被选中
     const selectablePromptIds = useMemo(
         () => new Set(
@@ -824,13 +893,19 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
     const autoSaveComposedIdRef = useRef<string | null>(null);
 
     /** 拼接内容一变就落库：新建时立即生成 D，后续追加/删减/排序直接更新同一条 */
-    const autoSaveCompositePreset = useCallback((name: string, segments: CompositePresetSegment[], parameterPresetId: string) => {
+    const autoSaveCompositePreset = useCallback((
+        name: string,
+        segments: CompositePresetSegment[],
+        parameterPresetId: string,
+        promptGroups: PresetPromptGroup[] = [],
+        promptGroupMap: Record<string, string> = {},
+    ) => {
         if (segments.length === 0) return;
         const finalName = name.trim() || "缝合预设";
         const composedFrom = { segments, parameterPresetId };
         if (composeEditingId) {
             persist(presets.map((preset) => (preset.id === composeEditingId
-                ? { ...preset, name: finalName, composedFrom, updatedAt: Date.now() }
+                ? { ...preset, name: finalName, composedFrom, promptGroups, promptGroupMap, updatedAt: Date.now() }
                 : preset)));
             return;
         }
@@ -838,7 +913,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         if (createdId) {
             if (!presets.some((preset) => preset.id === createdId)) return;
             persist(presets.map((preset) => (preset.id === createdId
-                ? { ...preset, name: finalName, composedFrom, updatedAt: Date.now() }
+                ? { ...preset, name: finalName, composedFrom, promptGroups, promptGroupMap, updatedAt: Date.now() }
                 : preset)));
             return;
         }
@@ -850,6 +925,8 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
             ...base,
             description: `缝合预设：${sourceNames.join(" + ")}`,
             composedFrom,
+            promptGroups,
+            promptGroupMap,
         };
         autoSaveComposedIdRef.current = composite.id;
         // 新建的缝合预设也默认排在最后
@@ -953,6 +1030,9 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         setStitchSourcePresetId(source?.id || "");
         setStitchSelectedIds(new Set());
         setStitchInsertAfter("__end__");
+        setStitchTargetGroupId("");
+        setStitchNewGroupName("");
+        setStitchGroupPickerOpen(false);
         setStitchOpen(true);
     }, [presets]);
 
@@ -964,6 +1044,23 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
             return next;
         });
     };
+
+    // 缝合弹窗内「选择分组」悬浮框：点击外部或按 ESC 关闭
+    useEffect(() => {
+        if (!stitchGroupPickerOpen) return;
+        const handlePointerDown = (event: PointerEvent) => {
+            if (!stitchGroupPickerRef.current?.contains(event.target as Node)) setStitchGroupPickerOpen(false);
+        };
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape") setStitchGroupPickerOpen(false);
+        };
+        document.addEventListener("pointerdown", handlePointerDown, true);
+        document.addEventListener("keydown", handleKeyDown);
+        return () => {
+            document.removeEventListener("pointerdown", handlePointerDown, true);
+            document.removeEventListener("keydown", handleKeyDown);
+        };
+    }, [stitchGroupPickerOpen]);
 
     const importStitchedPrompts = () => {
         const target = presets.find((preset) => preset.id === editingId);
@@ -1012,7 +1109,27 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                 : Math.max(0, baseOrder.findIndex((entry) => entry.identifier === stitchInsertAfter) + 1);
         const nextOrder = [...baseOrder];
         nextOrder.splice(insertIndex, 0, ...importedOrder);
-        updatePreset(target.id, { prompts: [...target.prompts, ...importedPrompts], prompt_order: nextOrder });
+        // 按所选分组写入目标预设的分组数据
+        const importedIds = importedPrompts.map((prompt) => prompt.identifier);
+        const nextGroups = [...(target.promptGroups ?? [])];
+        const nextGroupMap = { ...(target.promptGroupMap ?? {}) };
+        let groupId = stitchTargetGroupId;
+        if (groupId === "__new__") {
+            const existingNames = new Set(nextGroups.map((group) => group.name));
+            let groupName = stitchNewGroupName.trim() || `分组 ${nextGroups.length + 1}`;
+            if (existingNames.has(groupName)) {
+                window.alert(`已存在名为“${groupName}”的分组，请换一个名称。`);
+                return;
+            }
+            groupId = `prompt-group-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            nextGroups.push({ id: groupId, name: groupName });
+        }
+        if (groupId) importedIds.forEach((identifier) => { nextGroupMap[identifier] = groupId; });
+        updatePreset(target.id, {
+            prompts: [...target.prompts, ...importedPrompts],
+            prompt_order: nextOrder,
+            ...(groupId ? { promptGroups: nextGroups, promptGroupMap: nextGroupMap } : {}),
+        });
         setStitchOpen(false);
     };
 
@@ -1081,6 +1198,28 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
             prompt.identifier === promptId ? updater(prompt) : prompt,
         );
         updatePreset(preset.id, { ...updates, prompts: newPrompts });
+    };
+
+    /** 切换条目开关；若条目属于单选组，开启时自动关闭同组其他条目 */
+    const togglePromptEnabled = (preset: PresetConfig, promptId: string, enabled: boolean) => {
+        const choiceGroup = enabled
+            ? (preset.promptChoiceGroups ?? []).find(group => group.identifiers.includes(promptId))
+            : undefined;
+        const peerIds = new Set((choiceGroup?.identifiers ?? []).filter(id => id !== promptId));
+        const newPrompts = preset.prompts.map(prompt => {
+            if (prompt.identifier === promptId) return { ...prompt, enabled };
+            if (peerIds.has(prompt.identifier) && prompt.enabled) return { ...prompt, enabled: false };
+            return prompt;
+        });
+        const newOrder = preset.prompt_order?.map(entry => {
+            if (entry.identifier === promptId) return { ...entry, enabled };
+            if (peerIds.has(entry.identifier) && entry.enabled) return { ...entry, enabled: false };
+            return entry;
+        });
+        updatePreset(preset.id, {
+            prompts: newPrompts,
+            ...(newOrder ? { prompt_order: newOrder } : {}),
+        });
     };
 
     /** 缝合预设：只允许在 D 里开关条目，不改内容；关闭状态记录在分段定义上 */
@@ -1410,7 +1549,18 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                     ? (preset.prompt_order.find(o => o.identifier === p.identifier)?.enabled ?? p.enabled)
                     : p.enabled),
         }));
-        updatePreset(preset.id, { prompts: [...preset.prompts, newPrompt], prompt_order: newOrder });
+        const inheritedGroupId = preset.promptGroupMap?.[afterIdentifier];
+        const nextGroupMap = inheritedGroupId
+            ? { ...(preset.promptGroupMap ?? {}), [newPrompt.identifier]: inheritedGroupId }
+            : undefined;
+        updatePreset(preset.id, {
+            prompts: [...preset.prompts, newPrompt],
+            prompt_order: newOrder,
+            ...(nextGroupMap ? { promptGroupMap: nextGroupMap } : {}),
+        });
+        if (inheritedGroupId) {
+            setExpandedPromptGroups(prev => new Set(prev).add(inheritedGroupId));
+        }
         swipe.close();
         setEditingPromptId(newPrompt.identifier);
         window.setTimeout(() => {
@@ -1422,8 +1572,10 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
 
     // ── 条目级导入/导出（左滑「替换/导出」+ 底部「添加条目」菜单） ──
     const [addEntryMenuOpen, setAddEntryMenuOpen] = useState(false);
+    // 添加条目时选择要放入的区块（空字符串表示末尾不分组）
+    const [addEntrySectionId, setAddEntrySectionId] = useState("");
     const entryFileInputRef = useRef<HTMLInputElement>(null);
-    const entryImportModeRef = useRef<{ mode: "append" } | { mode: "replace"; identifier: string } | null>(null);
+    const entryImportModeRef = useRef<{ mode: "append"; sectionId?: string } | { mode: "replace"; identifier: string } | null>(null);
 
     const sanitizePromptImport = (raw: unknown, fallbackIdentifier: string): Prompt | null => {
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -1448,30 +1600,87 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         return prompt;
     };
 
-    const createPromptAtEnd = (preset: PresetConfig) => {
-        const newPrompt = {
+    /** 把新条目插入指定区块：放在该区块当前最后一条之后，并写入区块映射；不选区块则放末尾不分组 */
+    const insertNewPrompts = (preset: PresetConfig, newPrompts: Prompt[], sectionId: string) => {
+        const displayed = buildDisplayedPrompts(preset);
+        const baseOrder: PromptOrderEntry[] = displayed.map(p => ({
+            identifier: p.identifier,
+            enabled: preset.prompt_order
+                ? (preset.prompt_order.find(o => o.identifier === p.identifier)?.enabled ?? p.enabled)
+                : p.enabled,
+        }));
+        const isSection = Boolean(sectionId) && (preset.promptGroups ?? []).some(group => group.id === sectionId);
+        let insertIndex = baseOrder.length;
+        if (isSection) {
+            const mapping = preset.promptGroupMap ?? {};
+            let sectionLastIndex = -1;
+            for (let i = baseOrder.length - 1; i >= 0; i -= 1) {
+                if (mapping[baseOrder[i].identifier] === sectionId) {
+                    sectionLastIndex = i;
+                    break;
+                }
+            }
+            if (sectionLastIndex >= 0) {
+                insertIndex = sectionLastIndex + 1;
+            } else {
+                // 空区块：按 promptGroups 顺序插在前一个非空区块的最后一条之后
+                const groups = preset.promptGroups ?? [];
+                const groupIndex = groups.findIndex(group => group.id === sectionId);
+                const precedingGroupIds = new Set(
+                    groups.slice(0, groupIndex < 0 ? 0 : groupIndex).map(group => group.id),
+                );
+                for (let i = baseOrder.length - 1; i >= 0; i -= 1) {
+                    const groupId = mapping[baseOrder[i].identifier];
+                    if (groupId && precedingGroupIds.has(groupId)) {
+                        insertIndex = i + 1;
+                        break;
+                    }
+                }
+            }
+        }
+        const newOrderEntries: PromptOrderEntry[] = newPrompts.map(p => ({ identifier: p.identifier, enabled: p.enabled }));
+        const newOrder = [
+            ...baseOrder.slice(0, insertIndex),
+            ...newOrderEntries,
+            ...baseOrder.slice(insertIndex),
+        ];
+        const nextPrompts = [...(preset.prompts || []), ...newPrompts];
+        const nextMap = isSection
+            ? {
+                ...(preset.promptGroupMap ?? {}),
+                ...Object.fromEntries(newPrompts.map(p => [p.identifier, sectionId])),
+            }
+            : undefined;
+        updatePreset(preset.id, {
+            prompts: nextPrompts,
+            prompt_order: newOrder,
+            ...(nextMap ? { promptGroupMap: nextMap } : {}),
+        });
+        if (isSection) {
+            setExpandedPromptGroups(prev => new Set(prev).add(sectionId));
+        }
+    };
+
+    const createPromptAtEnd = (preset: PresetConfig, sectionId: string = "") => {
+        const newPrompt: Prompt = {
             identifier: `prompt-${Date.now()}`,
             name: "新提示词",
-            role: "system" as const,
+            role: "system",
             content: "",
             injection_depth: 0,
             enabled: true,
         };
         // 顺序表以当前显示顺序为基础追加，不能按 prompts 数组重建：拖动排序只改
         // prompt_order、不动数组，按数组重建会把用户拖好的顺序打回创建顺序。
-        const displayed = buildDisplayedPrompts(preset);
-        const newOrder = [...displayed, newPrompt].map(p => ({
-            identifier: p.identifier,
-            enabled: p.identifier === newPrompt.identifier
-                ? true
-                : (preset.prompt_order
-                    ? (preset.prompt_order.find(o => o.identifier === p.identifier)?.enabled ?? p.enabled)
-                    : p.enabled),
-        }));
-        updatePreset(preset.id, { prompts: [...(preset.prompts || []), newPrompt], prompt_order: newOrder });
+        insertNewPrompts(preset, [newPrompt], sectionId);
+        window.setTimeout(() => {
+            promptListRef.current
+                ?.querySelector(`[data-swipe-id="${CSS.escape(newPrompt.identifier)}"]`)
+                ?.scrollIntoView({ behavior: "smooth", block: "center" });
+        }, 80);
     };
 
-    const appendImportedPrompts = (preset: PresetConfig, raws: unknown[]) => {
+    const appendImportedPrompts = (preset: PresetConfig, raws: unknown[], sectionId: string = "") => {
         const base = Date.now();
         const sanitized = raws
             .map((raw, i) => sanitizePromptImport(raw, `prompt-${base + i}`))
@@ -1488,18 +1697,8 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
             used.add(id);
             return { ...p, identifier: id };
         });
-        const newPrompts = [...(preset.prompts || []), ...appended];
-        // 同 createPromptAtEnd：以显示顺序为基础追加，保住用户拖好的顺序
-        const appendedIds = new Set(appended.map(p => p.identifier));
-        const newOrder = [...buildDisplayedPrompts(preset), ...appended].map(p => ({
-            identifier: p.identifier,
-            enabled: appendedIds.has(p.identifier)
-                ? p.enabled
-                : (preset.prompt_order
-                    ? (preset.prompt_order.find(o => o.identifier === p.identifier)?.enabled ?? p.enabled)
-                    : p.enabled),
-        }));
-        updatePreset(preset.id, { prompts: newPrompts, prompt_order: newOrder });
+        // 同 createPromptAtEnd：以显示顺序为基础插入，保住用户拖好的顺序
+        insertNewPrompts(preset, appended, sectionId);
         if (appended.length === 1) setEditingPromptId(appended[0].identifier);
         window.setTimeout(() => {
             promptListRef.current
@@ -1545,7 +1744,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                 const parsed = JSON.parse(event.target?.result as string);
                 const items = Array.isArray(parsed) ? parsed : [parsed];
                 if (mode.mode === "replace") replaceImportedPrompt(preset, mode.identifier, items[0]);
-                else appendImportedPrompts(preset, items);
+                else appendImportedPrompts(preset, items, mode.sectionId ?? "");
             } catch {
                 setImportError("无法解析条目文件，格式不正确。");
             }
@@ -1967,49 +2166,10 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                             </div>
                                                         </div>
 
-                                                        <div className="flex flex-col gap-2 col-span-full">
-                                                            <label className="ui-slider-label">剧情/线下模式摘要字段</label>
-                                                            <input
-                                                                type="text"
-                                                                value={preset.story_summary_tag || "summary"}
-                                                                onChange={(e) => updatePreset(preset.id, { story_summary_tag: e.target.value })}
-                                                                placeholder="summary"
-                                                                className="ui-input"
-                                                            />
-                                                            <div className="ui-slider-hint">
-                                                                用于从剧情模式和聊天线下模式的原始 XML 输出中提取事件摘要字段名。默认读取 {"<summary>"}。
-                                                            </div>
-                                                        </div>
-                                                        <div className="flex flex-col gap-2 col-span-full">
-                                                            <label className="ui-slider-label">剧情/线下模式思维链字段</label>
-                                                            <input
-                                                                type="text"
-                                                                value={preset.thinking_tag || "thinking"}
-                                                                onChange={(e) => updatePreset(preset.id, { thinking_tag: e.target.value })}
-                                                                placeholder="thinking"
-                                                                className="ui-input"
-                                                            />
-                                                            <div className="ui-slider-hint">
-                                                                从线下模式原始 XML 中提取思考过程（思维链）的字段名。仅当下方「线下思维链解析」开启时生效；关闭时走模型原生思维链。
-                                                            </div>
-                                                        </div>
-                                                        <div className="flex flex-col gap-2 col-span-full">
-                                                            <label className="ui-slider-label">线上模式思维链字段</label>
-                                                            <input
-                                                                type="text"
-                                                                value={preset.online_thinking_tag || "thinking"}
-                                                                onChange={(e) => updatePreset(preset.id, { online_thinking_tag: e.target.value })}
-                                                                placeholder="thinking"
-                                                                className="ui-input"
-                                                            />
-                                                            <div className="ui-slider-hint">
-                                                                从线上模式 AI 输出中提取思考过程（思维链）的标签字段名。仅当下方「线上思维链解析」开启时生效；关闭时走模型原生思维链。
-                                                            </div>
-                                                        </div>
                                                         <div className="flex items-center justify-between gap-3 col-span-full">
                                                             <div className="flex flex-col gap-1">
                                                                 <label className="ui-slider-label">线上思维链解析</label>
-                                                                <span className="ui-slider-hint">开启后按上方标签字段解析线上思维链；关闭走模型原生思维链（官方默认）</span>
+                                                                <span className="ui-slider-hint">开启后从线上输出中解析 &lt;thinking&gt; 思维链；关闭走模型原生思维链（官方默认）</span>
                                                             </div>
                                                             <label className="ui-mini-toggle" onClick={(e) => e.stopPropagation()}>
                                                                 <input
@@ -2022,7 +2182,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                         <div className="flex items-center justify-between gap-3 col-span-full">
                                                             <div className="flex flex-col gap-1">
                                                                 <label className="ui-slider-label">线下思维链解析</label>
-                                                                <span className="ui-slider-hint">开启后按「剧情/线下模式思维链字段」解析线下思维链；关闭走模型原生思维链（官方默认）</span>
+                                                                <span className="ui-slider-hint">开启后从剧情/线下输出中解析 &lt;thinking&gt; 思维链；关闭走模型原生思维链（官方默认）</span>
                                                             </div>
                                                             <label className="ui-mini-toggle" onClick={(e) => e.stopPropagation()}>
                                                                 <input
@@ -2031,21 +2191,6 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                                     onChange={(e) => updatePreset(preset.id, { offline_thinking_enabled: e.target.checked })}
                                                                 />
                                                             </label>
-                                                        </div>
-                                                        <div className="flex flex-col gap-2 col-span-full">
-                                                            <label className="ui-slider-label">剔除文本（一行一个）</label>
-                                                            <textarea
-                                                                rows={3}
-                                                                value={(preset.strip_texts || []).join("\n")}
-                                                                onChange={(e) => updatePreset(preset.id, {
-                                                                    strip_texts: e.target.value.split("\n").map(s => s.trim()).filter(Boolean),
-                                                                })}
-                                                                placeholder={"<思考结束>\n</思考结束>"}
-                                                                className="ui-input"
-                                                            />
-                                                            <div className="ui-slider-hint">
-                                                                模型回复中出现这些文本时直接删除，不进入消息、不进入发给模型的记录（如思维链残留标签）。字面量删除，不走正则。
-                                                            </div>
                                                         </div>
                                                     </div>
                                                 </div>
@@ -2271,6 +2416,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                                 groupClickGuardRef.current = false;
                                                                 return;
                                                             }
+                                                            if (renderItem.count === 0) return;
                                                             setExpandedPromptGroups(prev => {
                                                                 const next = new Set(prev);
                                                                 if (next.has(renderItem.groupKey)) next.delete(renderItem.groupKey);
@@ -2281,7 +2427,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                     >
                                                         <div className="flex items-center justify-between cursor-pointer">
                                                             <div className="flex items-center gap-2">
-                                                                {selectMode && (
+                                                                {selectMode && renderItem.count > 0 && (
                                                                     <div
                                                                         role="button"
                                                                         aria-label={groupAllSelected ? "取消选择该分组" : "选择该分组全部条目"}
@@ -2306,7 +2452,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                                 <span className="text-xs font-bold text-gray-800">{renderItem.label}</span>
                                                                 <span className="menu-desc ts-11">· {renderItem.count} 个条目</span>
                                                             </div>
-                                                            <span className="menu-desc ts-11">{groupExpanded ? "点击收起" : "点击展开"}</span>
+                                                            <span className="menu-desc ts-11">{renderItem.count === 0 ? "暂无条目" : groupExpanded ? "点击收起" : "点击展开"}</span>
                                                         </div>
                                                     </div>,
                                                 ];
@@ -2432,11 +2578,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                                 >
                                                                     {isPromptSelected && <Check size={13} strokeWidth={3} />}
                                                                 </div>
-                                                            ) : (
-                                                                <div className="ui-entry-icon mt-[2px]">
-                                                                    <MessageSquare size={20} />
-                                                                </div>
-                                                            )}
+                                                            ) : null}
                                                             <div className="flex flex-col gap-1 flex-1">
                                                                 <div className="flex items-center gap-[6px]">
                                                                     {/* Drag Handle shown subtly */}
@@ -2470,6 +2612,14 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                                                 深度: {prompt.injection_depth}
                                                                             </span>
                                                                         )}
+                                                                        {(() => {
+                                                                            const choiceGroup = (preset.promptChoiceGroups ?? []).find(group => group.identifiers.includes(prompt.identifier));
+                                                                            return choiceGroup ? (
+                                                                                <span className="ui-status-tag" data-variant="action">
+                                                                                    单选 · {choiceGroup.name}
+                                                                                </span>
+                                                                            ) : null;
+                                                                        })()}
                                                                         {compositeSourceMap.get(prompt.identifier) && (
                                                                             <span
                                                                                 className="ui-status-tag"
@@ -2509,20 +2659,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                                             toggleCompositePrompt(preset, prompt.identifier, checked);
                                                                             return;
                                                                         }
-                                                                        let newOrder = preset.prompt_order;
-                                                                        if (newOrder) {
-                                                                            newOrder = newOrder.map(entry =>
-                                                                                entry.identifier === prompt.identifier
-                                                                                    ? { ...entry, enabled: checked }
-                                                                                    : entry
-                                                                            );
-                                                                        }
-                                                                        updatePrompt(
-                                                                            preset,
-                                                                            prompt.identifier,
-                                                                            current => ({ ...current, enabled: checked }),
-                                                                            { prompt_order: newOrder },
-                                                                        );
+                                                                        togglePromptEnabled(preset, prompt.identifier, checked);
                                                                     }}
                                                                     className="ui-mini-toggle-track"
                                                                 />
@@ -2697,6 +2834,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                 setComposeEditingId(preset.id);
                                                 setComposeOpen(true);
                                             } else {
+                                                setAddEntrySectionId("");
                                                 setAddEntryMenuOpen(true);
                                             }
                                         }}
@@ -2837,13 +2975,38 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                 if (!preset) return null;
                 return (
                     <BottomSheet title="添加条目" onClose={() => setAddEntryMenuOpen(false)}>
-                        <div className="flex flex-col gap-2">
+                        <div className="flex flex-col gap-3">
+                            {(preset.promptGroups ?? []).length > 0 && (
+                                <div className="flex flex-col gap-1.5">
+                                    <span className="menu-label ts-12">放入区块</span>
+                                    <div className="flex max-h-[28vh] flex-wrap gap-1.5 overflow-y-auto">
+                                        <button
+                                            type="button"
+                                            className={`rounded-full border px-3 py-1.5 text-xs ${addEntrySectionId === "" ? "border-black bg-black font-bold text-white" : "border-black/10 bg-white text-gray-700"}`}
+                                            onClick={() => setAddEntrySectionId("")}
+                                        >
+                                            末尾（不分组）
+                                        </button>
+                                        {(preset.promptGroups ?? []).map(group => (
+                                            <button
+                                                key={group.id}
+                                                type="button"
+                                                className={`rounded-full border px-3 py-1.5 text-xs ${addEntrySectionId === group.id ? "border-black bg-black font-bold text-white" : "border-black/10 bg-white text-gray-700"}`}
+                                                onClick={() => setAddEntrySectionId(group.id)}
+                                            >
+                                                {group.name}
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <span className="menu-desc !mt-0">选中区块后，新条目会插入该区块末尾并自动归入该区块。</span>
+                                </div>
+                            )}
                             <button
                                 type="button"
                                 className="ui-btn ui-btn-primary w-full"
                                 onClick={() => {
                                     setAddEntryMenuOpen(false);
-                                    createPromptAtEnd(preset);
+                                    createPromptAtEnd(preset, addEntrySectionId);
                                 }}
                             >
                                 <Plus size={16} /> 直接创建
@@ -2853,7 +3016,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                 className="ui-btn ui-btn-outline w-full"
                                 onClick={() => {
                                     setAddEntryMenuOpen(false);
-                                    entryImportModeRef.current = { mode: "append" };
+                                    entryImportModeRef.current = { mode: "append", sectionId: addEntrySectionId };
                                     entryFileInputRef.current?.click();
                                 }}
                             >
@@ -3015,7 +3178,13 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
             {composeOpen && (() => {
                 const editing = composeEditingId ? presets.find((preset) => preset.id === composeEditingId) : null;
                 const initial = editing?.composedFrom
-                    ? { name: editing.name, segments: editing.composedFrom.segments, parameterPresetId: editing.composedFrom.parameterPresetId }
+                    ? {
+                        name: editing.name,
+                        segments: editing.composedFrom.segments,
+                        parameterPresetId: editing.composedFrom.parameterPresetId,
+                        promptGroups: editing.promptGroups,
+                        promptGroupMap: editing.promptGroupMap,
+                    }
                     : undefined;
                 return (
                     <PresetComposer
@@ -3034,18 +3203,23 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                 if (!target) return null;
                 const sourcePrompts = source ? buildDisplayedPrompts(source) : [];
                 const targetPrompts = buildDisplayedPrompts(target);
+                const stitchGroupLabel = stitchTargetGroupId === "__new__"
+                    ? "＋ 新建分组…"
+                    : stitchTargetGroupId
+                        ? (target.promptGroups?.find((group) => group.id === stitchTargetGroupId)?.name ?? "不分组（默认）")
+                        : "不分组（默认）";
                 return (
                     <BottomSheet title={`缝合到“${target.name}”`} onClose={() => setStitchOpen(false)}>
                         <div className="flex max-h-[72vh] flex-col gap-4 overflow-y-auto pb-2">
-                            <label className="flex flex-col gap-2">
-                                <span className="menu-label ts-12">从其他预设导入</span>
-                                <select className="ui-select" value={source?.id || ""} onChange={(event) => {
+                            <div className="flex items-center gap-2">
+                                <span className="menu-label ts-12 w-[84px] shrink-0 whitespace-nowrap">从其他预设导入</span>
+                                <select className="ui-select min-w-0 flex-1" value={source?.id || ""} onChange={(event) => {
                                     setStitchSourcePresetId(event.target.value);
                                     setStitchSelectedIds(new Set());
                                 }}>
                                     {sourceChoices.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
                                 </select>
-                            </label>
+                            </div>
 
                             <div className="flex flex-col gap-2">
                                 <div className="flex items-center justify-between gap-2">
@@ -3055,7 +3229,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                         <button type="button" className="text-[11px] font-bold text-gray-400" onClick={() => setStitchSelectedIds(new Set())}>清空</button>
                                     </span>
                                 </div>
-                                <div className="flex flex-col rounded-xl border border-black/10 bg-white px-2 py-2">
+                                <div className="flex max-h-60 flex-col overflow-y-auto rounded-xl border border-black/10 bg-white px-2 py-2">
                                     {sourcePrompts.map((prompt) => {
                                         const checked = stitchSelectedIds.has(prompt.identifier);
                                         const order = source?.prompt_order?.find((item) => item.identifier === prompt.identifier);
@@ -3073,19 +3247,88 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                 </div>
                             </div>
 
-                            <label className="flex flex-col gap-2">
-                                <span className="menu-label ts-12">插入位置</span>
-                                <select className="ui-select" value={stitchInsertAfter} onChange={(event) => setStitchInsertAfter(event.target.value)}>
-                                    <option value="__start__">放在当前预设最前面</option>
-                                    {targetPrompts.map((prompt) => <option key={prompt.identifier} value={prompt.identifier}>放在“{prompt.name || prompt.identifier}”后面</option>)}
-                                    <option value="__end__">放在当前预设最后面</option>
-                                </select>
+                            <div className="flex flex-col gap-2">
+                                <div className="flex items-center gap-2">
+                                    <span className="menu-label ts-12 w-[84px] shrink-0 whitespace-nowrap">插入位置</span>
+                                    <select className="ui-select min-w-0 flex-1" value={stitchInsertAfter} onChange={(event) => setStitchInsertAfter(event.target.value)}>
+                                        <option value="__start__">放在当前预设最前面</option>
+                                        {targetPrompts.map((prompt) => <option key={prompt.identifier} value={prompt.identifier}>放在“{prompt.name || prompt.identifier}”后面</option>)}
+                                        <option value="__end__">放在当前预设最后面</option>
+                                    </select>
+                                </div>
                                 <span className="menu-desc !mt-0">导入条目会保持它们在来源预设中的原有顺序。</span>
-                            </label>
+                            </div>
 
-                            <button type="button" className="ui-btn ui-btn-primary w-full" onClick={importStitchedPrompts} disabled={!source || stitchSelectedIds.size === 0}>
-                                <Combine size={16} />导入所选 {stitchSelectedIds.size} 个条目
-                            </button>
+                            <div className="flex items-center gap-2">
+                                <div ref={stitchGroupPickerRef} className="relative shrink-0">
+                                    <button
+                                        type="button"
+                                        className="ui-btn ui-btn-outline whitespace-nowrap"
+                                        onClick={() => setStitchGroupPickerOpen((open) => !open)}
+                                        aria-expanded={stitchGroupPickerOpen}
+                                        aria-haspopup="listbox"
+                                    >
+                                        <span>选择分组</span>
+                                        {stitchTargetGroupId && (
+                                            <span className="max-w-[96px] truncate font-normal opacity-60">· {stitchGroupLabel}</span>
+                                        )}
+                                        <ChevronDown size={14} className={`shrink-0 transition-transform ${stitchGroupPickerOpen ? "rotate-180" : ""}`} />
+                                    </button>
+                                    {stitchGroupPickerOpen && (
+                                        <div
+                                            role="listbox"
+                                            aria-label="选择分组"
+                                            className="absolute bottom-full left-0 z-30 mb-1 flex w-max max-w-[240px] flex-col rounded-xl border border-black/10 bg-white p-1 shadow-lg"
+                                        >
+                                            <button
+                                                type="button"
+                                                role="option"
+                                                aria-selected={stitchTargetGroupId === ""}
+                                                className={`flex items-center gap-2 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-left text-xs ${stitchTargetGroupId === "" ? "bg-black/[0.04] font-bold text-gray-900" : "text-gray-700"}`}
+                                                onClick={() => { setStitchTargetGroupId(""); setStitchGroupPickerOpen(false); }}
+                                            >
+                                                <span>不分组（默认）</span>
+                                                {stitchTargetGroupId === "" && <Check size={14} className="ml-auto shrink-0" />}
+                                            </button>
+                                            {(target.promptGroups ?? []).map((group) => (
+                                                <button
+                                                    key={group.id}
+                                                    type="button"
+                                                    role="option"
+                                                    aria-selected={stitchTargetGroupId === group.id}
+                                                    className={`flex items-center gap-2 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-left text-xs ${stitchTargetGroupId === group.id ? "bg-black/[0.04] font-bold text-gray-900" : "text-gray-700"}`}
+                                                    onClick={() => { setStitchTargetGroupId(group.id); setStitchGroupPickerOpen(false); }}
+                                                >
+                                                    <span>{group.name}</span>
+                                                    {stitchTargetGroupId === group.id && <Check size={14} className="ml-auto shrink-0" />}
+                                                </button>
+                                            ))}
+                                            <button
+                                                type="button"
+                                                role="option"
+                                                aria-selected={stitchTargetGroupId === "__new__"}
+                                                className={`flex items-center gap-2 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-left text-xs ${stitchTargetGroupId === "__new__" ? "bg-black/[0.04] font-bold text-gray-900" : "text-gray-700"}`}
+                                                onClick={() => { setStitchTargetGroupId("__new__"); setStitchGroupPickerOpen(false); }}
+                                            >
+                                                <span>＋ 新建分组…</span>
+                                                {stitchTargetGroupId === "__new__" && <Check size={14} className="ml-auto shrink-0" />}
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                                <button type="button" className="ui-btn ui-btn-primary shrink-0 whitespace-nowrap" onClick={importStitchedPrompts} disabled={!source || stitchSelectedIds.size === 0}>
+                                    <Plus size={15} /> 加入条目
+                                </button>
+                            </div>
+                            {stitchTargetGroupId === "__new__" && (
+                                <input
+                                    className="ui-input"
+                                    value={stitchNewGroupName}
+                                    onChange={(event) => setStitchNewGroupName(event.target.value)}
+                                    placeholder={`新分组名称（默认：分组 ${(target.promptGroups?.length ?? 0) + 1}）`}
+                                    aria-label="新分组名称"
+                                />
+                            )}
                         </div>
                     </BottomSheet>
                 );

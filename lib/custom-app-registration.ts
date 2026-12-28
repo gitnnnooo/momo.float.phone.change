@@ -17,6 +17,7 @@ import {
   saveRegexes,
   saveWorldBooks,
 } from "./settings-storage";
+import { CUSTOM_APP_PROMPT_SECTION_ID, CUSTOM_APP_PROMPT_SECTION_NAME, isBuiltinContentSectionGroup } from "./builtin-preset";
 
 type JsonRecord = Record<string, unknown>;
 type ImportKind = "regex" | "worldbook";
@@ -192,17 +193,34 @@ function attachPromptEntriesToBuiltInPreset(app: InstalledCustomApp, prompts: Pr
     enabled: prompt.enabled !== false,
   }));
   const dividerIndex = existingOrder.findIndex(entry => entry.identifier === "shortTermMemory" || entry.identifier === "chatHistory");
+  // 应用市场应用条目排在通用内容区块（叙事总则等）之后，排在原有场景区块之前
+  let insertIndex = dividerIndex + 1;
+  for (let i = existingOrder.length - 1; i > dividerIndex; i -= 1) {
+    if (isBuiltinContentSectionGroup(builtIn.promptGroupMap?.[existingOrder[i].identifier])) {
+      insertIndex = i + 1;
+      break;
+    }
+  }
   const promptOrder = dividerIndex >= 0
     ? [
-      ...existingOrder.slice(0, dividerIndex + 1),
+      ...existingOrder.slice(0, insertIndex),
       ...nextOrderEntries,
-      ...existingOrder.slice(dividerIndex + 1),
+      ...existingOrder.slice(insertIndex),
     ]
     : [...existingOrder, ...nextOrderEntries];
   const nextBuiltIn: PresetConfig = {
     ...builtIn,
     prompts: [...existingPrompts, ...prompts],
     prompt_order: promptOrder,
+    promptGroups: (builtIn.promptGroups ?? []).some(group => group.id === CUSTOM_APP_PROMPT_SECTION_ID)
+      ? builtIn.promptGroups
+      : [...(builtIn.promptGroups ?? []), { id: CUSTOM_APP_PROMPT_SECTION_ID, name: CUSTOM_APP_PROMPT_SECTION_NAME }],
+    promptGroupMap: {
+      ...Object.fromEntries(
+        Object.entries(builtIn.promptGroupMap ?? {}).filter(([identifier]) => !identifier.startsWith(prefix)),
+      ),
+      ...Object.fromEntries(prompts.map(prompt => [prompt.identifier, CUSTOM_APP_PROMPT_SECTION_ID])),
+    },
     updatedAt: Date.now(),
   };
   savePresets(presets.map(item => item.id === builtIn.id ? nextBuiltIn : item));
@@ -219,9 +237,21 @@ function removeAttachedPromptEntries(appId: string): number {
     const nextPrompts = prompts.filter(prompt => !prompt.identifier.startsWith(prefix));
     removed += prompts.length - nextPrompts.length;
     const nextOrder = (preset.prompt_order ?? []).filter(entry => !entry.identifier.startsWith(prefix));
-    return nextPrompts.length === prompts.length && nextOrder.length === (preset.prompt_order ?? []).length
+    const nextGroupMap = preset.promptGroupMap && Object.keys(preset.promptGroupMap).some(identifier => identifier.startsWith(prefix))
+      ? Object.fromEntries(
+          Object.entries(preset.promptGroupMap).filter(([identifier]) => !identifier.startsWith(prefix)),
+        )
+      : preset.promptGroupMap;
+    const mapChanged = nextGroupMap !== preset.promptGroupMap;
+    return nextPrompts.length === prompts.length && nextOrder.length === (preset.prompt_order ?? []).length && !mapChanged
       ? preset
-      : { ...preset, prompts: nextPrompts, prompt_order: nextOrder, updatedAt: Date.now() };
+      : {
+          ...preset,
+          prompts: nextPrompts,
+          prompt_order: nextOrder,
+          ...(mapChanged ? { promptGroupMap: nextGroupMap } : {}),
+          updatedAt: Date.now(),
+        };
   });
   if (removed > 0) {
     savePresets(nextPresets);

@@ -92,6 +92,7 @@
 
 /* 封面：方角圆角小图，跟列表里一致；没有封面时放图标 */
 .rowCover {
+    position: relative;
     width: 52px;
     height: 52px;
     flex-shrink: 0;
@@ -107,6 +108,21 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+}
+
+.rowCoverBadge {
+    position: absolute;
+    left: 3px;
+    bottom: 3px;
+    width: 18px;
+    height: 18px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: #00000073;
+    color: #ffffff;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
 }
 
 .rowInfo {

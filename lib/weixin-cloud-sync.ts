@@ -1138,7 +1138,7 @@ async function buildWeixinCloudPromptContext(params: {
         "single",
         params.session.offlineBilingualTranslationPrompt,
       ),
-    offlineSummaryTag: params.preset?.story_summary_tag?.trim() || "summary",
+    offlineSummaryTag: "summary",
     enableVision: params.apiConfig.enableImageRecognition === true,
     mediaReply: true,
     timeAware: params.chatAppSettings.timeAware !== false,

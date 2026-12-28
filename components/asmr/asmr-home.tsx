@@ -4,7 +4,7 @@
 // 数据全部来自本地：「喜欢」取 music-favorites 的 asmr 通道，收藏夹存 lib/asmr-collections。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronLeft, Folder, FolderPlus, Heart, ListChecks, MoreVertical, Pause, Play, Plus, Trash2, User } from "lucide-react";
+import { Check, ChevronLeft, Folder, FolderPlus, Heart, ListChecks, ListMusic, MoreVertical, Pause, Play, Plus, Trash2, User } from "lucide-react";
 import {
     ASMR_COLLECTIONS_EVENT,
     createCollection,
@@ -15,12 +15,13 @@ import {
     type AsmrCollection,
 } from "@/lib/asmr-collections";
 import { MUSIC_FAVORITES_EVENT, loadFavorites, moveFavorite, removeFavorite } from "@/lib/music-favorites";
+import { useAsmrBackground } from "@/lib/asmr-background-context";
 import type { MusicTrack } from "@/lib/music-storage";
 import { AsmrCollectionPicker } from "./asmr-collection-picker";
 import styles from "./asmr-home.module.css";
 
-/** 正在查看的详情页：喜欢 / 某张收藏夹；null 表示主页概览 */
-type HomeView = { kind: "favorites" } | { kind: "collection"; id: string } | null;
+/** 正在查看的详情页：喜欢 / 背景音乐 / 某张收藏夹；null 表示主页概览 */
+type HomeView = { kind: "favorites" } | { kind: "background" } | { kind: "collection"; id: string } | null;
 
 export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlaying }: {
     /** 点某首：把整份列表并入播放队列并从该首开始播 */
@@ -31,6 +32,7 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
     currentTrackId?: string;
     isPlaying: boolean;
 }) {
+    const bg = useAsmrBackground();
     const [favorites, setFavorites] = useState<MusicTrack[]>(() => loadFavorites("asmr"));
     const [collections, setCollections] = useState<AsmrCollection[]>(() => loadCollections());
     const [view, setView] = useState<HomeView>(null);
@@ -141,6 +143,12 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
         if (to === null || to === state.index) return;
         if (view?.kind === "collection") moveTrackInCollection(view.id, state.index, to);
         else if (view?.kind === "favorites") moveFavorite(state.index, to, "asmr");
+        else if (view?.kind === "background") {
+            const next = [...bg.queue];
+            const [moved] = next.splice(state.index, 1);
+            next.splice(to, 0, moved);
+            bg.setQueue(next);
+        }
         refresh();
     };
 
@@ -196,11 +204,14 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
         if (stopScrollRef.current) window.removeEventListener("touchmove", stopScrollRef.current);
     }, []);
 
-    // ── 详情页：喜欢 / 单张收藏夹（仿网易云歌单页：大封面 + 操作按钮 + 曲目面板） ──
+    // ── 详情页：喜欢 / 背景音乐 / 单张收藏夹（仿网易云歌单页：大封面 + 操作按钮 + 曲目面板） ──
     if (view) {
         const isFavorites = view.kind === "favorites";
-        const list = isFavorites ? favorites : openedCollection?.tracks ?? [];
-        const title = isFavorites ? "我喜欢的音乐" : openedCollection?.name ?? "收藏夹";
+        const isBackground = view.kind === "background";
+        const list = isBackground ? bg.queue : isFavorites ? favorites : openedCollection?.tracks ?? [];
+        const title = isBackground ? "背景音乐" : isFavorites ? "我喜欢的音乐" : openedCollection?.name ?? "收藏夹";
+        const detailCurrentId = isBackground ? bg.currentTrack?.id : currentTrackId;
+        const detailPlaying = isBackground ? bg.isPlaying : isPlaying;
         const cover = list[0]?.coverUrl;
         return (
             <div className={`${styles.page} ${styles.pageDetail}`}>
@@ -216,8 +227,11 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
                             ? <img src={cover} alt="" />
                             : isFavorites
                                 ? <Heart size={26} strokeWidth={1.6} fill="currentColor" />
-                                : <Folder size={26} strokeWidth={1.6} />}
+                                : isBackground
+                                    ? <ListMusic size={26} strokeWidth={1.6} />
+                                    : <Folder size={26} strokeWidth={1.6} />}
                         {isFavorites && <span className={styles.heroCoverBadge}><Heart size={13} strokeWidth={2} fill="currentColor" /></span>}
+                        {isBackground && <span className={styles.heroCoverBadge}><ListMusic size={13} strokeWidth={2} /></span>}
                     </div>
                     <div className={styles.heroInfo}>
                         <div className={styles.heroTitle}>{title}</div>
@@ -234,7 +248,10 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
                         type="button"
                         className={styles.pill}
                         disabled={list.length === 0}
-                        onClick={() => onPlayTracks(list, 0)}
+                        onClick={() => {
+                            if (isBackground) { if (list[0]) bg.playTrack(list[0]); return; }
+                            onPlayTracks(list, 0);
+                        }}
                     >
                         <Play size={13} strokeWidth={2} fill="currentColor" />
                         播放全部
@@ -285,12 +302,16 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
 
                     {list.length === 0 ? (
                         <div className={styles.emptyList}>
-                            {isFavorites ? "还没有喜欢的作品，播放时点播放页的心形就会出现在这里" : "收藏夹还是空的：在播放页把作品加进这张收藏夹"}
+                            {isBackground
+                                ? "背景音乐还是空的：在播放列表点 ⊕ 把作品加入背景"
+                                : isFavorites
+                                    ? "还没有喜欢的作品，播放时点播放页的心形就会出现在这里"
+                                    : "收藏夹还是空的：在播放页把作品加进这张收藏夹"}
                         </div>
                     ) : (
                         <div className={styles.trackList} ref={trackListRef}>
                             {list.map((track, index) => {
-                                const isCurrent = track.id === currentTrackId;
+                                const isCurrent = track.id === detailCurrentId;
                                 const checked = selectedIds.has(track.id);
                                 const dragging = dragView?.index === index;
                                 return (
@@ -308,7 +329,11 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
                                         onPointerCancel={() => endDrag(false)}
                                         onClick={() => {
                                             if (justDraggedRef.current) return;
-                                            if (!selecting) { onPlayTracks(list, index); return; }
+                                            if (!selecting) {
+                                                if (isBackground) bg.playTrack(track);
+                                                else onPlayTracks(list, index);
+                                                return;
+                                            }
                                             setSelectedIds(prev => {
                                                 const next = new Set(prev);
                                                 if (next.has(track.id)) next.delete(track.id);
@@ -319,7 +344,10 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
                                         onKeyDown={event => {
                                             if (event.key === "Enter" || event.key === " ") {
                                                 event.preventDefault();
-                                                if (!selecting) onPlayTracks(list, index);
+                                                if (!selecting) {
+                                                    if (isBackground) bg.playTrack(track);
+                                                    else onPlayTracks(list, index);
+                                                }
                                             }
                                         }}
                                     >
@@ -340,15 +368,16 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
                                             <div className={styles.trackTitle}>{track.title}</div>
                                             <div className={styles.trackArtist}>{track.artist || "未知"}</div>
                                         </div>
-                                        {!selecting && isCurrent && isPlaying && <Pause size={13} strokeWidth={1.8} />}
+                                        {!selecting && isCurrent && detailPlaying && <Pause size={13} strokeWidth={1.8} />}
                                         {!selecting && (
                                             <button
                                                 type="button"
                                                 className={styles.trackRemove}
-                                                aria-label={isFavorites ? "取消喜欢" : "从收藏夹移除"}
+                                                aria-label={isBackground ? "从背景音乐移除" : isFavorites ? "取消喜欢" : "从收藏夹移除"}
                                                 onClick={event => {
                                                     event.stopPropagation();
-                                                    if (isFavorites) removeFavorite(track.id, "asmr");
+                                                    if (isBackground) bg.removeFromQueue(track.id);
+                                                    else if (isFavorites) removeFavorite(track.id, "asmr");
                                                     else if (openedCollection) removeTrackFromCollection(openedCollection.id, track.id);
                                                     refresh();
                                                 }}
@@ -381,7 +410,8 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
                             disabled={selectedIds.size === 0}
                             onClick={() => {
                                 selectedIds.forEach(id => {
-                                    if (isFavorites) removeFavorite(id, "asmr");
+                                    if (isBackground) bg.removeFromQueue(id);
+                                    else if (isFavorites) removeFavorite(id, "asmr");
                                     else if (openedCollection) removeTrackFromCollection(openedCollection.id, id);
                                 });
                                 setSelectedIds(new Set());
@@ -478,9 +508,34 @@ export function AsmrHome({ onPlayTracks, onDetailChange, currentTrackId, isPlayi
                             : <Heart size={18} strokeWidth={1.7} fill="currentColor" />}
                         <span className={styles.rowCoverBadge}><Heart size={13} strokeWidth={2} fill="currentColor" /></span>
                     </div>
+                        <div className={styles.rowInfo}>
+                            <div className={styles.rowTitle}>我喜欢的音乐</div>
+                            <div className={styles.rowMeta}>{favorites.length} 首</div>
+                        </div>
+                    </div>
+
+                {/* 背景音乐：与背景播放层同一份列表 */}
+                <div
+                    className={styles.row}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setView({ kind: "background" })}
+                    onKeyDown={event => {
+                        if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            setView({ kind: "background" });
+                        }
+                    }}
+                >
+                    <div className={styles.rowCover}>
+                        {bg.queue[0]?.coverUrl
+                            ? <img src={bg.queue[0].coverUrl} alt="" loading="lazy" />
+                            : <ListMusic size={18} strokeWidth={1.7} />}
+                        <span className={styles.rowCoverBadge}><ListMusic size={13} strokeWidth={2} /></span>
+                    </div>
                     <div className={styles.rowInfo}>
-                        <div className={styles.rowTitle}>我喜欢的音乐</div>
-                        <div className={styles.rowMeta}>{favorites.length} 首</div>
+                        <div className={styles.rowTitle}>背景音乐</div>
+                        <div className={styles.rowMeta}>{bg.queue.length} 首</div>
                     </div>
                 </div>
 

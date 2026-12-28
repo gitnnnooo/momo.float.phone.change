@@ -26,6 +26,8 @@ export type BundleCharacter = {
     tags?: string[];
     wechatID?: string;
     timeZone?: string;
+    location?: string;
+    language?: string;
     polaroidStyle?: number;
     polaroidSize?: "random" | "small" | "medium" | "large";
     polaroidImageX?: number;
@@ -86,6 +88,8 @@ function toBundleCharacter(character: Character, key: string, worldName: string)
         tags: character.tags ?? [],
         wechatID: character.wechatID || undefined,
         timeZone: character.timeZone || undefined,
+        location: character.location || undefined,
+        language: character.language || undefined,
         polaroidStyle: character.polaroidStyle,
         polaroidSize: character.polaroidSize,
         polaroidImageX: character.polaroidImageX,
@@ -206,6 +210,8 @@ export function parseCharacterBundle(text: string): CharacterBundle | null {
             tags: Array.isArray(entry.tags) ? entry.tags.map(String) : [],
             wechatID: typeof entry.wechatID === "string" ? entry.wechatID : undefined,
             timeZone: typeof entry.timeZone === "string" ? entry.timeZone : undefined,
+            location: typeof entry.location === "string" && entry.location.trim() ? entry.location.trim().slice(0, 60) : undefined,
+            language: typeof entry.language === "string" && entry.language.trim() ? entry.language.trim() : undefined,
             polaroidStyle: typeof entry.polaroidStyle === "number" ? entry.polaroidStyle : undefined,
             polaroidSize: entry.polaroidSize === "small" || entry.polaroidSize === "medium" || entry.polaroidSize === "large"
                 ? entry.polaroidSize
@@ -252,6 +258,8 @@ export function importCharacterBundle(bundle: CharacterBundle, options: BundleIm
             tags: item.tags ?? [],
             wechatID: item.wechatID,
             timeZone: item.timeZone,
+            location: item.location,
+            language: item.language,
             polaroidStyle: item.polaroidStyle,
             polaroidSize: item.polaroidSize,
             polaroidImageX: item.polaroidImageX,

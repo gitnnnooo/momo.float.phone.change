@@ -16,7 +16,6 @@ import { extractTextToolDirectiveText } from "./text-tool-protocol";
 import { findUserAvatarChangeIntent, inferAvatarDecisionFromReply } from "./chat-avatar-intent";
 import { loadChatScope, resolveChatAccountUserIdentity } from "./chat-scope-storage";
 import type { Character } from "./character-types";
-import type { ChineseThinkingPromptLength } from "./chinese-thinking-prompt";
 
 export const DEFAULT_VISION_IMAGE_PROMPT_LIMIT = 1;
 export const MAX_VISION_IMAGE_PROMPT_LIMIT = 20;
@@ -92,10 +91,6 @@ export type ChatSession = {
     visionImagePromptLimitUsesGlobal?: boolean;
     /** 流式生成（线上）：开启后该会话的线上 AI 回复边生成边显示（默认关，保持原整段请求行为） */
     streamOnline?: boolean;
-    /** 线上聊天附加中文角色独白提示词，使用现有思考展示区；默认关闭。 */
-    chineseThinkingPromptEnabled?: boolean;
-    /** 展示用中文独白的目标字数；未设置时约 100 字。 */
-    chineseThinkingPromptLength?: ChineseThinkingPromptLength;
     /** 流式生成（线下）：开启后该会话的线下 AI 回复边生成边显示（默认关，保持原整段请求行为） */
     streamOffline?: boolean;
     /** 聊天界面风格：classic=经典普通，imessage=苹果拟态，qingjiao=青椒暖色磨砂 */
@@ -426,8 +421,6 @@ export type ChatAppSettings = {
     meetingInviteAcceptMode?: "story" | "chat";
     /** 私聊默认传入的最近图片数量；单独会话设置优先 */
     globalVisionImagePromptLimit?: number;
-    globalChineseThinkingPromptEnabled?: boolean;
-    globalChineseThinkingPromptLength?: ChineseThinkingPromptLength;
     timeAware?: boolean; // When true, inject timestamps into prompt so AI knows message timing (default: true)
     promptViewerEnabled?: boolean; // When true, show the floating prompt viewer entry
     quickActionEnabled?: boolean; // When true, show the floating quick action entry

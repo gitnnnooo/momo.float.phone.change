@@ -1,0 +1,189 @@
+/* 资源库 · 天气：现实城市天气与角色所在地映射 */
+.weather-resource-page {
+    --ws-accent: #4a7bd0;
+    --ws-accent-soft: rgba(74, 123, 208, 0.12);
+    --wx-bad: #c04a45;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px 36px;
+    color: var(--c-text-title, #172033);
+}
+
+.weather-resource-page .ws-card {
+    min-width: 0;
+}
+
+.wx-search-form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.wx-search-form .ws-input {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.wx-search-results {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 2px;
+}
+
+.wx-search-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--c-card-border);
+    border-radius: 10px;
+    background: var(--c-page-body-bg);
+}
+
+.wx-search-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.wx-search-name {
+    font-size: calc(12.5px * var(--app-text-scale, 1));
+    font-weight: 600;
+    color: var(--c-text-title);
+}
+
+.wx-city-bar {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding: 2px 2px 4px;
+    scrollbar-width: none;
+}
+
+.wx-city-bar::-webkit-scrollbar {
+    display: none;
+}
+
+.wx-city-chip {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border: 1px solid var(--c-card-border);
+    border-radius: 999px;
+    background: var(--c-card);
+    color: var(--c-text-title);
+    font-family: inherit;
+    font-size: calc(12px * var(--app-text-scale, 1));
+    cursor: pointer;
+}
+
+.wx-city-chip.is-active {
+    border-color: var(--ws-accent);
+    background: var(--ws-accent-soft);
+    color: var(--ws-accent);
+    font-weight: 600;
+}
+
+.wx-city-chip-temp {
+    font-size: calc(11px * var(--app-text-scale, 1));
+    font-variant-numeric: tabular-nums;
+    opacity: 0.8;
+}
+
+.wx-current-place {
+    margin-left: 4px;
+    max-width: 132px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: calc(10.5px * var(--app-text-scale, 1));
+    font-weight: 400;
+    color: var(--c-text-secondary);
+}
+
+.wx-remove-btn {
+    padding: 4px 6px;
+}
+
+.wx-error {
+    color: var(--wx-bad);
+}
+
+.wx-char-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 2px;
+}
+
+.wx-char-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--c-card-border);
+    border-radius: 12px;
+    background: var(--c-page-body-bg);
+}
+
+.wx-char-avatar {
+    width: 34px;
+    height: 34px;
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--ws-accent-soft);
+    color: var(--ws-accent);
+    font-size: calc(13px * var(--app-text-scale, 1));
+    font-weight: 600;
+}
+
+.wx-char-avatar img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.wx-char-info {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.wx-char-name {
+    font-size: calc(13px * var(--app-text-scale, 1));
+    font-weight: 600;
+    color: var(--c-text-title);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.wx-char-mapped {
+    font-size: calc(11px * var(--app-text-scale, 1));
+    color: var(--ws-accent);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.wx-char-select {
+    flex: 0 0 96px;
+    width: 96px;
+    padding: 6px 6px;
+    border-radius: 9px;
+    background: var(--c-card);
+    color: var(--c-text-title);
+    font-size: calc(11.5px * var(--app-text-scale, 1));
+}

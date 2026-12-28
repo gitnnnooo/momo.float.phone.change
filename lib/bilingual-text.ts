@@ -47,6 +47,12 @@ function splitSegmentedBilingualLine(line: string): { original: string; translat
     };
 }
 
+/** 取双语文本的原文部分；非双语文本原样返回 */
+export function getBilingualOriginal(text: string): string {
+    const normalized = normalizeBilingualTextInput(text);
+    return splitBilingualText(normalized)?.original ?? normalized;
+}
+
 export function splitBilingualText(text: string): { original: string; translated: string } | null {
     const trimmed = normalizeBilingualTextInput(text).trim();
     if (!trimmed || trimmed.includes("```") || /<script\b|<style\b/i.test(trimmed)) return null;

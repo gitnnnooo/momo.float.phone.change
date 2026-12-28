@@ -17,8 +17,9 @@ import type {
     PromptOrderEntry,
 } from "./settings-types";
 import type { UserIdentity } from "@/components/settings/user-identity";
-import { createBuiltinPreset, BUILTIN_PRESET_VERSION, createEmotionStatePrompt, createChatEmotionTagPrompt, createMailboxLetterPrompt } from "./builtin-preset";
+import { createBuiltinPreset, BUILTIN_PRESET_VERSION, CUSTOM_APP_PROMPT_SECTION_ID, CUSTOM_APP_PROMPT_SECTION_NAME, createEmotionStatePrompt, createChatEmotionTagPrompt, createMailboxLetterPrompt, createThinkingPrompts, isBuiltinContentSectionGroup } from "./builtin-preset";
 import { resolveCompositePresets } from "./composite-preset";
+import { NSFW_EXTENSION_PRESET_ID, createNsfwExtensionPreset, createNsfwFrameworkPrompts, cleanupRepeatedFormatDisclaimer, migrateNsfwExtensionContent, migrateDetailDefaultToggles, migrateThinkingDefaultToggles, ensureJailbreakHeadPlaceholder } from "./nsfw-extension-preset";
 import { normalizeFaceCrop } from "./face-crop";
 import {
     NOVELAI_DEFAULT_MODEL,
@@ -164,18 +165,36 @@ function preserveCustomAppPresetPrompts(fresh: PresetConfig, previous: PresetCon
         !customPromptIds.has(entry.identifier) && !isCustomAppPromptIdentifier(entry.identifier)
     ));
     const dividerIndex = baseOrder.findIndex(entry => entry.identifier === "shortTermMemory" || entry.identifier === "chatHistory");
+    // 应用市场应用条目排在通用内容区块（叙事总则等）之后，排在原有场景区块之前
+    let insertIndex = dividerIndex + 1;
+    for (let i = baseOrder.length - 1; i > dividerIndex; i -= 1) {
+        if (isBuiltinContentSectionGroup(fresh.promptGroupMap?.[baseOrder[i].identifier])) {
+            insertIndex = i + 1;
+            break;
+        }
+    }
     const promptOrder = dividerIndex >= 0
         ? [
-            ...baseOrder.slice(0, dividerIndex + 1),
+            ...baseOrder.slice(0, insertIndex),
             ...customOrder,
-            ...baseOrder.slice(dividerIndex + 1),
+            ...baseOrder.slice(insertIndex),
         ]
         : [...baseOrder, ...customOrder];
+
+    const promptGroupMap = {
+        ...(fresh.promptGroupMap ?? {}),
+        ...Object.fromEntries(customPrompts.map(prompt => [prompt.identifier, CUSTOM_APP_PROMPT_SECTION_ID])),
+    };
+    const promptGroups = (fresh.promptGroups ?? []).some(group => group.id === CUSTOM_APP_PROMPT_SECTION_ID)
+        ? fresh.promptGroups
+        : [...(fresh.promptGroups ?? []), { id: CUSTOM_APP_PROMPT_SECTION_ID, name: CUSTOM_APP_PROMPT_SECTION_NAME }];
 
     return {
         ...fresh,
         prompts: [...basePrompts, ...customPrompts],
         prompt_order: promptOrder,
+        promptGroups,
+        promptGroupMap,
     };
 }
 
@@ -268,6 +287,28 @@ function migrateBuiltinSummaryTimeRules(preset: PresetConfig): boolean {
     return changed;
 }
 
+/** 角色日记不再输出待办块：从内置预设旧版「角色写日记」条目里摘掉 todo 说明与示例。 */
+const LEGACY_JOURNAL_TODO_RULE = "- todo 表示待办或完成事项清单，items 里 done=true 为已完成，done=false 为待办";
+const LEGACY_JOURNAL_TODO_JSON = '{"type":"todo","title":"待办","items":[{"text":"事项","done":false}]},';
+
+function migrateBuiltinJournalNoTodo(preset: PresetConfig): boolean {
+    let changed = false;
+    const prompts = (preset.prompts ?? []).map(prompt => {
+        if (typeof prompt.content !== "string") return prompt;
+        if (!prompt.content.includes(LEGACY_JOURNAL_TODO_RULE) && !prompt.content.includes(LEGACY_JOURNAL_TODO_JSON)) return prompt;
+        const next = prompt.content
+            .split("\n")
+            .filter(line => line.trim() !== LEGACY_JOURNAL_TODO_RULE)
+            .join("\n")
+            .replace(LEGACY_JOURNAL_TODO_JSON, "");
+        if (next === prompt.content) return prompt;
+        changed = true;
+        return { ...prompt, content: next };
+    });
+    if (changed) preset.prompts = prompts;
+    return changed;
+}
+
 /**
  * 给内置预设补上情绪系统的两个条目（不升版本，避免冲掉用户对内置预设的其它改动）：
  * - emotionState：角色情绪注入位，排在 worldState 之后、memoryCore 之前
@@ -337,6 +378,94 @@ function migrateBuiltinMailboxPrompt(preset: PresetConfig): boolean {
     return true;
 }
 
+/**
+ * 内置预设思考链升级（不升版本，保留用户改动）：
+ * 1) 思考链适用范围补上线上文字聊天与群聊文字聊天；
+ * 2) 旧版要求「以角色第一人称写思维链」的文案改为「分步分析」，避免思考过程变成角色内心独白。
+ */
+const LEGACY_THINKING_SCOPE = JSON.stringify([["story"], ["chat", "offline"], ["group_chat", "offline"]]);
+const THINKING_PROMPT_ID_SET = new Set([
+    "thinking_perspective",
+    "thinking_chain_light",
+    "thinking_chain_full",
+    "thinking_scene_goals",
+]);
+const THINKING_LINE_MIGRATIONS: Array<[string, string]> = [
+    [
+        "- 剧情与线下模式：在思维链中以{{char}}的第一人称和立场思考，做出符合人设与当下情境的反应；不替{{user}}思考、决定或预写{{user}}的回应。",
+        "- 剧情与线下模式：站在{{char}}的立场、只凭{{char}}已知的信息判断，做出符合人设与当下情境的反应；不替{{user}}思考、决定或预写{{user}}的回应。",
+    ],
+    [
+        "- 思考只在内部完成，不输出思考过程；若当前场景明确要求用指定标签（如 <thinking>）输出思考过程，则把思考写进该标签块。",
+        "- 思考按步骤简明分析，不写成角色第一人称的内心独白、台词或正文；思考只在内部完成，不输出思考过程，若当前场景明确要求用指定标签（如 <thinking>）输出思考过程，则把思考步骤写进该标签块。",
+    ],
+    [
+        "- 输出前先在内部按顺序过一遍：读懂{{user}}本轮输入 → 确认当前场景、在场角色与关系 → 定下本轮要达成的目标 → 核对视角、人称与禁用项 → 再正式输出。",
+        "- 输出前先按顺序过一遍：①读懂{{user}}本轮输入与意图 → ②确认当前场景、在场角色与关系 → ③定下本轮要达成的目标 → ④核对视角、人称与禁用项 → 再正式输出。\n- 你的思考/推理过程（无论是否用 <thinking> 标签展示）都按这四个步骤逐项写清判断依据，每步一两句即可；用简体中文、分析口吻，不要写成角色第一人称的内心独白、台词或连续小作文。",
+    ],
+    [
+        "- 输出前先在内部按顺序过一遍：①读懂{{user}}本轮输入与意图 → ②确认当前场景、在场角色与关系 → ③定下本轮要达成的目标 → ④核对视角、人称与禁用项 → 再正式输出。\n- 思考写成简明的分步分析（每一步用一两句写清判断依据即可），不要写成角色第一人称的内心独白、台词或连续小作文。",
+        "- 输出前先按顺序过一遍：①读懂{{user}}本轮输入与意图 → ②确认当前场景、在场角色与关系 → ③定下本轮要达成的目标 → ④核对视角、人称与禁用项 → 再正式输出。\n- 你的思考/推理过程（无论是否用 <thinking> 标签展示）都按这四个步骤逐项写清判断依据，每步一两句即可；用简体中文、分析口吻，不要写成角色第一人称的内心独白、台词或连续小作文。",
+    ],
+    [
+        "- 动笔前在内部依次确认：读懂{{user}}本轮输入 → 确认场景、在场角色与关系 → 定下本轮目标 → 核对视角、人称与禁用项 → 检查是否复述了前文或{{user}}刚说过的话 → 估算本轮推进速度（不抢跑、不原地打转） → 想好结尾落在哪个动作、对白或画面上 → 再正式输出。",
+        "- 动笔前依次确认：①读懂{{user}}本轮输入与意图 → ②确认场景、在场角色与关系 → ③定下本轮目标 → ④核对视角、人称与禁用项 → ⑤检查是否复述了前文或{{user}}刚说过的话 → ⑥估算本轮推进速度（不抢跑、不原地打转） → ⑦想好结尾落在哪个动作、对白或画面上 → 再正式输出。\n- 你的思考/推理过程（无论是否用 <thinking> 标签展示）都按这些步骤逐项写清判断依据，每步一两句即可；用简体中文、分析口吻，不要写成角色第一人称的内心独白、台词或连续小作文。",
+    ],
+    [
+        "- 动笔前在内部依次确认：①读懂{{user}}本轮输入与意图 → ②确认场景、在场角色与关系 → ③定下本轮目标 → ④核对视角、人称与禁用项 → ⑤检查是否复述了前文或{{user}}刚说过的话 → ⑥估算本轮推进速度（不抢跑、不原地打转） → ⑦想好结尾落在哪个动作、对白或画面上 → 再正式输出。\n- 思考写成简明的分步分析（每一步用一两句写清判断依据即可），不要写成角色第一人称的内心独白、台词或连续小作文。",
+        "- 动笔前依次确认：①读懂{{user}}本轮输入与意图 → ②确认场景、在场角色与关系 → ③定下本轮目标 → ④核对视角、人称与禁用项 → ⑤检查是否复述了前文或{{user}}刚说过的话 → ⑥估算本轮推进速度（不抢跑、不原地打转） → ⑦想好结尾落在哪个动作、对白或画面上 → 再正式输出。\n- 你的思考/推理过程（无论是否用 <thinking> 标签展示）都按这些步骤逐项写清判断依据，每步一两句即可；用简体中文、分析口吻，不要写成角色第一人称的内心独白、台词或连续小作文。",
+    ],
+    [
+        "- 三个答案只从当前设定、人物关系和{{user}}本轮输入里得出，不临时加设定或凭空制造冲突。",
+        "- 三个答案只从当前设定、人物关系和{{user}}本轮输入里得出，不临时加设定或凭空制造冲突；用简体中文简短作答，不要写成长段内心戏。",
+    ],
+    [
+        "- 三个答案只从当前设定、人物关系和{{user}}本轮输入里得出，不临时加设定或凭空制造冲突；用简短分析句作答，不要写成长段内心戏。",
+        "- 三个答案只从当前设定、人物关系和{{user}}本轮输入里得出，不临时加设定或凭空制造冲突；用简体中文简短作答，不要写成长段内心戏。",
+    ],
+    [
+        "- 每次动笔前在内部回答三个问题：{{char}}此刻想要什么；挡在他面前的是什么；这一轮结束时局面有什么具体变化。",
+        "- 每次动笔前回答三个问题：{{char}}此刻想要什么；挡在他面前的是什么；这一轮结束时局面有什么具体变化。",
+    ],
+    [
+        "- 思考写成简明的分步分析（每一步用一两句写清判断依据即可），不要写成角色第一人称的内心独白、台词或连续小作文。",
+        "- 你的思考/推理过程（无论是否用 <thinking> 标签展示）都按这些步骤逐项写清判断依据，每步一两句即可；用简体中文、分析口吻，不要写成角色第一人称的内心独白、台词或连续小作文。",
+    ],
+    [
+        "在你的思维链中，必须以{{char}}第一人称思考，做出符合其人设及现实逻辑的反应。",
+        "在你的思维链中，以{{char}}的立场和已知信息判断，做出符合其人设及现实逻辑的反应；思考按启用的思维链步骤简明分析，不要写成角色第一人称的内心独白或台词。",
+    ],
+];
+
+function migrateBuiltinThinkingPrompts(preset: PresetConfig): boolean {
+    const freshScopeById = new Map(createThinkingPrompts().map(prompt => [prompt.identifier, prompt.scopeTags]));
+    let changed = false;
+    const prompts = (preset.prompts ?? []).map(prompt => {
+        if (typeof prompt.content !== "string") return prompt;
+        let next = prompt;
+        if (THINKING_PROMPT_ID_SET.has(prompt.identifier)
+            && Array.isArray(prompt.scopeTags)
+            && JSON.stringify(prompt.scopeTags) === LEGACY_THINKING_SCOPE) {
+            const scopeTags = freshScopeById.get(prompt.identifier);
+            if (scopeTags) {
+                next = { ...next, scopeTags };
+                changed = true;
+            }
+        }
+        let content = next.content;
+        for (const [from, to] of THINKING_LINE_MIGRATIONS) {
+            if (content.includes(from)) content = content.split(from).join(to);
+        }
+        if (content !== next.content) {
+            next = { ...next, content };
+            changed = true;
+        }
+        return next;
+    });
+    if (changed) preset.prompts = prompts;
+    return changed;
+}
+
 /** 已下线或未使用的内置条目：清掉旧预设里仍残留的对应 prompt。 */
 const OBSOLETE_BUILTIN_PROMPT_IDS = new Set([
     "journal_peek_reaction",
@@ -364,6 +493,61 @@ function stripRemovedDiaryPrompts(preset: PresetConfig): boolean {
         preset.promptGroupMap = nextMap;
     }
     return true;
+}
+
+const NSFW_EXTENSION_PRESET_SEED_KEY = "nsfw_extension_preset_seeded_v1";
+const NSFW_EXTENSION_DETAIL_DEFAULTS_KEY = "nsfw_extension_detail_defaults_v1";
+const NSFW_EXTENSION_THINKING_DEFAULTS_KEY = "nsfw_extension_thinking_defaults_v1";
+
+/** 首次加载时把 NSFW/破限扩展预设作为普通用户预设加入列表；只播种一次，用户删除后不会复活。
+ *  已存在时补齐后来新增的空白框架条目（只补缺失项，不覆盖用户自己写的内容）。 */
+function seedNsfwExtensionPreset(presets: PresetConfig[]): boolean {
+    const existing = presets.find(p => p.id === NSFW_EXTENSION_PRESET_ID);
+    if (!existing) {
+        if (kvGet(NSFW_EXTENSION_PRESET_SEED_KEY)) return false;
+        kvSet(NSFW_EXTENSION_PRESET_SEED_KEY, "1");
+        presets.push(createNsfwExtensionPreset());
+        return true;
+    }
+    if (!kvGet(NSFW_EXTENSION_PRESET_SEED_KEY)) kvSet(NSFW_EXTENSION_PRESET_SEED_KEY, "1");
+    let changed = cleanupRepeatedFormatDisclaimer(existing);
+    if (migrateNsfwExtensionContent(existing)) changed = true;
+    if (ensureJailbreakHeadPlaceholder(existing)) changed = true;
+    if (!kvGet(NSFW_EXTENSION_DETAIL_DEFAULTS_KEY)) {
+        if (migrateDetailDefaultToggles(existing)) changed = true;
+        kvSet(NSFW_EXTENSION_DETAIL_DEFAULTS_KEY, "1");
+    }
+    if (!kvGet(NSFW_EXTENSION_THINKING_DEFAULTS_KEY)) {
+        if (migrateThinkingDefaultToggles(existing)) changed = true;
+        kvSet(NSFW_EXTENSION_THINKING_DEFAULTS_KEY, "1");
+    }
+    const missing = createNsfwFrameworkPrompts()
+        .filter(prompt => !(existing.prompts ?? []).some(item => item.identifier === prompt.identifier));
+    if (missing.length === 0) return changed;
+    const mapping = existing.promptGroupMap ?? {};
+    const order = [...(existing.prompt_order ?? [])];
+    let insertAt = order.findIndex(entry => entry.identifier === "nsfw_custom_entry");
+    if (insertAt >= 0) {
+        insertAt += 1;
+    } else {
+        insertAt = order.length;
+        for (let i = order.length - 1; i >= 0; i -= 1) {
+            if (mapping[order[i].identifier] === "section_nsfw") {
+                insertAt = i + 1;
+                break;
+            }
+        }
+    }
+    order.splice(insertAt, 0, ...missing.map(prompt => ({ identifier: prompt.identifier, enabled: prompt.enabled })));
+    existing.prompts = [...(existing.prompts ?? []), ...missing];
+    existing.prompt_order = order;
+    existing.promptGroupMap = {
+        ...mapping,
+        ...Object.fromEntries(missing.map(prompt => [prompt.identifier, "section_nsfw"])),
+    };
+    existing.updatedAt = Date.now();
+    changed = true;
+    return changed;
 }
 
 export function loadPresets(): PresetConfig[] {
@@ -394,7 +578,9 @@ export function loadPresets(): PresetConfig[] {
         const contentMigrated = builtinTarget ? migrateBuiltinSummaryTimeRules(builtinTarget) : false;
         const emotionMigrated = builtinTarget ? migrateBuiltinEmotionEntries(builtinTarget) : false;
         const mailboxMigrated = builtinTarget ? migrateBuiltinMailboxPrompt(builtinTarget) : false;
-        if (builtinTarget && (contentMigrated || emotionMigrated || mailboxMigrated)) {
+        const journalMigrated = builtinTarget ? migrateBuiltinJournalNoTodo(builtinTarget) : false;
+        const thinkingMigrated = builtinTarget ? migrateBuiltinThinkingPrompts(builtinTarget) : false;
+        if (builtinTarget && (contentMigrated || emotionMigrated || mailboxMigrated || journalMigrated || thinkingMigrated)) {
             savePresets(presets);
             shouldPersistCleanup = false;
         } else if (shouldPersistCleanup) {
@@ -406,6 +592,8 @@ export function loadPresets(): PresetConfig[] {
             false,
         );
         if (removedDiaryPrompts) savePresets(presets);
+
+        if (seedNsfwExtensionPreset(presets)) savePresets(presets);
 
         return resolveCompositePresets(presets);
     } catch {
@@ -518,7 +706,6 @@ export function createPreset(name: string): PresetConfig {
         repetition_penalty: 1,
         openai_max_tokens: 0,
         openai_max_context: 100000,
-        story_summary_tag: "summary",
         prompts: [],
         // 新建预设从第一天起就带上顺序表，避免出现「有条目但没有 order」的中间态
         prompt_order: [],
@@ -565,15 +752,9 @@ export function parsePresetFromJson(text: string, fallbackName: string = "导入
         if (typeof obj.wi_format === "string") preset.wi_format = obj.wi_format;
         if (typeof obj.scenario_format === "string") preset.scenario_format = obj.scenario_format;
         if (typeof obj.personality_format === "string") preset.personality_format = obj.personality_format;
-        if (typeof obj.story_summary_tag === "string") preset.story_summary_tag = obj.story_summary_tag;
-        // 思维链标签解析与剔除文本（导出走整对象展开，导入这里必须逐项接住，否则配置静默丢失）
-        if (typeof obj.thinking_tag === "string") preset.thinking_tag = obj.thinking_tag;
-        if (typeof obj.online_thinking_tag === "string") preset.online_thinking_tag = obj.online_thinking_tag;
+        // 思维链标签解析（导出走整对象展开，导入这里必须逐项接住，否则配置静默丢失）
         if (typeof obj.online_thinking_enabled === "boolean") preset.online_thinking_enabled = obj.online_thinking_enabled;
         if (typeof obj.offline_thinking_enabled === "boolean") preset.offline_thinking_enabled = obj.offline_thinking_enabled;
-        if (Array.isArray(obj.strip_texts)) {
-            preset.strip_texts = obj.strip_texts.filter((item: unknown): item is string => typeof item === "string");
-        }
         // 条目分组（仅展示用，导出走整对象展开，导入这里需要接住）
         if (Array.isArray(obj.promptGroups)) {
             preset.promptGroups = obj.promptGroups
@@ -588,6 +769,19 @@ export function parsePresetFromJson(text: string, fallbackName: string = "导入
                 Object.entries(obj.promptGroupMap as Record<string, unknown>)
                     .filter(([, groupId]) => typeof groupId === "string"),
             ) as Record<string, string>;
+        }
+        // 条目单选组（同组只允许开一条）
+        if (Array.isArray(obj.promptChoiceGroups)) {
+            preset.promptChoiceGroups = (obj.promptChoiceGroups as unknown[])
+                .filter((group: unknown): group is { id?: unknown; name?: unknown; identifiers?: unknown } => !!group && typeof group === "object")
+                .map((group, index) => ({
+                    id: String(group.id || `choice_${Date.now()}_${index}`),
+                    name: String(group.name || "单选组"),
+                    identifiers: Array.isArray(group.identifiers)
+                        ? group.identifiers.filter((identifier: unknown): identifier is string => typeof identifier === "string")
+                        : [],
+                }))
+                .filter(group => group.identifiers.length > 0);
         }
 
         // Parse prompts if array

@@ -403,6 +403,10 @@
 
 .mb-book-text p {
   margin: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
   font-size: calc(13px * var(--app-text-scale, 1));
   line-height: 2.2;
   letter-spacing: 0.4px;
@@ -1584,4 +1588,31 @@
   border: 0;
   background: #c97a63;
   color: #fff9ef;
+}
+
+/* ── 信件逐段双语译文（沿用日记簿 .jb-bilingual 结构） ───── */
+
+.mb-paper-body .jb-bilingual-translation {
+  text-indent: 0;
+}
+
+.mb-paper-title .jb-bilingual {
+  display: block;
+}
+
+.mb-paper-title .jb-bilingual-translation {
+  margin-top: 4px;
+  padding-left: 0;
+  border-left: none;
+  font-size: 0.58em;
+  line-height: 1.6;
+  letter-spacing: 0.02em;
+  color: #7a6450;
+}
+
+.mb-paper-sign-name .jb-bilingual-translation {
+  margin-top: 3px;
+  padding-left: 0;
+  border-left: none;
+  font-size: 0.72em;
 }

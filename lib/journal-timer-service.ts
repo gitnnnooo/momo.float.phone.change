@@ -92,11 +92,8 @@ function dueAtFor(
 
 function resolveTargets(settings: JournalTimerSettings): string[] {
   const characters = loadCharacters();
-  const ids = settings.characterIds.length > 0
-    ? settings.characterIds
-    : characters.map(character => character.id);
   const valid = new Set(characters.map(character => character.id));
-  return Array.from(new Set(ids.filter(id => valid.has(id))));
+  return Array.from(new Set(settings.characterIds.filter(id => valid.has(id))));
 }
 
 function stampCharacters(characterIds: string[], when: Date): void {
@@ -354,16 +351,18 @@ export function stopJournalTimerService(): void {
 export function nextRunLabel(): string {
   const settings = loadJournalTimer();
   if (!settings.enabled) return "";
+  const targets = resolveTargets(settings);
+  if (targets.length === 0) return "";
   if (settings.mode === "interval") {
-    const targets = new Set(resolveTargets(settings));
+    const targetSet = new Set(targets);
     let latest = 0;
-    for (const characterId of targets) {
+    for (const characterId of targetSet) {
       const stamp = settings.lastRunAtByCharacter[characterId];
       const time = stamp ? new Date(stamp).getTime() : 0;
       if (Number.isFinite(time) && time > latest) latest = time;
     }
     for (const entry of loadJournalEntries()) {
-      if (entry.author !== "character" || !entry.characterId || !targets.has(entry.characterId)) continue;
+      if (entry.author !== "character" || !entry.characterId || !targetSet.has(entry.characterId)) continue;
       const time = new Date(entry.createdAt).getTime();
       if (Number.isFinite(time) && time > latest) latest = time;
     }

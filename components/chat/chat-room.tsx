@@ -2,7 +2,7 @@
 
 import { forwardRef, Fragment, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ChatSession, ChatMessage, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_INITIAL_VISIBLE_MESSAGE_COUNT, CHAT_LOAD_MORE_MESSAGE_COUNT, CHAT_REQUEST_REPLY_EVENT, loadChatAppSettings, loadChatMessages, loadChatContacts, loadChatSessions, saveChatSessions, pushChatMessage, updateChatMessage, deleteChatMessage, deleteChatMessagesFrom, deleteChatMessagesByIds, retractChatMessage, editChatMessage, updateMessageMediaData, replaceResponseBatchWithParts, replaceGroupResponseRound, isReadingDiscussMessage, isSystemInstructionMessage, getSystemInstructionDisplayContent, createResponseBatchId, createResponseRoundId, getLatestStateValues, getLatestCharacterStateValues, compareChatMessages, isSessionStreamingEnabled, resolveChatBackgroundImage, resolveChatCharacterAvatar, resolveChatUserAvatar, NATIVE_MEETING_INVITE_CSS } from "@/lib/chat-storage";
-import { cleanStreamText, splitStreamPreviewSegments, stripLiteralTexts, stripXmlTagBlocks } from "@/lib/stream-preview";
+import { cleanStreamText, splitStreamPreviewSegments, stripXmlTagBlocks } from "@/lib/stream-preview";
 import type { StateValue } from "@/lib/chat-storage";
 import { parseStateValues, mergeStateValues } from "@/lib/state-value-parser";
 import { parseAIResponse, resolveMeetingInviteTime, type ParsedMessagePart } from "@/lib/rich-message-parser";
@@ -11,7 +11,6 @@ import { noteRelationshipReply } from "@/lib/relationship-service";
 import { EmotionMiniBar } from "@/components/emotion/emotion-mini-bar";
 import { isKnownStickerLabel } from "@/lib/sticker-data";
 import { translateReasoningText } from "@/lib/reasoning-translate";
-import { resolveChineseThinkingPrompt, withChineseThinkingPrompt } from "@/lib/chinese-thinking-prompt";
 import { MessageBubble, MediaDetailModal, prewarmStickerCache, BilingualTextBlock, isStandaloneHtmlPreviewContent, normalizeTextBubbleContent } from "./message-bubble";
 import { GeneratedImageErrorDialog } from "./generated-image-error-dialog";
 import { PhotoInputModal, TextPhotoModal, VoiceRecordModal, RedPacketModal, LocationInputModal, SystemInstructionModal } from "./rich-input-modals";
@@ -1787,9 +1786,9 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
         if (resizeFrameRef.current) window.cancelAnimationFrame(resizeFrameRef.current);
     }, []);
 
-    // 安卓上下线输入框偶尔会自己失焦、连带收起键盘（线上输入栏不复现）。
-    // 兜底：失焦发生的瞬间键盘仍处于打开状态、焦点掉回了 body（不是用户点了别的控件），
-    // 就把焦点补回来。用户主动点别处或先收键盘再失焦时都不会触发。
+    // 安卓线下输入框偶尔会自己失焦、连带收起键盘（线上输入栏不复现）。
+    // 兜底：失焦时键盘仍开着，或刚点开输入框、键盘还没完全弹起就异常失焦，
+    // 且用户没有主动点别的控件/按返回收起键盘，就把焦点补回来。
     const focusGuardGestureAtRef = useRef(0);
     useEffect(() => {
         const ta = textareaRef.current;
@@ -1799,25 +1798,61 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
             0,
             viewport ? window.innerHeight - viewport.height - viewport.offsetTop : 0,
         );
-        const markGesture = () => { focusGuardGestureAtRef.current = Date.now(); };
+        let focusedAt = 0;
+        let keyboardOpenedAt = 0;
+        let recentRecoveries: number[] = [];
+        // 点输入框本身是「准备打字」，不算「离开输入框」的手势；
+        // 点发送/弹幕/页面别处才算用户主动放弃焦点。
+        const markGesture = (event: Event) => {
+            const target = event.target;
+            if (target instanceof HTMLElement && target === ta) return;
+            focusGuardGestureAtRef.current = Date.now();
+        };
+        const markDismissKey = (event: KeyboardEvent) => {
+            if (event.key === "Escape" || event.key === "GoBack" || event.keyCode === 4) {
+                focusGuardGestureAtRef.current = Date.now();
+            }
+        };
+        const onFocus = () => { focusedAt = Date.now(); };
+        const onViewportChange = () => {
+            if (keyboardInset() >= 80) keyboardOpenedAt = Date.now();
+        };
         const onBlur = () => {
-            // 用户刚有过触摸/点击：尊重用户操作
-            if (Date.now() - focusGuardGestureAtRef.current < 800) return;
-            // 失焦时键盘已经收起 = 用户自己收起的键盘
-            if (keyboardInset() < 80) return;
+            const now = Date.now();
+            // 用户刚有过触摸/点击/返回键：尊重用户操作
+            if (now - focusGuardGestureAtRef.current < 500) return;
+            const inset = keyboardInset();
+            // 刚点开输入框时键盘可能还没把视口顶到 80px 就已被异常收起，
+            // 这段窗口内也按异常失焦处理；键盘稳定打开很久后收起则视为用户主动收起。
+            const justOpened = now - focusedAt < 700
+                && (now - keyboardOpenedAt < 700 || inset >= 40);
+            if (inset < 80 && !justOpened) return;
+            // 防止极端情况下反复抢焦点形成死循环
+            recentRecoveries = recentRecoveries.filter(ts => now - ts < 3000);
+            if (recentRecoveries.length >= 8) return;
+            recentRecoveries.push(now);
+            console.warn("[OfflineInputFocusGuard] 恢复异常失焦", { inset, justOpened, focusedAgo: now - focusedAt });
             window.setTimeout(() => {
-                if (!ta.isConnected) return;
+                if (!ta.isConnected || document.activeElement === ta) return;
                 const active = document.activeElement;
-                if (active && active !== document.body) return;
+                if (active && active !== document.body && active !== document.documentElement) return;
                 ta.focus({ preventScroll: true });
-            }, 60);
+            }, 40);
         };
         document.addEventListener("pointerdown", markGesture, true);
         document.addEventListener("touchstart", markGesture, true);
+        document.addEventListener("keydown", markDismissKey, true);
+        viewport?.addEventListener("resize", onViewportChange);
+        window.addEventListener("resize", onViewportChange);
+        ta.addEventListener("focus", onFocus);
         ta.addEventListener("blur", onBlur);
         return () => {
             document.removeEventListener("pointerdown", markGesture, true);
             document.removeEventListener("touchstart", markGesture, true);
+            document.removeEventListener("keydown", markDismissKey, true);
+            viewport?.removeEventListener("resize", onViewportChange);
+            window.removeEventListener("resize", onViewportChange);
+            ta.removeEventListener("focus", onFocus);
             ta.removeEventListener("blur", onBlur);
         };
     }, []);
@@ -2104,12 +2139,6 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [editingOfflineTarget, setEditingOfflineTarget] = useState<OfflineActionTarget | null>(null);
     const [editingOfflineContent, setEditingOfflineContent] = useState("");
     const [regexRevision, setRegexRevision] = useState(0);
-    const [globalThinkingEnabled, setGlobalThinkingEnabled] = useState(() => loadChatAppSettings().globalChineseThinkingPromptEnabled === true);
-    useEffect(() => {
-        const sync = () => setGlobalThinkingEnabled(loadChatAppSettings().globalChineseThinkingPromptEnabled === true);
-        window.addEventListener(CHAT_APP_SETTINGS_UPDATED_EVENT, sync);
-        return () => window.removeEventListener(CHAT_APP_SETTINGS_UPDATED_EVENT, sync);
-    }, []);
     // Whether there are unsent user messages waiting for AI generation
     const [pendingGenerate, setPendingGenerate] = useState(false);
     // 生成期间又来了一次回复请求（如拉黑/解除拉黑事件）且被判定为忙碌丢弃：
@@ -2907,23 +2936,18 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         const bindings = loadBindingConfig();
         const slot = resolveBinding(bindings, session.isGroup ? undefined : session.contactId, session.isGroup ? "group_chat" : "chat");
         const presets = loadPresets();
-        const preset = withChineseThinkingPrompt(
-            presets.find(item => item.id === slot.presetId) || presets.find(item => item.builtIn) || null,
-            resolveChineseThinkingPrompt(session, { globalChineseThinkingPromptEnabled: globalThinkingEnabled }).enabled,
-        );
+        const preset = presets.find(item => item.id === slot.presetId) || presets.find(item => item.builtIn) || null;
         const withThoughtCompat = (tag: string): string[] => (tag === "thinking" ? ["thinking", "thought", "think"] : [tag]);
         return {
             online: preset?.online_thinking_enabled === true
-                ? withThoughtCompat(preset.online_thinking_tag?.trim() || "thinking")
+                ? withThoughtCompat("thinking")
                 : [],
             offlineThinking: preset?.offline_thinking_enabled === true
-                ? withThoughtCompat(preset.thinking_tag?.trim() || "thinking")
+                ? withThoughtCompat("thinking")
                 : [],
-            summaryTag: preset?.story_summary_tag?.trim() || "summary",
-            // 预设「剔除文本」：引擎最终会删，预览阶段同步删，避免闪现（字面量删除，成本极低）
-            stripTexts: (preset?.strip_texts || []).filter(Boolean),
+            summaryTag: "summary",
         };
-    }, [regexRevision, session.contactId, session.isGroup, session.chineseThinkingPromptEnabled, globalThinkingEnabled]);
+    }, [regexRevision, session.contactId, session.isGroup]);
 
     const displayRegexMacroEngine = useMemo(() => {
         const charName = session.isGroup
@@ -4775,7 +4799,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                     .map(item => ({
                                         characterId: item.characterId,
                                         characterName: item.characterName,
-                                        texts: splitStreamPreviewSegments(cleanStreamText(item.responseText, { stripXmlTags: streamPreviewTagConfig.online, stripLiterals: streamPreviewTagConfig.stripTexts })),
+                                        texts: splitStreamPreviewSegments(cleanStreamText(item.responseText, { stripXmlTags: streamPreviewTagConfig.online })),
                                     }));
                                 setStreamPreview({ parts });
                             });
@@ -4816,7 +4840,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             streamParseFrameRef.current = window.requestAnimationFrame(() => {
                                 streamParseFrameRef.current = 0;
                                 if (!isCurrentGeneration()) return;
-                                const preview = { texts: splitStreamPreviewSegments(cleanStreamText(stripForcedStoryPreview(streamAccumRef.current), { stripXmlTags: streamPreviewTagConfig.online, stripLiterals: streamPreviewTagConfig.stripTexts })) };
+                                const preview = { texts: splitStreamPreviewSegments(cleanStreamText(stripForcedStoryPreview(streamAccumRef.current), { stripXmlTags: streamPreviewTagConfig.online })) };
                                 // 同步到常驻服务：聊天室被卸载后重新进入能直接续上这段预览
                                 updateChatGenerationPreview(session.id, preview);
                                 setStreamPreview(preview);
@@ -5158,7 +5182,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                 .map(item => ({
                                     characterId: item.characterId,
                                     characterName: item.characterName,
-                                    texts: splitStreamPreviewSegments(cleanStreamText(item.responseText, { stripXmlTags: streamPreviewTagConfig.online, stripLiterals: streamPreviewTagConfig.stripTexts })),
+                                    texts: splitStreamPreviewSegments(cleanStreamText(item.responseText, { stripXmlTags: streamPreviewTagConfig.online })),
                                 }));
                             setStreamPreview({ parts });
                         });
@@ -5343,7 +5367,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                         streamParseFrameRef.current = window.requestAnimationFrame(() => {
                             streamParseFrameRef.current = 0;
                             if (!isCurrentGeneration()) return;
-                            const preview = { texts: splitStreamPreviewSegments(cleanStreamText(stripForcedStoryPreview(streamAccumRef.current), { stripXmlTags: streamPreviewTagConfig.online, stripLiterals: streamPreviewTagConfig.stripTexts })) };
+                            const preview = { texts: splitStreamPreviewSegments(cleanStreamText(stripForcedStoryPreview(streamAccumRef.current), { stripXmlTags: streamPreviewTagConfig.online })) };
                             // 同步到常驻服务：聊天室被卸载后重新进入能直接续上这段预览
                             updateChatGenerationPreview(session.id, preview);
                             setStreamPreview(preview);
@@ -6138,8 +6162,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     offlineStreamFrameRef.current = window.requestAnimationFrame(() => {
                         offlineStreamFrameRef.current = 0;
                         if (!isCurrentOfflineRun()) return;
-                        // 与引擎顺序一致：先按预设 strip_texts 清洗原文，再解析（避免剔除文本影响 XML 结构时预览与最终结果不一致）
-                        const previewRaw = stripLiteralTexts(offlineStreamAccumRef.current, streamPreviewTagConfig.stripTexts);
+                        const previewRaw = offlineStreamAccumRef.current;
                         const parsed = parseOfflineResponse(previewRaw, streamPreviewTagConfig.summaryTag);
                         // 流式碎片阶段 XML 标签可能未闭合：content 提取不到时，剥掉开标签残片直接显示原文；
                         // 思维链/自定义摘要标签按当前预设整块隐藏，避免生成过程中闪现（与引擎最终清洗同源）
@@ -6533,8 +6556,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 offlineStreamFrameRef.current = window.requestAnimationFrame(() => {
                     offlineStreamFrameRef.current = 0;
                     if (!isCurrentOfflineRun()) return;
-                    // 与引擎顺序一致：先按预设 strip_texts 清洗原文，再解析（避免剔除文本影响 XML 结构时预览与最终结果不一致）
-                    const previewRaw = stripLiteralTexts(offlineStreamAccumRef.current, streamPreviewTagConfig.stripTexts);
+                    const previewRaw = offlineStreamAccumRef.current;
                     const parsed = parseOfflineResponse(previewRaw, streamPreviewTagConfig.summaryTag);
                     // 流式碎片阶段 XML 标签可能未闭合：content 提取不到时，剥掉开标签残片直接显示原文；
                     // 思维链/自定义摘要标签按当前预设整块隐藏，避免生成过程中闪现（与引擎最终清洗同源）
@@ -7474,7 +7496,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                         promptProfile: {
                             id: "anonymous_forum_post",
                             label: "匿名论坛发帖",
-                            include: ["chat_forum_post", "personaDescription", "worldInfoBefore", "charDescription", "charPersonality", "characterRelations", "worldInfoAfter", "dwellingContext", "calendarSchedule", "memoryCore", "memoryLongTerm", "shortTermMemory"],
+                            include: ["chat_forum_post", "character_language_rule", "personaDescription", "worldInfoBefore", "charDescription", "charPersonality", "characterRelations", "worldInfoAfter", "dwellingContext", "calendarSchedule", "memoryCore", "memoryLongTerm", "shortTermMemory"],
                             enableWorldBooks: true,
                             enableRegexes: false,
                         },
@@ -10069,7 +10091,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 </div>
             )}
 
-            {!inspection && !session.isGroup && <ReversePhoneNotice key={session.id} characterId={session.contactId} blocked={!!reversePhone || !!reverseInvitation || showSettings || showVoiceCall || showVideoCall || forcedStoryTransition} onView={id=>setReversePhone({replayId:id})} />}
+            {!inspection && !session.isGroup && <ReversePhoneNotice key={`reverse-notice-${session.id}`} characterId={session.contactId} blocked={!!reversePhone || !!reverseInvitation || showSettings || showVoiceCall || showVideoCall || forcedStoryTransition} onView={id=>setReversePhone({replayId:id})} />}
             {reversePhone && !inspection && <ReversePhoneLayer><ReversePhoneApp initialCharacterId={session.contactId} resumeSessionId={reversePhone.resumeId} autoContinue={reversePhone.autoContinue} initialReplayId={reversePhone.replayId} initialPanel={reversePhone.replayId?"history":undefined} onClose={closeReversePhone} /></ReversePhoneLayer>}
             {activeCustomChatPlus && activeCustomChatPlus.presentation === "none" && (
                 <div className="chat-custom-app-headless" aria-hidden="true">

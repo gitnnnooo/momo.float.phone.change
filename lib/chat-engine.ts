@@ -41,7 +41,6 @@ import {
     resolveUserIdentity,
 } from "./settings-storage";
 import { resolveChatAccountUserIdentity } from "./chat-scope-storage";
-import { buildChineseThinkingPrompt, resolveChineseThinkingPrompt, withChineseThinkingPrompt } from "./chinese-thinking-prompt";
 import { assemblePromptPayload, applyOutputRegex, type LLMMessage, type LLMContentPart } from "./llm-prompt-assembler";
 import { MacroEngine, postProcessTrim } from "./macro-engine";
 import { getStatusRegionConfig, resolveStatusRegionSection, resolveStatusRegionExampleLine, resolveStatusRegionComposition, resolveStatusRegionFullExample } from "./chat-status-region";
@@ -434,17 +433,6 @@ export function stripOnlineThinkingTag(rawOutput: string, tag: string): string {
     return rawOutput
         .replace(new RegExp(`<${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}>[\\s\\S]*?</${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}>`, "gi"), "")
         .trim();
-}
-
-/** 剔除预设配置的文本片段（如 <思考结束> 残留标签）。字面量删除，不走正则，避免编译/回溯开销。 */
-export function stripPresetTexts(text: string, preset: PresetConfig | null | undefined): string {
-    const list = preset?.strip_texts;
-    if (!list || list.length === 0 || !text) return text;
-    let result = text;
-    for (const s of list) {
-        if (s) result = result.split(s).join("");
-    }
-    return result;
 }
 
 function isPresetPromptEnabled(prompt: Prompt, promptOrder?: PromptOrderEntry[]): boolean {
@@ -1903,10 +1891,6 @@ export async function buildChatPromptMessages(
     if (preset && promptProfile) {
         preset = applyCustomPromptProfileToPreset(preset, promptProfile);
     }
-    const chineseThinking = resolveChineseThinkingPrompt(session, loadChatAppSettings());
-    const chineseThinkingEnabled = chineseThinking.enabled
-        && resolvedAppId === "chat" && !options?.appTags?.includes("offline") && !promptProfile;
-    preset = withChineseThinkingPrompt(preset, chineseThinkingEnabled);
 
     const allWorldBooks = loadWorldBooks();
     const extraWorldBookIds = options?.extraWorldBookIds ?? [];
@@ -2026,6 +2010,7 @@ export async function buildChatPromptMessages(
         : worldGroup
             ? buildWorldStateBrief({
                 groupId: worldGroup.id,
+                characterId: character.id,
                 scene: resolveWorldBriefScene({
                     offline: isOfflineMode,
                     isGroup: false,
@@ -2105,15 +2090,9 @@ export async function buildChatPromptMessages(
         statusRegionComposition: resolveStatusRegionComposition(statusRegionCfg),
         statusRegionFullExample: resolveStatusRegionFullExample(statusRegionCfg),
         offlineBilingualInstruction,
-        offlineSummaryTag: preset?.story_summary_tag?.trim() || "summary",
+        offlineSummaryTag: "summary",
         nativeToolHistory: usesNativeActions,
     });
-    if (chineseThinkingEnabled) {
-        llmMessages.push({ role: "system", content: buildChineseThinkingPrompt(
-            userIdentity?.name || "你", preset?.online_thinking_tag?.trim() || "thinking", [character.name],
-            chineseThinking.length,
-        ) });
-    }
     const avatarChangeIntent = !session.isGroup
         ? findUserAvatarChangeIntent(historyForPrompt, session.id, character.id)
         : null;
@@ -2301,8 +2280,8 @@ export async function generateOfflineChatCompletion(
     if (session.danmakuEnabled !== false) {
         llmMessages.push({ role: "system", content: buildDanmakuInstruction("offline", session.danmakuPrompt) });
     }
-    const summaryTag = preset?.story_summary_tag?.trim() || "summary";
-    const thinkingTag = preset?.thinking_tag?.trim() || "thinking";
+    const summaryTag = "summary";
+    const thinkingTag = "thinking";
     const offlineTagEnabled = preset?.offline_thinking_enabled === true;
     let reasoning = "";
     const meta = { characterName: character.name, userName: userIdentity?.name };
@@ -2329,8 +2308,6 @@ export async function generateOfflineChatCompletion(
     } else {
         rawOutput = await sendLLMRequest(config, preset, llmMessages, regexes, meta, requestOptions);
     }
-    // 剔除预设配置的文本片段（<思考结束> 等残留标签），不进入记录/提示词
-    rawOutput = stripPresetTexts(rawOutput, preset);
     // 弹幕：从结构化输出中提取并剥离，正文/记录/摘要都不保留该块
     const danmaku = parseDanmakuBlock(rawOutput);
     rawOutput = danmaku.cleanedText;
@@ -2368,7 +2345,7 @@ export async function generateOfflineChatCompletion(
         ];
         throwIfAborted(options?.signal);
         // 补提请求不带 onReasoning：避免用补提请求的思维链覆盖主请求已累积的完整思维链
-        const retryRaw = stripPresetTexts(await sendLLMRequest(config, preset, retryMessages, regexes, meta, { ...requestOptions, onReasoning: undefined }), preset);
+        const retryRaw = await sendLLMRequest(config, preset, retryMessages, regexes, meta, { ...requestOptions, onReasoning: undefined });
         const retried = parseOfflineResponse(retryRaw, summaryTag);
         if (retried.summary.trim()) {
             parsed = { ...parsed, summary: retried.summary.trim() };
@@ -2444,7 +2421,8 @@ async function generateNativeChatCompletion(
 
     const maxToolRounds = getMaxToolRounds();
     const onlineThinkingEnabled = preset?.online_thinking_enabled === true;
-    const onlineThinkingTag = preset?.online_thinking_tag?.trim() || "thinking";
+    const onlineThinkingTag = "thinking";
+    let lastTagThinking = "";
     for (let round = 0; round < maxToolRounds; round += 1) {
         let result: LLMToolRequestResult;
         try {
@@ -2501,15 +2479,17 @@ async function generateNativeChatCompletion(
         }
         throwIfAborted(options?.signal);
 
-        // 线上思维链标签解析：开启时从正文提取 <tag> 思维链（覆盖原生），并剥离标签后再做后续解析
+        // 线上思维链：预设开启标签解析时优先取正文 <tag> 思维链；没有标签则回退模型原生 reasoning
         let displayContent = result.content;
+        let tagThinking = "";
         if (onlineThinkingEnabled) {
-            const tagThinking = extractThinkingTag(displayContent, onlineThinkingTag);
-            if (tagThinking) callbacks?.onReasoning?.(tagThinking);
+            tagThinking = extractThinkingTag(displayContent, onlineThinkingTag);
+            if (tagThinking) {
+                lastTagThinking = tagThinking;
+                callbacks?.onReasoning?.(tagThinking);
+            }
             displayContent = stripOnlineThinkingTag(displayContent, onlineThinkingTag);
         }
-        // 剔除预设配置的文本片段（<思考结束> 等残留标签）
-        displayContent = stripPresetTexts(displayContent, preset);
         // 弹幕：从正文中提取并剥离，避免进入气泡/历史/记忆
         const roundDanmaku = parseDanmakuBlock(displayContent);
         displayContent = roundDanmaku.cleanedText;
@@ -2526,8 +2506,8 @@ async function generateNativeChatCompletion(
         if (result.toolCalls.length === 0) {
             throwIfAborted(options?.signal);
             // 无工具调用的最终轮：把解析到的思维链先交给回调（先于 onTextPart，与非原生路径一致）
-            // 标签解析开启时已在上方用标签思维链覆盖，此处不再重复喂原生
-            if (result.reasoning && !onlineThinkingEnabled) callbacks?.onReasoning?.(result.reasoning);
+            // 预设标签解析开启时优先用标签思维链；整轮都没有标签时回退模型原生 reasoning
+            if (result.reasoning && (onlineThinkingEnabled ? !lastTagThinking : true)) callbacks?.onReasoning?.(result.reasoning);
             coverChange = resolveCoverChange(coverRequest, afterActionStrip);
             await callbacks?.onTextPart?.(visibleText);
             parts.push({ text: visibleText });
@@ -2539,7 +2519,7 @@ async function generateNativeChatCompletion(
         await callbacks?.onNativeToolAssistantTurn?.({
             content: visibleText,
             rawContent: stripCoverActions(displayContent),
-            reasoning: onlineThinkingEnabled ? (extractThinkingTag(result.content, onlineThinkingTag) || undefined) : result.reasoning,
+            reasoning: tagThinking || result.reasoning,
             openRouterReasoningDetails: onlineThinkingEnabled ? undefined : result.openRouterReasoningDetails,
             toolCalls: result.toolCalls,
         });
@@ -2918,16 +2898,16 @@ async function generateChatCompletionCore(
     const maxToolRounds = getMaxToolRounds();
     const onlineThinking = {
         enabled: preset?.online_thinking_enabled === true,
-        tag: preset?.online_thinking_tag?.trim() || "thinking",
+        tag: "thinking",
         reasoning: undefined as string | undefined,
     };
     for (let round = 0; round < maxToolRounds; round++) {
         let filteredOutput: string;
+        let roundNativeReasoning = "";
         try {
             if (isSessionStreamingEnabled(session, true)) {
                 // 流式分支：与 sendLLMRequest 走同一套请求构造/日志/正则，仅把「整段等待」换成
                 // SSE 增量，并通过 onStreamDelta 把原文增量实时交给 UI 层做预览显示。
-                let streamReasoning = "";
                 const streamResult = await sendLLMStreamRequest(config, preset, llmMessages, regexes, meta, {
                     appId: options?.appId ?? "chat",
                     appTags: requestAppTags,
@@ -2936,9 +2916,12 @@ async function generateChatCompletionCore(
                     signal: options?.signal,
                 }, {
                     onDelta: (text) => callbacks?.onStreamDelta?.(text),
-                    // 流式下 onReasoningDelta 是单段增量：累积后再喂 onReasoning（保持整段请求语义）
-                    // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
-                    onReasoningDelta: onlineThinking.enabled ? undefined : (text) => { streamReasoning += text; callbacks?.onReasoning?.(streamReasoning); },
+                    // 流式下 onReasoningDelta 是单段增量：本地累积后再喂 onReasoning（保持整段请求语义）。
+                    // 预设开启「线上标签解析」时先不透传原生，标签缺失时再回退原生思维链
+                    onReasoningDelta: (text) => {
+                        roundNativeReasoning += text;
+                        if (!onlineThinking.enabled) callbacks?.onReasoning?.(roundNativeReasoning);
+                    },
                 });
                 filteredOutput = streamResult.content;
             } else {
@@ -2948,8 +2931,11 @@ async function generateChatCompletionCore(
                     followUpCount: options?.followUpCount,
                     debugSessionId: session.id,
                     signal: options?.signal,
-                    // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
-                    onReasoning: onlineThinking.enabled ? undefined : callbacks?.onReasoning,
+                    // 预设开启「线上标签解析」时先不透传原生，标签缺失时再回退原生思维链
+                    onReasoning: (text) => {
+                        roundNativeReasoning = text;
+                        if (!onlineThinking.enabled) callbacks?.onReasoning?.(text);
+                    },
                 });
             }
         } catch (err) {
@@ -2964,17 +2950,18 @@ async function generateChatCompletionCore(
         }
         throwIfAborted(options?.signal);
 
-        // 线上思维链标签解析：开启时每轮从正文提取 <tag> 思维链（覆盖原生），并剥离标签后再做后续解析
+        // 线上思维链：预设开启标签解析时优先取正文 <tag> 思维链；没有标签则回退模型原生 reasoning
         if (onlineThinking.enabled) {
             const tagThinking = extractThinkingTag(filteredOutput, onlineThinking.tag);
             if (tagThinking) {
                 onlineThinking.reasoning = tagThinking;
                 callbacks?.onReasoning?.(tagThinking);
+            } else if (!onlineThinking.reasoning && roundNativeReasoning) {
+                onlineThinking.reasoning = roundNativeReasoning;
+                callbacks?.onReasoning?.(roundNativeReasoning);
             }
             filteredOutput = stripOnlineThinkingTag(filteredOutput, onlineThinking.tag);
         }
-        // 剔除预设配置的文本片段（<思考结束> 等残留标签），不进入消息/提示词
-        filteredOutput = stripPresetTexts(filteredOutput, preset);
         // 弹幕：从正文中提取并剥离，避免进入气泡/历史/记忆
         const roundDanmaku = parseDanmakuBlock(filteredOutput);
         filteredOutput = roundDanmaku.cleanedText;
@@ -3159,8 +3146,8 @@ async function generateChatCompletionCore(
             if (round === maxToolRounds - 1) {
                 try {
                     let finalOutput: string;
+                    let roundNativeReasoning = "";
                     if (isSessionStreamingEnabled(session, true)) {
-                        let streamReasoning = "";
                         const streamFinal = await sendLLMStreamRequest(config, preset, llmMessages, regexes, meta, {
                             appId: options?.appId ?? "chat",
                             appTags: requestAppTags,
@@ -3169,9 +3156,12 @@ async function generateChatCompletionCore(
                             signal: options?.signal,
                         }, {
                             onDelta: (text) => callbacks?.onStreamDelta?.(text),
-                            // 流式下 onReasoningDelta 是单段增量：累积后再喂 onReasoning（保持整段请求语义）。
-                            // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
-                            onReasoningDelta: onlineThinking.enabled ? undefined : (text) => { streamReasoning += text; callbacks?.onReasoning?.(streamReasoning); },
+                            // 流式下 onReasoningDelta 是单段增量：本地累积后再喂 onReasoning（保持整段请求语义）。
+                            // 预设开启「线上标签解析」时先不透传原生，标签缺失时再回退原生思维链
+                            onReasoningDelta: (text) => {
+                                roundNativeReasoning += text;
+                                if (!onlineThinking.enabled) callbacks?.onReasoning?.(roundNativeReasoning);
+                            },
                         });
                         finalOutput = streamFinal.content;
                     } else {
@@ -3181,18 +3171,25 @@ async function generateChatCompletionCore(
                             followUpCount: options?.followUpCount,
                             debugSessionId: session.id,
                             signal: options?.signal,
-                            onReasoning: onlineThinking.enabled ? undefined : callbacks?.onReasoning,
+                            onReasoning: (text) => {
+                                roundNativeReasoning = text;
+                                if (!onlineThinking.enabled) callbacks?.onReasoning?.(text);
+                            },
                         });
                     }
                     throwIfAborted(options?.signal);
-                    // 线上思维链标签解析：开启时从正文提取 <tag> 思维链并剥离标签
+                    // 线上思维链：预设开启标签解析时优先取正文 <tag> 思维链；没有标签则回退模型原生 reasoning
                     if (onlineThinking.enabled) {
                         const tagThinking = extractThinkingTag(finalOutput, onlineThinking.tag);
-                        if (tagThinking) callbacks?.onReasoning?.(tagThinking);
+                        if (tagThinking) {
+                            onlineThinking.reasoning = tagThinking;
+                            callbacks?.onReasoning?.(tagThinking);
+                        } else if (!onlineThinking.reasoning && roundNativeReasoning) {
+                            onlineThinking.reasoning = roundNativeReasoning;
+                            callbacks?.onReasoning?.(roundNativeReasoning);
+                        }
                         finalOutput = stripOnlineThinkingTag(finalOutput, onlineThinking.tag);
                     }
-                    // 剔除预设配置的文本片段（<思考结束> 等残留标签）
-                    finalOutput = stripPresetTexts(finalOutput, preset);
                     // 弹幕：从正文中提取并剥离
                     const finalDanmaku = parseDanmakuBlock(finalOutput);
                     finalOutput = finalDanmaku.cleanedText;

@@ -111,6 +111,12 @@ export type JournalSettings = {
   resonanceCount?: number;
   /** 共鸣心声是否写入角色记忆 */
   resonanceRemember?: boolean;
+  /** 外语角色写日记、写信时自动附中文译文 */
+  bilingualTranslationEnabled?: boolean;
+  /** 折叠中文译文：默认收起，点「中文」展开 */
+  collapseBilingualTranslation?: boolean;
+  /** 自定义双语提示词（留空使用默认逐段翻译提示词） */
+  bilingualTranslationPrompt?: string;
 };
 
 /** 页脚金句：固定的收尾句，不随日记内容生成 */
@@ -126,6 +132,9 @@ export const DEFAULT_JOURNAL_SETTINGS: JournalSettings = {
     resonancePool: [],
     resonanceCount: 2,
     resonanceRemember: false,
+    bilingualTranslationEnabled: true,
+    collapseBilingualTranslation: true,
+    bilingualTranslationPrompt: "",
 };
 
 /** 角色偷看用户随笔后的心声与互动 */
@@ -318,6 +327,9 @@ export function loadJournalSettings(): JournalSettings {
       ? Math.min(99, Math.max(1, Math.round(raw.resonanceCount)))
       : 2,
     resonanceRemember: raw.resonanceRemember === true,
+    bilingualTranslationEnabled: raw.bilingualTranslationEnabled !== false,
+    collapseBilingualTranslation: raw.collapseBilingualTranslation !== false,
+    bilingualTranslationPrompt: typeof raw.bilingualTranslationPrompt === "string" ? raw.bilingualTranslationPrompt : "",
   };
 }
 
@@ -415,7 +427,7 @@ export type JournalTimerMode = "interval" | "daily";
 
 export type JournalTimerSettings = {
   enabled: boolean;
-  /** 参与定时的角色；空数组表示全部角色 */
+  /** 参与定时的角色；空数组表示未选择任何角色 */
   characterIds: string[];
   mode: JournalTimerMode;
   /** interval 模式：间隔小时数（1–24） */

@@ -119,6 +119,8 @@ export async function GET(
     }).catch(() => null);
     if (!upstream) return NextResponse.json({ error: "ASMR.one 连接失败" }, { status: 502 });
     const headers = copyHeaders(upstream);
-    headers.set("cache-control", "no-store");
+    // 封面（/api/music/asmr/cover/<id>.jpg）与 Fans / Blgo 一致缓存 1 天，
+    // 避免每次打开应用都回源 ASMR.one 重新拉图；音频流与 JSON 接口仍保持 no-store。
+    headers.set("cache-control", segments[0] === "cover" && upstream.ok ? "public, max-age=86400" : "no-store");
     return new NextResponse(upstream.body as unknown as BodyInit, { status: upstream.status, headers });
 }

@@ -37,6 +37,7 @@ import {
   saveJournalPeekReaction,
 } from "@/lib/journal-peek-engine";
 import { compressImageFile } from "@/lib/journal-image";
+import { DEFAULT_JOURNAL_BILINGUAL_PROMPT } from "@/lib/bilingual-prompt-defaults";
 import { CachedImage, useCachedImageUrl } from "@/lib/use-cached-image";
 import {
   DEFAULT_DAILY_PHOTO_URL,
@@ -79,10 +80,15 @@ import {
 } from "@/lib/chat-scope-storage";
 import { loadUserIdentities } from "@/lib/settings-storage";
 import { getCharacterWorldGroupId, loadCharacterWorldGroups } from "@/lib/character-world-storage";
-import { loadWorldState, WORLD_STATE_UPDATED_EVENT } from "@/lib/world-state-storage";
-import { formatWorldDateKey, resolveWorldNow } from "@/lib/world-state-clock";
-import { refreshWorldWeather, resolveHourlyWeather } from "@/lib/world-state-weather";
+import { refreshRealCityWeather } from "@/lib/world-state-weather";
 import { CITY_WEATHER_UPDATED_EVENT } from "@/lib/world-weather-city-store";
+import {
+  WEATHER_BOOKMARKS_UPDATED_EVENT,
+  WEATHER_CHARACTER_MAP_UPDATED_EVENT,
+  WEATHER_WORLD_MAP_UPDATED_EVENT,
+  resolveWorldModuleWeather,
+  resolveWorldWeatherCity,
+} from "@/lib/weather-resource-store";
 
 import { JournalReadView, JournalWriteView, type JournalDraft } from "./journal-entry-view";
 import { MailboxApp, type MailboxAppHandle, type MailboxReaderState } from "@/components/mailbox/mailbox-app";
@@ -129,7 +135,28 @@ type JournalWeatherInfo = {
   text: string;
   temp: number;
   worldName: string;
+  city: string;
 };
+
+/** 日记簿天气统一取自资源库「天气」：角色映射城市优先，其次收藏/已缓存城市。 */
+function readJournalWeather(worldId: string | null): JournalWeatherInfo | null {
+  const group = worldId ? loadCharacterWorldGroups().find(item => item.id === worldId) ?? null : null;
+  const weather = resolveWorldModuleWeather(group);
+  if (!weather) return null;
+  return {
+    text: weather.text,
+    temp: weather.temp,
+    city: weather.city,
+    worldName: group?.name || "",
+  };
+}
+
+/** 触发行情城市天气刷新（缓存 1 小时内不会重复请求），结果通过城市天气事件回流。 */
+function refreshJournalWeather(worldId: string | null): void {
+  const group = worldId ? loadCharacterWorldGroups().find(item => item.id === worldId) ?? null : null;
+  const city = resolveWorldWeatherCity(group);
+  if (city) void refreshRealCityWeather(city).catch(() => {});
+}
 
 /** 天气跟随的世界：选身份 → 该身份最新有日记动态的世界；选世界 → 直接用；全部 → 最新角色日记的世界 */
 function resolveWeatherWorldId(entries: JournalEntry[], scope: ChatScopeState): string | null {
@@ -208,6 +235,9 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
   const [bgError, setBgError] = useState("");
   const [bgCrop, setBgCrop] = useState<JournalPhotoCrop>(DEFAULT_JOURNAL_PHOTO_CROP);
   const [bgPreviewRatio, setBgPreviewRatio] = useState(390 / 844);
+  /** 双语提示词编辑弹窗 */
+  const [bilingualPromptOpen, setBilingualPromptOpen] = useState(false);
+  const [bilingualPromptDraft, setBilingualPromptDraft] = useState(DEFAULT_JOURNAL_BILINGUAL_PROMPT);
   const bgFileRef = useRef<HTMLInputElement>(null);
   const appRef = useRef<HTMLElement>(null);
   /** 拖动预览图选择裁切焦点：照片与背景共用 */
@@ -318,27 +348,25 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
     pruneOrphanJournalMemories();
   }, []);
 
-  // 主界面天气动态：跟随当前身份/世界今天的天气，世界天气更新时刷新
+  // 主界面天气动态：跟随当前身份/世界对应的资源库天气城市，天气缓存或映射更新时刷新
   const [weatherTick, setWeatherTick] = useState(0);
   useEffect(() => {
     const bump = () => setWeatherTick(value => value + 1);
-    window.addEventListener(WORLD_STATE_UPDATED_EVENT, bump);
     window.addEventListener(CITY_WEATHER_UPDATED_EVENT, bump);
+    window.addEventListener(WEATHER_CHARACTER_MAP_UPDATED_EVENT, bump);
+    window.addEventListener(WEATHER_WORLD_MAP_UPDATED_EVENT, bump);
+    window.addEventListener(WEATHER_BOOKMARKS_UPDATED_EVENT, bump);
     return () => {
-      window.removeEventListener(WORLD_STATE_UPDATED_EVENT, bump);
       window.removeEventListener(CITY_WEATHER_UPDATED_EVENT, bump);
+      window.removeEventListener(WEATHER_CHARACTER_MAP_UPDATED_EVENT, bump);
+      window.removeEventListener(WEATHER_WORLD_MAP_UPDATED_EVENT, bump);
+      window.removeEventListener(WEATHER_BOOKMARKS_UPDATED_EVENT, bump);
     };
   }, []);
   const scopeWeatherText = useMemo(() => {
     const worldId = resolveWeatherWorldId(entries, scope);
-    if (worldId) {
-      const state = loadWorldState(worldId);
-      const worldNow = resolveWorldNow(state);
-      const todayKey = formatWorldDateKey(new Date(worldNow.getFullYear(), worldNow.getMonth(), worldNow.getDate()));
-      const text = state.weather[todayKey]?.text;
-      if (text) return text;
-    }
-    return settings.weather;
+    const info = readJournalWeather(worldId);
+    return info?.text ?? settings.weather;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entries, scope, settings.weather, weatherTick]);
 
@@ -764,6 +792,8 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
         <MailboxApp
           ref={mailboxRef}
           scope={scope}
+          bilingualTranslationEnabled={settings.bilingualTranslationEnabled === true}
+          collapseBilingualTranslation={settings.collapseBilingualTranslation !== false}
           onNotice={onNotice}
           onReaderChange={handleMailboxReaderChange}
         />
@@ -793,6 +823,11 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
               onChange={handleSettingsChange}
               onTimerChange={handleTimerChange}
               onOpenImageManager={() => setImageManagerOpen(true)}
+              onEditBilingualPrompt={() => {
+                const saved = (settings.bilingualTranslationPrompt ?? "").trim();
+                setBilingualPromptDraft(saved || DEFAULT_JOURNAL_BILINGUAL_PROMPT);
+                setBilingualPromptOpen(true);
+              }}
               onEditBackground={() => {
                 const rect = appRef.current?.getBoundingClientRect();
                 if (rect && rect.height > 0) setBgPreviewRatio(rect.width / rect.height);
@@ -1062,6 +1097,50 @@ export function JournalApp({ onClose, onNotice }: { onClose: () => void; onNotic
         </div>
       ) : null}
 
+      {bilingualPromptOpen ? (
+        <div
+          className="jb-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="编辑双语提示词"
+          onClick={() => setBilingualPromptOpen(false)}
+        >
+          <div className="jb-modal jb-bilingual-prompt-modal" onClick={event => event.stopPropagation()}>
+            <h2>双语提示词</h2>
+            <p>角色写日记、写信、留心声时使用，逐段输出“原文|简体中文译文”。</p>
+            <textarea
+              className="jb-bilingual-prompt-textarea"
+              value={bilingualPromptDraft}
+              onChange={event => setBilingualPromptDraft(event.target.value)}
+            />
+            <div className="jb-modal-actions">
+              <button
+                type="button"
+                onClick={() => setBilingualPromptDraft(DEFAULT_JOURNAL_BILINGUAL_PROMPT)}
+              >
+                恢复默认
+              </button>
+              <button type="button" onClick={() => setBilingualPromptOpen(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="jb-save"
+                onClick={() => {
+                  const trimmed = bilingualPromptDraft.trim();
+                  handleSettingsChange({
+                    bilingualTranslationPrompt: !trimmed || trimmed === DEFAULT_JOURNAL_BILINGUAL_PROMPT ? "" : trimmed,
+                  });
+                  setBilingualPromptOpen(false);
+                }}
+              >
+                保存
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <nav className="jb-tabs" aria-label="日记导航">
         <button type="button" data-active={tab === "home" ? "" : undefined} onClick={() => setTab("home")}>
           <House size={20} strokeWidth={1.7} aria-hidden="true" />
@@ -1163,51 +1242,36 @@ function HomeView({ entries, scope, settings, daily, onDailyChange, onEditPhoto,
     return generatingIds.map(id => characters.find(item => item.id === id)?.name ?? "角色");
   }, [generatingIds]);
 
-  // 天气跟随世界：读世界动态数据，今天没数据时后台静默刷新一次
+  // 天气跟随世界：从资源库「天气」读取映射/收藏城市的当前天气，缺缓存时后台静默刷新一次
   const weatherWorldId = useMemo(() => resolveWeatherWorldId(entries, scope), [entries, scope]);
   const [weatherInfo, setWeatherInfo] = useState<JournalWeatherInfo | null>(null);
   useEffect(() => {
-    if (!weatherWorldId) {
-      setWeatherInfo(null);
-      return;
-    }
     let cancelled = false;
-    const read = (): JournalWeatherInfo | null => {
-      const state = loadWorldState(weatherWorldId);
-      const worldNow = resolveWorldNow(state);
-      const todayKey = formatWorldDateKey(new Date(worldNow.getFullYear(), worldNow.getMonth(), worldNow.getDate()));
-      const weather = state.weather[todayKey];
-      if (!weather) return null;
-      const hours = resolveHourlyWeather(weather);
-      const current = hours.find(item => item.hour === worldNow.getHours()) ?? hours[hours.length - 1];
-      const group = loadCharacterWorldGroups().find(item => item.id === weatherWorldId);
-      return {
-        text: weather.text,
-        temp: current?.temp ?? weather.tempHigh,
-        worldName: group?.name || "",
-      };
-    };
     const apply = () => {
-      if (!cancelled) setWeatherInfo(read());
+      if (!cancelled) setWeatherInfo(readJournalWeather(weatherWorldId));
     };
     apply();
-    if (!read()) void refreshWorldWeather(weatherWorldId).then(apply).catch(() => {});
-    window.addEventListener(WORLD_STATE_UPDATED_EVENT, apply);
+    refreshJournalWeather(weatherWorldId);
     window.addEventListener(CITY_WEATHER_UPDATED_EVENT, apply);
+    window.addEventListener(WEATHER_CHARACTER_MAP_UPDATED_EVENT, apply);
+    window.addEventListener(WEATHER_WORLD_MAP_UPDATED_EVENT, apply);
+    window.addEventListener(WEATHER_BOOKMARKS_UPDATED_EVENT, apply);
     return () => {
       cancelled = true;
-      window.removeEventListener(WORLD_STATE_UPDATED_EVENT, apply);
       window.removeEventListener(CITY_WEATHER_UPDATED_EVENT, apply);
+      window.removeEventListener(WEATHER_CHARACTER_MAP_UPDATED_EVENT, apply);
+      window.removeEventListener(WEATHER_WORLD_MAP_UPDATED_EVENT, apply);
+      window.removeEventListener(WEATHER_BOOKMARKS_UPDATED_EVENT, apply);
     };
   }, [weatherWorldId]);
 
-  // 首页今日随笔天气：优先显示最新随笔写下时的天气快照，没有随笔时跟随世界天气
+  // 首页今日随笔天气：优先显示最新随笔写下时的天气快照，没有随笔时跟随资源库天气
   const dailyWeatherLabel = latestSelfEntry?.temperature?.trim()
     || latestSelfEntry?.weather?.trim()
     || (weatherInfo ? `${weatherInfo.temp}°` : "");
   const dailyWeatherTitle = latestSelfEntry && (latestSelfEntry.temperature || latestSelfEntry.weather)
     ? `随笔《${latestSelfEntry.title || "无题"}》写下时的天气`
-    : weatherInfo?.worldName ? `跟随世界「${weatherInfo.worldName}」的天气` : undefined;
+    : weatherInfo ? `跟随「${weatherInfo.city}」的天气${weatherInfo.worldName ? `（${weatherInfo.worldName}）` : ""}` : undefined;
 
   return (
     <div className="jb-home">
@@ -1239,7 +1303,7 @@ function HomeView({ entries, scope, settings, daily, onDailyChange, onEditPhoto,
             <span
               className="jb-season-weather"
               role="status"
-              title={weatherInfo ? `跟随世界「${weatherInfo.worldName || "未命名"}」的天气` : undefined}
+              title={weatherInfo ? `跟随「${weatherInfo.city}」的天气${weatherInfo.worldName ? `（${weatherInfo.worldName}）` : ""}` : undefined}
             >
               <Sun size={12} strokeWidth={1.9} aria-hidden="true" />
               {weatherInfo?.text ?? "晴"}

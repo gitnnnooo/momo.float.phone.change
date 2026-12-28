@@ -9,8 +9,11 @@ import {
     isCityWeatherFresh,
     loadCityWeather,
     normalizeCityKey,
+    resolveCityLocalClock,
     saveCityWeather,
+    type CityWeatherEntry,
 } from "./world-weather-city-store";
+import { getCharacterWeatherCity, resolveWorldWeatherCity } from "./weather-resource-store";
 import type { WorldState, WorldWeather, WorldWeatherHour, WorldWeatherKind } from "./world-state-types";
 
 const WEATHER_TTL_MS = 30 * 60 * 1000;
@@ -195,7 +198,13 @@ async function geocodeCity(city: string): Promise<GeocodeResult | null> {
     };
 }
 
-async function fetchRealWeather(city: string): Promise<WorldWeather[] | null> {
+type RealWeatherFetchResult = {
+    days: WorldWeather[];
+    place?: string;
+    utcOffsetSeconds?: number;
+};
+
+async function fetchRealWeather(city: string): Promise<RealWeatherFetchResult | null> {
     const place = await geocodeCity(city);
     if (!place) return null;
     const url = `${FORECAST_URL}?latitude=${place.latitude}&longitude=${place.longitude}`
@@ -205,6 +214,7 @@ async function fetchRealWeather(city: string): Promise<WorldWeather[] | null> {
     const res = await fetch(url);
     if (!res.ok) return null;
     const data = await res.json() as {
+        utc_offset_seconds?: number;
         daily?: {
             time?: string[];
             weather_code?: number[];
@@ -256,7 +266,116 @@ async function fetchRealWeather(city: string): Promise<WorldWeather[] | null> {
             fetchedAt: new Date().toISOString(),
         });
     }
+    const offset = Number(data.utc_offset_seconds);
+    return {
+        days: results,
+        place: placeLabel,
+        utcOffsetSeconds: Number.isFinite(offset) ? offset : undefined,
+    };
+}
+
+export type RealCitySearchResult = {
+    name: string;
+    admin1?: string;
+    country?: string;
+    latitude: number;
+    longitude: number;
+    /** 展示用完整地名，如「杭州 · 浙江 · 中国」 */
+    label: string;
+};
+
+/** 搜索真实城市（Open-Meteo 地理编码，免 Key），供资源库天气页手动选择。 */
+export async function searchRealCities(query: string, count = 5): Promise<RealCitySearchResult[]> {
+    const keyword = query.trim();
+    if (!keyword) return [];
+    const url = `${GEOCODE_URL}?name=${encodeURIComponent(keyword)}&count=${Math.max(1, Math.min(10, count))}&language=zh&format=json`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`城市搜索失败（${res.status}）`);
+    const data = await res.json() as { results?: Array<Record<string, unknown>> };
+    const results: RealCitySearchResult[] = [];
+    const seen = new Set<string>();
+    for (const item of data.results ?? []) {
+        const name = typeof item.name === "string" ? item.name.trim() : "";
+        const latitude = Number(item.latitude);
+        const longitude = Number(item.longitude);
+        if (!name || !Number.isFinite(latitude) || !Number.isFinite(longitude)) continue;
+        const key = normalizeCityKey(name);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const admin1 = typeof item.admin1 === "string" ? item.admin1 : undefined;
+        const country = typeof item.country === "string" ? item.country : undefined;
+        results.push({
+            name,
+            admin1,
+            country,
+            latitude,
+            longitude,
+            label: [name, admin1, country].filter(Boolean).join(" · "),
+        });
+    }
     return results;
+}
+
+export type RealCityWeatherRefreshResult = {
+    entry: CityWeatherEntry | null;
+    /** 是否直接命中未过期的城市缓存 */
+    cached: boolean;
+    error?: string;
+};
+
+function hasFullForecast(entry: CityWeatherEntry | null): boolean {
+    if (!entry) return false;
+    const { dateKey } = resolveCityLocalClock(entry);
+    const [year, month, day] = dateKey.split("-").map(Number);
+    if (!year || !month || !day) return false;
+    return Array.from({ length: 8 }, (_, index) => {
+        const date = new Date(year, month - 1, day + index);
+        return Boolean(entry.days[formatWorldDateKey(date)]);
+    }).every(Boolean);
+}
+
+/**
+ * 拉取某个现实城市的天气（资源库天气页用，不受世界时间模式限制）。
+ * 缓存 1 小时内且 8 天数据完整时直接复用；拉取失败返回旧缓存与错误信息。
+ */
+export async function refreshRealCityWeather(
+    city: string,
+    options?: { force?: boolean },
+): Promise<RealCityWeatherRefreshResult> {
+    const trimmed = city.trim();
+    if (!trimmed) return { entry: null, cached: false, error: "请填写城市名" };
+    const cached = loadCityWeather(trimmed);
+    if (cached && !options?.force && isCityWeatherFresh(cached) && hasFullForecast(cached)) {
+        return { entry: cached, cached: true };
+    }
+    try {
+        const real = await fetchRealWeather(trimmed);
+        if (real && real.days.length > 0) {
+            const days: Record<string, WorldWeather> = {};
+            for (const weather of real.days) days[weather.date] = weather;
+            const entry: CityWeatherEntry = {
+                city: trimmed,
+                place: real.place,
+                utcOffsetSeconds: real.utcOffsetSeconds,
+                fetchedAt: new Date().toISOString(),
+                days,
+            };
+            saveCityWeather(trimmed, entry);
+            broadcastCityWeather(trimmed, days);
+            return { entry, cached: false };
+        }
+        return {
+            entry: cached,
+            cached: Boolean(cached),
+            error: "未找到该城市，或天气接口没有返回结果",
+        };
+    } catch (err) {
+        return {
+            entry: cached,
+            cached: Boolean(cached),
+            error: err instanceof Error ? err.message : String(err),
+        };
+    }
 }
 
 function isFresh(weather: WorldWeather | null | undefined): boolean {
@@ -281,7 +400,7 @@ function broadcastCityWeather(
     for (const group of loadCharacterWorldGroups()) {
         if (group.id === sourceGroupId) continue;
         const target = loadWorldState(group.id);
-        const targetCity = target.weatherCity?.trim() || group.city?.trim() || "";
+        const targetCity = resolveWorldWeatherCity(group);
         if (normalizeCityKey(targetCity) !== cityKey) continue;
         saveWorldState({ ...target, weather: { ...target.weather, ...days } });
     }
@@ -302,6 +421,17 @@ export async function refreshWorldWeather(
     groupId: string,
     options?: { force?: boolean },
 ): Promise<WorldWeatherRefreshResult> {
+    const worldGroup = loadCharacterWorldGroups().find(item => item.id === groupId);
+    // 同世界角色可能各自绑定了不同的真实城市：先把这些城市的天气缓存刷新一遍
+    const mappedCities = Array.from(new Set(
+        (worldGroup?.memberIds ?? [])
+            .map(characterId => getCharacterWeatherCity(characterId))
+            .filter((city): city is string => Boolean(city)),
+    ));
+    if (mappedCities.length > 0) {
+        await Promise.all(mappedCities.map(city => refreshRealCityWeather(city, options).catch(() => null)));
+    }
+
     const state = loadWorldState(groupId);
     const worldNow = resolveWorldNow(state);
     const today = new Date(worldNow.getFullYear(), worldNow.getMonth(), worldNow.getDate());
@@ -313,12 +443,10 @@ export async function refreshWorldWeather(
         return { state, mode: state.weather[dates[0]]?.source === "real" ? "real" : "generated" };
     }
 
-    const worldGroup = loadCharacterWorldGroups().find(item => item.id === groupId);
-    const characterCity = worldGroup?.city?.trim() || "";
-    // 天气取数城市：优先使用单独设置的天气城市，留空则跟随角色所在城市
-    const weatherCity = state.weatherCity?.trim() || characterCity;
     const worldName = worldGroup?.name || "当前世界";
     const description = worldGroup?.description || "";
+    // 世界动态不再单独设置天气城市：从资源库「天气」取（角色映射城市 / 收藏城市 / 已缓存城市）
+    const weatherCity = resolveWorldWeatherCity(worldGroup);
 
     const nextWeather = { ...state.weather };
     let mode: "real" | "generated" = "generated";
@@ -332,23 +460,31 @@ export async function refreshWorldWeather(
                 && !options?.force
                 && isCityWeatherFresh(cached)
                 && dates.every(date => Boolean(cached && cached.days[date]));
-            const real = useCache && cached
-                ? dates.map(date => cached.days[date])
-                : await fetchRealWeather(weatherCity);
-            if (real && real.length > 0) {
-                for (const weather of real) nextWeather[weather.date] = weather;
+            const fetched = !useCache || !cached ? await fetchRealWeather(weatherCity) : null;
+            const real: RealWeatherFetchResult | null = useCache && cached
+                ? {
+                    days: dates
+                        .map(date => cached.days[date])
+                        .filter((item): item is WorldWeather => Boolean(item)),
+                    place: cached.place,
+                    utcOffsetSeconds: cached.utcOffsetSeconds,
+                }
+                : fetched;
+            if (real && real.days.length > 0) {
+                for (const weather of real.days) nextWeather[weather.date] = weather;
                 mode = "real";
                 if (!useCache) {
-                    const days: Record<string, WorldWeather> = {};
-                    for (const weather of real) days[weather.date] = weather;
+                    const cityDays: Record<string, WorldWeather> = {};
+                    for (const weather of real.days) cityDays[weather.date] = weather;
                     // 写回城市级数据，并同步给所有使用同一城市的世界
                     saveCityWeather(weatherCity, {
                         city: weatherCity,
-                        place: real[0].place,
+                        place: real.place ?? real.days[0].place,
+                        utcOffsetSeconds: real.utcOffsetSeconds,
                         fetchedAt: new Date().toISOString(),
-                        days,
+                        days: cityDays,
                     });
-                    broadcastCityWeather(weatherCity, days, groupId);
+                    broadcastCityWeather(weatherCity, cityDays, groupId);
                 }
             } else {
                 error = "地理编码或天气接口没有返回结果";
@@ -357,7 +493,7 @@ export async function refreshWorldWeather(
             error = err instanceof Error ? err.message : String(err);
         }
     } else if (!weatherCity) {
-        error = "未设置天气城市（可在「世界动态 → 设置 → 城市」里填写）";
+        error = "还没有可用的天气城市（可在资源库「天气」里添加城市，或为角色绑定真实城市）";
     }
 
     if (mode !== "real") {

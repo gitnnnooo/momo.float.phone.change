@@ -7,10 +7,13 @@ import { sendLLMRequest } from "./chat-engine";
 import {
   deleteJournalPeekReactionsForEntry,
   loadJournalEntries,
+  loadJournalSettings,
   upsertJournalPeekReaction,
   type JournalEntry,
   type JournalPeekReaction,
 } from "./journal-storage";
+import { DEFAULT_JOURNAL_BILINGUAL_PROMPT, resolveBilingualPrompt } from "./bilingual-prompt-defaults";
+import { getBilingualOriginal } from "./bilingual-text";
 import { loadMemoryEntriesByType } from "./memory-storage";
 import { resolveMemoryStatus } from "./memory-types";
 import {
@@ -23,6 +26,7 @@ import {
 import { deleteManualShortMemoriesByIds, importShortMemories, loadManualShortMemories, persistShortMemoryChanges, SHORT_MEMORY_CHANGED } from "./short-term-memory-records";
 import { cleanStreamText } from "./stream-preview";
 import { looksLikeLLMRefusal } from "./llm-refusal";
+import { buildGroupCharacterAppLanguageInstruction } from "./character-language";
 
 /** 共鸣：同世界的角色读到 user 公开共鸣的随笔，留下短短的一两句心声 */
 export const JOURNAL_RESONANCE_PREMISE = "同一个世界里，读到了随笔作者写下并允许共鸣的随笔，心里有了触动，想留下一两句短短的心声。";
@@ -33,10 +37,10 @@ const RESONANCE_VOICES_INSTRUCTION = [
     "每个角色独立按自己的人设、性格和核心记忆来想，不要把角色之间的人设或记忆混在一起，也不要写成角色之间的对话。",
     "- 每条心声都是角色自己心里的独白，像合上随笔后小声嘀咕，不是对作者说话，也不是评论或私聊。",
     "- 禁止出现第二人称「你」「您」「你们」；默认省略主语，只写心里冒出的念头，尽量不要用「她」「他」指代作者。",
-    "- 每条只写心声本身：中文、口语化、真诚具体，一两句话；可以带该角色自己的口癖、态度、一点嘴硬或温柔。",
+    "- 每条只写心声本身：用该角色设定的语言书写（未设置时用中文）、口语化、真诚具体，一两句话；可以带该角色自己的口癖、态度、一点嘴硬或温柔。",
     "- 不写称呼与落款，不输出 Markdown、代码块、标签、状态栏或任何解释。",
     "",
-    "无主语独白示例（只学口吻，不要照抄内容）：",
+    "无主语独白示例（示例为中文，只学口吻，不要照抄内容）：",
     "- 一杯热红酒写这么乖，连小鹿都搬出来了，倒真会讨人喜欢。",
     "- 嘴硬写得像没事人，字里行间全是舍不得。看完心里有点不是滋味。",
     "",
@@ -116,14 +120,26 @@ export async function generateJournalResonanceVoices(params: {
     });
   }
 
-  const stripXmlTags = ["think", "thinking", "analysis", "reasoning", preset?.online_thinking_tag || ""];
+  const stripXmlTags = ["think", "thinking", "analysis", "reasoning"];
+  const languageInstruction = buildGroupCharacterAppLanguageInstruction(
+    characters.map(character => ({ name: character.name, language: character.language })),
+  );
+  const journalSettings = loadJournalSettings();
+  const bilingualInstruction = resolveBilingualPrompt(
+    journalSettings.bilingualTranslationEnabled === true,
+    journalSettings.bilingualTranslationPrompt,
+    DEFAULT_JOURNAL_BILINGUAL_PROMPT,
+  );
+  const bilingualSection = bilingualInstruction
+    ? ["<journal_bilingual_instruction>", bilingualInstruction, "</journal_bilingual_instruction>"].join("\n")
+    : "";
   const result = await sendLLMRequest(
     api,
     preset,
     [
       {
         role: "system",
-        content: RESONANCE_VOICES_INSTRUCTION,
+        content: [RESONANCE_VOICES_INSTRUCTION, languageInstruction, bilingualSection].filter(Boolean).join("\n\n"),
       },
       {
         role: "user",
@@ -197,8 +213,9 @@ export async function saveJournalPeekReaction(
   const memoryId = `journal_peek_${reaction.id}`;
   if (!loadManualShortMemories(reaction.characterId).some(item => item.id === memoryId)) {
     const owner = options?.identityName?.trim() || "user";
-    const diaryBody = (options?.entryBody ?? "").trim();
-    const entryTitle = reaction.entryTitle || "未命名随笔";
+    const diaryBody = getBilingualOriginal(options?.entryBody ?? "").trim();
+    const entryTitle = getBilingualOriginal(reaction.entryTitle || "未命名随笔");
+    const voiceText = getBilingualOriginal(reaction.text);
     importShortMemories(reaction.characterId, [{
       id: memoryId,
       sourceApp: "diary",
@@ -206,7 +223,7 @@ export async function saveJournalPeekReaction(
       authorType: "character",
       memoryScope: "short",
       timestamp: reaction.createdAt,
-      content: `我偷看了${owner}的日记：《${entryTitle}》${diaryBody ? `\n日记内容：${diaryBody}` : ""}\n我此刻的心声是：${reaction.text}`,
+      content: `我偷看了${owner}的日记：《${entryTitle}》${diaryBody ? `\n日记内容：${diaryBody}` : ""}\n我此刻的心声是：${voiceText}`,
     }]);
   }
   await persistShortMemoryChanges(reaction.characterId);

@@ -3,22 +3,29 @@
 // 日记簿：正文阅读页与写作页。
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { Camera, CheckCheck, ChevronDown, ChevronLeft, Heart, ImagePlus, Loader2, MoonStar, Sparkles, Sprout, SquarePen, Sun, Trash2, UserRound, X } from "lucide-react";
+import { Camera, CheckCheck, ChevronDown, ChevronLeft, Heart, HeartPulse, ImagePlus, Loader2, MoonStar, Sparkles, Sprout, SquarePen, Sun, Trash2, UserRound, X } from "lucide-react";
 
 import { generateImageForJournal, isJournalImageGenerationEnabled } from "@/lib/journal-engine";
 import { loadUserIdentities } from "@/lib/settings-storage";
 import { resolveChatScopeUserIdentity } from "@/lib/chat-scope-storage";
 import { getCharacterWorldGroupId, loadCharacterWorldGroups } from "@/lib/character-world-storage";
-import { loadWorldState, WORLD_STATE_UPDATED_EVENT } from "@/lib/world-state-storage";
-import { formatWorldDateKey, resolveWorldNow } from "@/lib/world-state-clock";
-import { refreshWorldWeather, resolveHourlyWeather } from "@/lib/world-state-weather";
+import { refreshRealCityWeather } from "@/lib/world-state-weather";
 import { CITY_WEATHER_UPDATED_EVENT } from "@/lib/world-weather-city-store";
+import {
+  WEATHER_BOOKMARKS_UPDATED_EVENT,
+  WEATHER_CHARACTER_MAP_UPDATED_EVENT,
+  WEATHER_WORLD_MAP_UPDATED_EVENT,
+  resolveWorldModuleWeather,
+  resolveWorldWeatherCity,
+} from "@/lib/weather-resource-store";
 import { compressImageFile } from "@/lib/journal-image";
 import { CachedImage, useCachedImageUrl } from "@/lib/use-cached-image";
 import { loadManualShortMemories } from "@/lib/short-term-memory-records";
 import { DEFAULT_PAPER_BG_URL, JOURNAL_MOOD_PRESETS, JOURNAL_QUOTE_TEXT, loadJournalEntries, upsertJournalEntry, type JournalEntry, type JournalPeekReaction, type JournalSettings } from "@/lib/journal-storage";
+import { getBilingualOriginal } from "@/lib/bilingual-text";
 
 import { JournalWeatherEffects } from "./journal-weather-effects";
+import { JournalBilingualText } from "./journal-bilingual-text";
 import {
   clockLabel,
   dateLineLabel,
@@ -56,6 +63,7 @@ type JournalWorldWeather = {
   text: string;
   temp: number;
   worldName: string;
+  city: string;
 };
 
 export function JournalReadView({ entry, settings, index, total, resonance, onBack, onDelete, onEdit, onToggleVisibility }: {
@@ -90,8 +98,11 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
   }, [entry.image]);
 
   const paragraphs = entry.body.split(/\n+/).map(line => line.trim()).filter(Boolean);
-  // 角色日记按结构块渲染（涂改块保留划掉的原句）；图片块由下方配图区展示
-  const bodyBlocks = (entry.blocks ?? []).filter(block => block.type !== "image");
+  const bilingualEnabled = settings.bilingualTranslationEnabled === true;
+  const bilingualDefaultExpanded = settings.collapseBilingualTranslation === false;
+  // 角色日记按结构块渲染（涂改块保留划掉的原句）；图片块由下方配图区展示；角色日记不显示待办块
+  const bodyBlocks = (entry.blocks ?? []).filter(block =>
+    block.type !== "image" && !(entry.author === "character" && block.type === "todo"));
   const created = new Date(entry.createdAt);
   const stampDay = Number.isNaN(created.getTime())
     ? "--.--"
@@ -106,7 +117,9 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
 
   // 检查系统生图是否就绪，且日记簿「生图」开关已打开
   const canGenerateImage = settings.enableImageGen && isJournalImageGenerationEnabled(entry.characterId);
-  const promptText = entry.imagePrompt || entry.imageCaption || (entry.title ? `与「${entry.title}」相关的生活画面静物` : "窗台上的小雏菊，冬日晨光漫照下的静物");
+  const originalTitle = getBilingualOriginal(entry.title || "").trim();
+  const originalCaption = getBilingualOriginal(entry.imageCaption || "").trim();
+  const promptText = entry.imagePrompt || originalCaption || (originalTitle ? `与「${originalTitle}」相关的生活画面静物` : "窗台上的小雏菊，冬日晨光漫照下的静物");
 
   const handleGenerateImageNow = async () => {
     if (generatingImg) return;
@@ -188,7 +201,7 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
               {entry.visibility === "resonate" ? (
                 <MoonStar size={16} strokeWidth={1.8} aria-hidden="true" />
               ) : (
-                <Sparkles size={16} strokeWidth={1.8} aria-hidden="true" />
+                <HeartPulse size={16} strokeWidth={1.8} aria-hidden="true" />
               )}
             </button>
           ) : null}
@@ -239,7 +252,11 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
 
           <div className="jb-page-title-wrap">
             <h1 className="jb-page-title">
-              {entry.title || "安静的夜晚"}
+              <JournalBilingualText
+                text={entry.title || "安静的夜晚"}
+                enabled={bilingualEnabled}
+                defaultExpanded={bilingualDefaultExpanded}
+              />
               <Sprout size={15} strokeWidth={1.8} className="jb-page-sprout" aria-hidden="true" />
             </h1>
             {entry.subtitle ? (
@@ -254,23 +271,39 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
               if (block.type === "correction") {
                 return (
                   <p key={`${index2}-${block.text.slice(0, 6)}`} className="jb-page-correction">
-                    <del>{block.text}</del>
-                    {block.replacement ? <ins>{block.replacement}</ins> : null}
+                    <del>
+                      <JournalBilingualText text={block.text} enabled={bilingualEnabled} defaultExpanded={bilingualDefaultExpanded} />
+                    </del>
+                    {block.replacement ? (
+                      <ins>
+                        <JournalBilingualText text={block.replacement} enabled={bilingualEnabled} defaultExpanded={bilingualDefaultExpanded} />
+                      </ins>
+                    ) : null}
                   </p>
                 );
               }
               if (block.type === "quote") {
-                return <blockquote key={`${index2}-${block.text.slice(0, 6)}`} className="jb-page-quote-line">{block.text}</blockquote>;
+                return (
+                  <blockquote key={`${index2}-${block.text.slice(0, 6)}`} className="jb-page-quote-line">
+                    <JournalBilingualText text={block.text} enabled={bilingualEnabled} defaultExpanded={bilingualDefaultExpanded} />
+                  </blockquote>
+                );
               }
               if (block.type === "todo") {
                 return (
                   <div key={`${index2}-${block.title ?? ""}`} className="jb-page-todo">
-                    {block.title ? <p className="jb-page-todo-title">{block.title}</p> : null}
+                    {block.title ? (
+                      <p className="jb-page-todo-title">
+                        <JournalBilingualText text={block.title} enabled={bilingualEnabled} defaultExpanded={bilingualDefaultExpanded} />
+                      </p>
+                    ) : null}
                     <ul>
                       {block.items.map((item, itemIndex) => (
                         <li key={`${itemIndex}-${item.text.slice(0, 6)}`} data-done={item.done ? "true" : "false"}>
                           <span aria-hidden="true" />
-                          <p>{item.text}</p>
+                          <p>
+                            <JournalBilingualText text={item.text} enabled={bilingualEnabled} defaultExpanded={bilingualDefaultExpanded} />
+                          </p>
                         </li>
                       ))}
                     </ul>
@@ -278,9 +311,17 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
                 );
               }
               if (block.type !== "paragraph") return null;
-              return <p key={`${index2}-${block.text.slice(0, 6)}`}>{block.text}</p>;
+              return (
+                <p key={`${index2}-${block.text.slice(0, 6)}`}>
+                  <JournalBilingualText text={block.text} enabled={bilingualEnabled} defaultExpanded={bilingualDefaultExpanded} />
+                </p>
+              );
             }) : paragraphs.length > 0
-              ? paragraphs.map((line, index2) => <p key={`${index2}-${line.slice(0, 6)}`}>{line}</p>)
+              ? paragraphs.map((line, index2) => (
+                <p key={`${index2}-${line.slice(0, 6)}`}>
+                  <JournalBilingualText text={line} enabled={bilingualEnabled} defaultExpanded={bilingualDefaultExpanded} />
+                </p>
+              ))
               : <p className="jb-page-empty">这一篇还没有内容。</p>}
           </div>
 
@@ -325,7 +366,13 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
                 </div>
                 {entry.author === "character" ? (
                   entry.imageCaption ? (
-                    <figcaption className="jb-page-photo-caption">{entry.imageCaption}</figcaption>
+                    <figcaption className="jb-page-photo-caption">
+                      <JournalBilingualText
+                        text={entry.imageCaption}
+                        enabled={bilingualEnabled}
+                        defaultExpanded={bilingualDefaultExpanded}
+                      />
+                    </figcaption>
                   ) : (
                     <figcaption className="jb-page-photo-caption">窗台上的小雏菊，还开着</figcaption>
                   )
@@ -406,7 +453,7 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
         {resonanceNotes.length > 0 ? (
           <section className="jb-resonance-notes" aria-label="角色的共鸣心声">
             <div className="jb-resonance-notes-title">
-              <Sparkles size={11} strokeWidth={1.8} aria-hidden="true" />
+              <HeartPulse size={11} strokeWidth={1.8} aria-hidden="true" />
               <span>同世界的共鸣</span>
               <em>{resonanceNotes.length}</em>
             </div>
@@ -422,7 +469,13 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
                       <strong>{item.characterName}</strong>
                       <time>{clockLabel(item.createdAt)}</time>
                     </figcaption>
-                    <blockquote>{item.text}</blockquote>
+                    <blockquote>
+                      <JournalBilingualText
+                        text={item.text}
+                        enabled={bilingualEnabled}
+                        defaultExpanded={bilingualDefaultExpanded}
+                      />
+                    </blockquote>
                     {remembered ? (
                       <span className="jb-resonance-remembered" title="已写入角色记忆" aria-label="已写入角色记忆">
                         <CheckCheck size={13} strokeWidth={2} aria-hidden="true" />
@@ -439,7 +492,7 @@ export function JournalReadView({ entry, settings, index, total, resonance, onBa
       {confirmingResonate ? (
         <div className="jb-modal-backdrop" role="dialog" aria-modal="true" aria-label="让它共鸣" onClick={() => setConfirmingResonate(false)}>
           <div className="jb-modal" onClick={event => event.stopPropagation()}>
-            <div className="jb-modal-icon"><Sparkles size={22} strokeWidth={1.8} /></div>
+            <div className="jb-modal-icon"><HeartPulse size={22} strokeWidth={1.8} /></div>
             <h2>让它共鸣</h2>
             <p>公开后，同一世界的角色会随机前来留下心声；如果开启了「心声写入角色记忆」，还会记进他们的短期记忆。</p>
             <div className="jb-modal-actions">
@@ -623,23 +676,18 @@ export function JournalWriteView({ entry, settings, onCancel, onSave, onAddMood 
   }, [identityId]);
   const [worldWeather, setWorldWeather] = useState<JournalWorldWeather | null>(null);
   useEffect(() => {
-    if (!weatherWorldId) {
-      setWorldWeather(null);
-      return;
-    }
     let cancelled = false;
+    const findGroup = () => (weatherWorldId
+      ? loadCharacterWorldGroups().find(item => item.id === weatherWorldId) ?? null
+      : null);
     const read = (): JournalWorldWeather | null => {
-      const state = loadWorldState(weatherWorldId);
-      const worldNow = resolveWorldNow(state);
-      const todayKey = formatWorldDateKey(new Date(worldNow.getFullYear(), worldNow.getMonth(), worldNow.getDate()));
-      const weather = state.weather[todayKey];
+      const group = findGroup();
+      const weather = resolveWorldModuleWeather(group);
       if (!weather) return null;
-      const hours = resolveHourlyWeather(weather);
-      const current = hours.find(item => item.hour === worldNow.getHours()) ?? hours[hours.length - 1];
-      const group = loadCharacterWorldGroups().find(item => item.id === weatherWorldId);
       return {
         text: weather.text,
-        temp: current?.temp ?? weather.tempHigh,
+        temp: weather.temp,
+        city: weather.city,
         worldName: group?.name || "",
       };
     };
@@ -647,13 +695,18 @@ export function JournalWriteView({ entry, settings, onCancel, onSave, onAddMood 
       if (!cancelled) setWorldWeather(read());
     };
     apply();
-    if (!read()) void refreshWorldWeather(weatherWorldId).then(apply).catch(() => {});
-    window.addEventListener(WORLD_STATE_UPDATED_EVENT, apply);
+    const city = resolveWorldWeatherCity(findGroup());
+    if (city) void refreshRealCityWeather(city).catch(() => {});
     window.addEventListener(CITY_WEATHER_UPDATED_EVENT, apply);
+    window.addEventListener(WEATHER_CHARACTER_MAP_UPDATED_EVENT, apply);
+    window.addEventListener(WEATHER_WORLD_MAP_UPDATED_EVENT, apply);
+    window.addEventListener(WEATHER_BOOKMARKS_UPDATED_EVENT, apply);
     return () => {
       cancelled = true;
-      window.removeEventListener(WORLD_STATE_UPDATED_EVENT, apply);
       window.removeEventListener(CITY_WEATHER_UPDATED_EVENT, apply);
+      window.removeEventListener(WEATHER_CHARACTER_MAP_UPDATED_EVENT, apply);
+      window.removeEventListener(WEATHER_WORLD_MAP_UPDATED_EVENT, apply);
+      window.removeEventListener(WEATHER_BOOKMARKS_UPDATED_EVENT, apply);
     };
   }, [weatherWorldId]);
 
@@ -737,7 +790,7 @@ export function JournalWriteView({ entry, settings, onCancel, onSave, onAddMood 
             </div>
             <span
               className="jb-page-season"
-              title={worldWeather ? `${worldWeather.worldName || "当前世界"} · ${worldWeather.text} ${worldWeather.temp}°` : undefined}
+              title={worldWeather ? `${worldWeather.city}${worldWeather.worldName ? ` · ${worldWeather.worldName}` : ""} · ${worldWeather.text} ${worldWeather.temp}°` : undefined}
             >
               <Sun size={12} strokeWidth={1.9} aria-hidden="true" />
               {season}{temperature ? ` · ${temperature}` : weather ? ` · ${weather}` : ""}
@@ -934,7 +987,7 @@ export function JournalWriteView({ entry, settings, onCancel, onSave, onAddMood 
           disabled={!canSave || busy}
           onClick={() => (wasSettled ? setConfirmingResonate(true) : handleSave("resonate", true))}
         >
-          <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
+          <HeartPulse size={14} strokeWidth={1.8} aria-hidden="true" />
           <span>共鸣</span>
         </button>
         <button
@@ -952,7 +1005,7 @@ export function JournalWriteView({ entry, settings, onCancel, onSave, onAddMood 
       {confirmingResonate ? (
         <div className="jb-modal-backdrop" role="dialog" aria-modal="true" aria-label="让它共鸣" onClick={() => setConfirmingResonate(false)}>
           <div className="jb-modal" onClick={event => event.stopPropagation()}>
-            <div className="jb-modal-icon"><Sparkles size={22} strokeWidth={1.8} /></div>
+            <div className="jb-modal-icon"><HeartPulse size={22} strokeWidth={1.8} /></div>
             <h2>让它共鸣</h2>
             <p>公开后，同一世界的角色会随机前来留下心声；如果开启了「心声写入角色记忆」，还会记进他们的短期记忆。</p>
             <div className="jb-modal-actions">

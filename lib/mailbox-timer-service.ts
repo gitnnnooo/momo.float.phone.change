@@ -26,6 +26,8 @@ export async function runMailboxTimerCheck(): Promise<void> {
 
   const settings = loadMailboxSettings();
   if (!settings.enabled) return;
+  // 没有选择参与角色时不结算，也不推进上次结算时间
+  if (settings.characterIds.length === 0) return;
 
   const now = new Date();
   if (!isMailboxNightHour(now.getHours())) return;

@@ -10,6 +10,7 @@ import { throwIfAborted } from "./abort-utils";
 import { applyOutputRegex, assemblePromptPayload, type LLMMessage } from "./llm-prompt-assembler";
 import { MacroEngine } from "./macro-engine";
 import { normalizeUserNameToMacro } from "./user-macro";
+import { buildGroupCharacterAppLanguageInstruction } from "./character-language";
 import {
   loadApiConfigs,
   loadBindingConfig,
@@ -658,6 +659,10 @@ export async function generateInterviewGroupAnswers(params: {
     ...members.map(member => [`ID ${member.character.id}`, formatCharacterCard(member.characterSnapshot),
       formatWorldBooks(member.worldBookSnapshot)].join("\n")), recent,
   ].filter(Boolean).join("\n\n") });
+  const groupLanguageRule = buildGroupCharacterAppLanguageInstruction(
+    members.map(member => ({ name: member.character.name, language: member.character.language })),
+  );
+  if (groupLanguageRule && members.length > 1) messages.push({ role: "system", content: groupLanguageRule });
   const raw = await sendLLMRequest(lead.apiConfig, lead.preset, messages, [], { characterName: lead.character.name, userName: context.userName },
     { skipOutputRegex: true, appId: INTERVIEW_MAGAZINE_APP_ID, signal: params.signal });
   const output = parseJsonLike<{ answers?: { id?: unknown; content?: unknown }[] }>(raw);

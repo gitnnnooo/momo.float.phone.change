@@ -8,6 +8,7 @@ import {
 const EXTRA_TAG_LABELS: Record<string, string> = {
     adventure: "冒险",
     add_friend: "加好友",
+    forum: "论坛",
     dwelling: "栖所",
     offline: "线下",
     followup: "追发",

@@ -1,4 +1,4 @@
-const CACHE_VERSION = "ai-phone-pwa-v13";
+const CACHE_VERSION = "ai-phone-pwa-v14";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -38,7 +38,12 @@ function isCacheableRequest(request) {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return false;
   if (url.pathname.startsWith("/api/")) return false;
-  if (url.pathname.startsWith("/_next/static/")) return true;
+  if (url.pathname.startsWith("/_next/static/")) {
+    // 生产构建的资源名带内容 hash，可安全长期缓存；
+    // dev 下是 /_next/static/chunks/app/page.js 这类无 hash 路径，cache-first 会让代码更新永远不生效。
+    const filename = url.pathname.split("/").pop() || "";
+    return /[0-9a-f]{16,}/i.test(filename);
+  }
   return ["font", "image", "script", "style", "worker"].includes(request.destination);
 }
 

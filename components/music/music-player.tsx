@@ -13,6 +13,7 @@ import { blgoSectionLabel, blgoSlugOf, blgoStreamUrl, blgoTrackId, getBlgoDetail
 import { requestBlgoBrowse } from "@/lib/blgo-navigation";
 import privateStyles from "./music-private.module.css";
 import { useMusicPlayer, type PlayMode } from "@/lib/music-context";
+import { useAsmrBackground } from "@/lib/asmr-background-context";
 import { createMusicListeningContext, parseTimedLyrics, lyricTimestamp, type MusicListeningContext, type TimedLyric } from "@/lib/music-listening";
 import { getMusicControlBridge } from "@/lib/music-control-bridge";
 import { activeLyricIndex, lyricRange } from "@/lib/lyric-selection";
@@ -85,11 +86,16 @@ function TrackMarquee({ text }: { text: string }) {
 
 export default function MusicPlayer() {
     const player = useMusicPlayer();
+    const bgPlayer = useAsmrBackground();
     const [view, setView] = useState<BodyView>("cover");
     // 播放页默认用唱片样式（黑胶 + 封面贴纸），用户手动切过才按保存的样式来
     const [playerStyle, setPlayerStyle] = useState<PlayerStyle>(() =>
         (typeof window !== "undefined" && kvGet("music-player-style") === "modern") ? "modern" : "vinyl");
     const [showQueue, setShowQueue] = useState(false);
+    /** ASMR 通道下播放列表抽屉的标签页：默认列表 / 背景 */
+    const [queueTab, setQueueTab] = useState<"main" | "background">("main");
+    /** 顶端切换按钮：切换整个全屏播放器操作「默认」还是「背景」播放层 */
+    const [playerLayer, setPlayerLayer] = useState<"default" | "background">("default");
     /** 播放列表滚动容器：定位当前曲目时直接滚它，避免连坐整页 */
     const queueListRef = useRef<HTMLDivElement | null>(null);
     /** ASMR 通道的「加入收藏夹」弹窗 */
@@ -106,6 +112,13 @@ export default function MusicPlayer() {
      * ASMR 面板里只列 ASMR 作品、音乐面板里只列音乐，避免互相串台。
      */
     const asmrScope = player.scope === "asmr";
+    const bgLayer = asmrScope && playerLayer === "background";
+    const bgTrack = bgPlayer.currentTrack ?? bgPlayer.queue[0] ?? null;
+    const switchPlayerLayer = useCallback((layer: "default" | "background") => {
+        setPlayerLayer(layer);
+        setQueueTab(layer === "background" ? "background" : "main");
+        if (layer === "background") setView("cover");
+    }, []);
     const visibleQueue = useMemo(
         () => player.queue.filter(item => (asmrScope ? isAsmrTrack(item) : !isAsmrTrack(item))),
         [player.queue, asmrScope],
@@ -421,6 +434,12 @@ export default function MusicPlayer() {
             }, duration);
         }
     }, []);
+
+    /** 从播放列表把某首曲目加入背景列表（不打断主列表播放） */
+    const addTrackToBackground = useCallback((track: MusicTrack) => {
+        const count = bgPlayer.addTracks([track]);
+        showMusicToast(count > 0 ? `已加入背景列表：${track.title}` : "已在背景列表中", 1800);
+    }, [bgPlayer, showMusicToast]);
 
     const beginMusicLoadingToast = useCallback((trackId: string) => {
         if (musicToastTimerRef.current) clearTimeout(musicToastTimerRef.current);
@@ -805,12 +824,165 @@ export default function MusicPlayer() {
 
             <div className="mp-top">
                 <button className="mp-dismiss" onClick={player.closeFullPlayer} aria-label="返回上一页" title="返回上一页"><ChevronLeft size={25} strokeWidth={1.8} aria-hidden="true" /></button>
+                {asmrScope && (
+                    <div className="mp-layer-switch" role="tablist" aria-label="播放层">
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={playerLayer === "default"}
+                            {...(playerLayer === "default" ? { "data-active": "" } : {})}
+                            onClick={() => switchPlayerLayer("default")}
+                        >
+                            默认
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={playerLayer === "background"}
+                            {...(playerLayer === "background" ? { "data-active": "" } : {})}
+                            onClick={() => switchPlayerLayer("background")}
+                        >
+                            背景
+                        </button>
+                    </div>
+                )}
                 <button className="mp-dismiss mp-top-share" aria-label="分享到聊天" title="分享到聊天" onClick={openShareViaChat}>
                     <svg aria-hidden="true" width="23" height="23" viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M5.5 20a11 11 0 1 1 17 0M8.2 17.6a7.5 7.5 0 1 1 11.6 0M10.8 15.2a4 4 0 1 1 6.4 0" /><path d="m14 15 7.5 10H6.5z" fill="currentColor" stroke="none" /></svg>
                 </button>
             </div>
 
             <ListeningPlayerPresence />
+            {bgLayer ? (
+                <>
+                    <div className="mp-body">
+                        <div className="music-player-vinyl-area">
+                            <div className="music-player-vinyl-glow" />
+                            <div className="music-player-vinyl" {...(bgPlayer.isPlaying ? { "data-spinning": "" } : {})}>
+                                <div className="music-player-vinyl-groove music-player-vinyl-groove-1" />
+                                <div className="music-player-vinyl-groove music-player-vinyl-groove-2" />
+                                <div className="music-player-vinyl-groove music-player-vinyl-groove-3" />
+                                <div className="music-player-vinyl-center">
+                                    {bgTrack?.coverUrl ? (
+                                        <img src={bgTrack.coverUrl} alt="" className="music-player-vinyl-cover" />
+                                    ) : (
+                                        <div className="music-player-vinyl-cover-placeholder">
+                                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1">
+                                                <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+                                            </svg>
+                                        </div>
+                                    )}
+                                </div>
+                                <div className="music-player-vinyl-dot" />
+                            </div>
+                            <div className="music-player-tonearm" {...(bgPlayer.isPlaying ? { "data-playing": "" } : {})}>
+                                <div className="music-player-tonearm-pivot" />
+                                <div className="music-player-tonearm-arm" />
+                                <div className="music-player-tonearm-joint" />
+                                <div className="music-player-tonearm-head" />
+                            </div>
+                        </div>
+                        <AsmrBackgroundExtras track={bgTrack} activeTrackId={bgPlayer.currentTrack?.id} />
+                    </div>
+
+                    <div className="mp-track-row">
+                        <div className="mp-titles">
+                            <div className="mp-song"><TrackMarquee text={bgTrack?.title ?? "还没有背景音频"} /></div>
+                            <div className="mp-artist">背景播放 · {bgTrack?.artist || "在播放列表点 ⊕ 加入背景"}</div>
+                        </div>
+                        <div className="mp-track-actions">
+                            <button
+                                className="mp-icon-button mp-action-count"
+                                aria-label="把当前默认曲目加入背景"
+                                title="把当前默认曲目加入背景"
+                                disabled={!player.currentTrack}
+                                onClick={() => player.currentTrack && addTrackToBackground(player.currentTrack)}
+                            >
+                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"><circle cx="12" cy="12" r="9" /><path d="M12 8v8M8 12h8" /></svg>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="mp-progress-area">
+                        <input className="mp-range mp-seek" type="range" min="0" max={bgPlayer.duration || 1} step="0.1"
+                            value={Math.min(bgPlayer.currentTime, bgPlayer.duration || 1)} disabled={!bgPlayer.duration}
+                            aria-label="背景播放进度" aria-valuetext={formatTime(bgPlayer.currentTime) + " / " + formatTime(bgPlayer.duration)}
+                            style={{ "--mp-fill": Math.max(0, Math.min(100, bgPlayer.duration > 0 ? bgPlayer.currentTime / bgPlayer.duration * 100 : 0)) + "%" } as React.CSSProperties}
+                            onChange={e => bgPlayer.seek(Number(e.target.value))} />
+                        <div className="mp-times">
+                            <span>{formatTime(bgPlayer.currentTime)}</span>
+                            <span className="mp-time-hint">背景 · {bgPlayer.loop ? "列表循环" : "顺序播放"}</span>
+                            <span>−{formatTime(Math.max(0, bgPlayer.duration - bgPlayer.currentTime))}</span>
+                        </div>
+                    </div>
+
+                    <div className="mp-layer-volume-panel">
+                        <label className="asmr-bg-volume-row">
+                            <span>音量</span>
+                            <input type="range" min={0} max={100} value={Math.round(bgPlayer.volume * 100)}
+                                onChange={e => bgPlayer.setVolume(Number(e.target.value) / 100)} />
+                            <span className="asmr-bg-volume-val">{Math.round(bgPlayer.volume * 100)}%</span>
+                            <button type="button" className="asmr-bg-reset-btn" title="恢复音量 80%"
+                                onClick={e => { e.preventDefault(); bgPlayer.resetVolume(); }}>80%</button>
+                        </label>
+                    </div>
+
+                    <div className="mp-controls">
+                        <button
+                            className="music-player-ctrl-btn mp-ctrl mp-ctrl-edge"
+                            onClick={() => bgPlayer.setLoop(!bgPlayer.loop)}
+                            aria-label={bgPlayer.loop ? "关闭背景循环" : "开启背景循环"}
+                            title={bgPlayer.loop ? "背景循环：开" : "背景循环：关"}
+                            {...(bgPlayer.loop ? { "data-active": "" } : {})}
+                        >
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M17 2l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3" />
+                            </svg>
+                        </button>
+                        <button className="music-player-ctrl-btn mp-ctrl" onClick={bgPlayer.prev} aria-label="上一首">
+                            <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
+                                <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
+                            </svg>
+                        </button>
+                        <button
+                            className="music-player-ctrl-btn mp-ctrl-play"
+                            onClick={() => {
+                                if (bgPlayer.currentTrack) bgPlayer.togglePlay();
+                                else if (bgPlayer.queue.length > 0) bgPlayer.playTrack(bgPlayer.queue[0]);
+                            }}
+                            disabled={!bgPlayer.currentTrack && bgPlayer.queue.length === 0}
+                            aria-label={bgPlayer.isPlaying ? "暂停背景" : "播放背景"}
+                        >
+                            {bgPlayer.isPlaying ? (
+                                <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor">
+                                    <path d="M6 4h4v16H6zm8 0h4v16h-4z" />
+                                </svg>
+                            ) : (
+                                <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor">
+                                    <path d="M8 5v14l11-7z" />
+                                </svg>
+                            )}
+                        </button>
+                        <button className="music-player-ctrl-btn mp-ctrl" onClick={bgPlayer.next} aria-label="下一首">
+                            <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
+                                <path d="M6 18l8.5-6L6 6v12zm8.5 0h2V6h-2v12z" />
+                            </svg>
+                        </button>
+                        <button
+                            className="music-player-ctrl-btn mp-ctrl mp-ctrl-edge"
+                            onClick={() => { setQueueTab("background"); setShowQueue(true); }}
+                            aria-label="背景列表"
+                            title="背景列表"
+                        >
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M16 6H3M12 12H3M12 18H3" />
+                                <path d="M21 15V6" />
+                                <circle cx="18.5" cy="15.5" r="2.5" />
+                            </svg>
+                        </button>
+                    </div>
+                </>
+            ) : (
+                <>
             {/* Body — cover / vinyl / glow lyrics */}
             <div className="mp-body">
                 {view === "lyrics" ? (
@@ -1078,6 +1250,17 @@ export default function MusicPlayer() {
                 </div>
             </div>
 
+            {asmrScope && (
+                <div className="mp-layer-volume-panel">
+                    <label className="asmr-bg-volume-row">
+                        <span>音量</span>
+                        <input type="range" min={0} max={100} value={Math.round(player.volume * 100)}
+                            onChange={e => player.setVolume(Number(e.target.value) / 100)} />
+                        <span className="asmr-bg-volume-val">{Math.round(player.volume * 100)}%</span>
+                    </label>
+                </div>
+            )}
+
             {/* Controls：最左播放模式、最右播放列表，中间上一首/播放/下一首 */}
             <div className="mp-controls">
 
@@ -1108,7 +1291,7 @@ export default function MusicPlayer() {
                 <button
                     className="music-player-ctrl-btn mp-ctrl mp-ctrl-edge"
                     onClick={() => setShowQueue(true)}
-                    disabled={player.queue.length === 0}
+                    disabled={player.queue.length === 0 && bgPlayer.queue.length === 0}
                     aria-label="播放列表"
                     title="播放列表"
                 >
@@ -1120,21 +1303,25 @@ export default function MusicPlayer() {
                 </button>
 
             </div>
+                </>
+            )}
 
-            {/* 播放列表：只列当前队列 */}
+            {/* 播放列表：ASMR 通道下分「默认列表 / 背景」两个标签页 */}
             {showQueue && (
                 <div className="music-queue-overlay" onClick={() => setShowQueue(false)}>
                     <div className="music-queue-drawer" onClick={e => e.stopPropagation()}>
                         <div className="music-queue-header">
                             <div className="music-queue-heading">
-                                <span>播放列表</span>
-                                <span className="music-queue-count">{visibleQueue.length}首</span>
+                                <span>{asmrScope && queueTab === "background" ? "背景列表" : "播放列表"}</span>
+                                <span className="music-queue-count">
+                                    {(asmrScope && queueTab === "background" ? bgPlayer.queue : visibleQueue).length}首
+                                </span>
                             </div>
                             {/* 定位按钮与「清除」放同一组，保证始终贴着 */}
                             <div className="music-queue-actions">
                                 <button
                                     className="music-queue-locate"
-                                    disabled={visibleQueue.length === 0}
+                                    disabled={(asmrScope && queueTab === "background" ? bgPlayer.queue : visibleQueue).length === 0}
                                     aria-label="定位到当前播放"
                                     title="定位到当前播放"
                                     onClick={locateCurrentInQueue}
@@ -1156,15 +1343,56 @@ export default function MusicPlayer() {
                                 </button>
                                 <button
                                     className="music-queue-clear"
-                                    disabled={visibleQueue.length === 0}
-                                    onClick={() => { clearVisibleQueue(); setShowQueue(false); }}
+                                    disabled={(asmrScope && queueTab === "background" ? bgPlayer.queue : visibleQueue).length === 0}
+                                    onClick={() => {
+                                        if (asmrScope && queueTab === "background") bgPlayer.clearQueue();
+                                        else clearVisibleQueue();
+                                    }}
                                 >
                                     清除
                                 </button>
                             </div>
                         </div>
+
                         <div className="music-queue-list" ref={queueListRef}>
-                            {visibleQueue.map((t, idx) => {
+                            {asmrScope && queueTab === "background" ? (
+                                bgPlayer.queue.map((t, idx) => {
+                                    const isCurrent = bgPlayer.currentTrack?.id === t.id;
+                                    return (
+                                        <div
+                                            key={t.id}
+                                            className="music-queue-item"
+                                            role="button"
+                                            tabIndex={0}
+                                            {...(isCurrent ? { "data-current": "" } : {})}
+                                            onClick={() => bgPlayer.playTrack(t)}
+                                        >
+                                            <span className="music-queue-item-idx">{idx + 1}</span>
+                                            <div className="music-queue-item-info">
+                                                <div className="music-queue-item-title">{t.title}</div>
+                                                <div className="music-queue-item-artist">{t.artist}</div>
+                                            </div>
+                                            {isCurrent && bgPlayer.isPlaying && (
+                                                <div className="music-wave music-queue-wave">{[0, 1, 2].map(i => <span key={i} className="music-wave-bar" style={{ animationDelay: `${i * 0.15}s` }} />)}</div>
+                                            )}
+                                            <button
+                                                className="music-queue-item-fav"
+                                                aria-label={favoriteIdSet.has(t.id) ? "取消收藏" : "收藏"}
+                                                onClick={e => { e.stopPropagation(); handleToggleFavorite(t); }}
+                                            >
+                                                <Heart size={13} fill={favoriteIdSet.has(t.id) ? "currentColor" : "none"} strokeWidth={1.6} />
+                                            </button>
+                                            <button
+                                                className="music-queue-item-del"
+                                                aria-label="从背景列表移除"
+                                                onClick={e => { e.stopPropagation(); bgPlayer.removeFromQueue(t.id); }}
+                                            >
+                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+                                            </button>
+                                        </div>
+                                    );
+                                })
+                            ) : visibleQueue.map((t, idx) => {
                                 const isCurrent = t.id === track.id;
                                 return (
                                     <div
@@ -1190,6 +1418,16 @@ export default function MusicPlayer() {
                                         >
                                             <Heart size={13} fill={favoriteIdSet.has(t.id) ? "currentColor" : "none"} strokeWidth={1.6} />
                                         </button>
+                                        {asmrScope && (
+                                            <button
+                                                className="music-queue-item-del music-queue-item-bg"
+                                                aria-label="加入背景列表"
+                                                title="加入背景列表"
+                                                onClick={e => { e.stopPropagation(); addTrackToBackground(t); }}
+                                            >
+                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="12" cy="12" r="9" /><path d="M12 8v8M8 12h8" /></svg>
+                                            </button>
+                                        )}
                                         {!isCurrent && (
                                             <button
                                                 className="music-queue-item-del"
@@ -1202,6 +1440,28 @@ export default function MusicPlayer() {
                                 );
                             })}
                         </div>
+                        {asmrScope && (
+                            <div className="music-queue-tabs" role="tablist" aria-label="播放列表">
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={queueTab === "main"}
+                                    {...(queueTab === "main" ? { "data-active": "" } : {})}
+                                    onClick={() => setQueueTab("main")}
+                                >
+                                    默认
+                                </button>
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={queueTab === "background"}
+                                    {...(queueTab === "background" ? { "data-active": "" } : {})}
+                                    onClick={() => setQueueTab("background")}
+                                >
+                                    背景 {bgPlayer.isPlaying ? "· 播放中" : ""}
+                                </button>
+                            </div>
+                        )}
                     </div>
                 </div>
             )}
@@ -1275,5 +1535,235 @@ export default function MusicPlayer() {
             )}
 
         </div>
+    );
+}
+
+/** 背景播放界面的推荐、标签与作品曲目：与默认播放界面同源，但点击后加入并播放背景列表 */
+function AsmrBackgroundExtras({ track, activeTrackId }: { track: MusicTrack | null; activeTrackId?: string | null }) {
+    const bg = useAsmrBackground();
+    const main = useMusicPlayer();
+
+    const [relatedWorks, setRelatedWorks] = useState<AsmrRelatedWork[]>([]);
+    const [relatedAsmr18, setRelatedAsmr18] = useState<Asmr18Work[]>([]);
+    const [blgoDetail, setBlgoDetail] = useState<BlgoDetail | null>(null);
+    const [remoteTags, setRemoteTags] = useState<Asmr18Tag[]>([]);
+    const [kikoeruVas, setKikoeruVas] = useState<string[]>([]);
+    const [workTracks, setWorkTracks] = useState<AsmrTrack[]>([]);
+
+    const trackId = track?.id ?? null;
+    const workId = track?.workId ?? null;
+    const workSection = track?.workSection;
+    const isKikoeru = !!trackId && !trackId.startsWith("asmr18_") && !trackId.startsWith("blgo_");
+    const asmr18Slug = trackId?.startsWith("asmr18_") ? trackId.slice("asmr18_".length) : null;
+    const blgoSlug = trackId?.startsWith("blgo_") ? (track?.workSlug ?? blgoSlugOf(trackId)) : null;
+
+    useEffect(() => {
+        if (!workId) { setRelatedWorks([]); return; }
+        let alive = true;
+        listAsmrRelatedWorks(workId)
+            .then(list => { if (alive) setRelatedWorks(list); })
+            .catch(() => { if (alive) setRelatedWorks([]); });
+        return () => { alive = false; };
+    }, [workId]);
+
+    useEffect(() => {
+        if (!asmr18Slug) { setRemoteTags([]); setRelatedAsmr18([]); return; }
+        let alive = true;
+        getAsmr18WorkTags(asmr18Slug, workSection)
+            .then(tags => { if (alive) setRemoteTags(tags); })
+            .catch(() => { if (alive) setRemoteTags([]); });
+        getAsmr18RelatedWorks(asmr18Slug, workSection)
+            .then(list => { if (alive) setRelatedAsmr18(list); })
+            .catch(() => { if (alive) setRelatedAsmr18([]); });
+        return () => { alive = false; };
+    }, [asmr18Slug, workSection]);
+
+    useEffect(() => {
+        if (!blgoSlug) { setBlgoDetail(null); return; }
+        let alive = true;
+        getBlgoDetail(blgoSlug, workSection)
+            .then(detail => { if (alive) setBlgoDetail(detail); })
+            .catch(() => { if (alive) setBlgoDetail(null); });
+        return () => { alive = false; };
+    }, [blgoSlug, workSection]);
+
+    useEffect(() => {
+        if (!workId || !isKikoeru) { setKikoeruVas([]); setWorkTracks([]); return; }
+        let alive = true;
+        getAsmrWorkVas(workId)
+            .then(list => { if (alive) setKikoeruVas(list); })
+            .catch(() => { if (alive) setKikoeruVas([]); });
+        listAsmrTracks(workId)
+            .then(result => { if (alive) setWorkTracks(result.tracks); })
+            .catch(() => { if (alive) setWorkTracks([]); });
+        return () => { alive = false; };
+    }, [workId, isKikoeru]);
+
+    const addAndPlay = useCallback((tracks: MusicTrack[], playId?: string) => {
+        if (tracks.length === 0) return;
+        bg.addTracks(tracks);
+        const target = playId ? tracks.find(item => item.id === playId) : tracks[0];
+        if (target) bg.playTrack(target);
+    }, [bg]);
+
+    const playWorkTrack = useCallback((item: AsmrTrack) => {
+        if (!workId || !track) return;
+        const queue: MusicTrack[] = workTracks.map(t => ({
+            id: t.id,
+            title: t.title.slice(0, 120),
+            artist: track.artist || "ASMR.one",
+            duration: t.duration ?? 0,
+            coverUrl: asmrCoverUrl(workId, "main"),
+            liked: false,
+            addedAt: new Date().toISOString(),
+            streamUrl: asmrMediaUrl(t.url),
+            subtitleUrl: t.subtitleUrl,
+            tags: track.tags,
+            workId,
+        }));
+        addAndPlay(queue, item.id);
+    }, [workId, track, workTracks, addAndPlay]);
+
+    const playRelatedWork = useCallback(async (work: AsmrRelatedWork) => {
+        const [brief, trackResult] = await Promise.all([getAsmrWorkBrief(work.id), listAsmrTracks(work.id)]);
+        const queue: MusicTrack[] = trackResult.tracks.map(item => ({
+            id: item.id,
+            title: item.title.slice(0, 120),
+            artist: brief?.artist || "ASMR.one",
+            duration: item.duration ?? 0,
+            coverUrl: asmrCoverUrl(work.id, "main"),
+            liked: false,
+            addedAt: new Date().toISOString(),
+            streamUrl: asmrMediaUrl(item.url),
+            subtitleUrl: item.subtitleUrl,
+            tags: brief?.tags?.length ? brief.tags : undefined,
+            workId: work.id,
+        }));
+        addAndPlay(queue);
+    }, [addAndPlay]);
+
+    const playAsmr18Work = useCallback((work: Asmr18Work) => {
+        const detail = toAsmr18Detail(work);
+        addAndPlay([{
+            id: `asmr18_${work.slug}`,
+            title: work.title.slice(0, 120),
+            artist: asmr18SectionLabel(work.section),
+            duration: 0,
+            coverUrl: detail.coverUrl,
+            liked: false,
+            addedAt: new Date().toISOString(),
+            streamUrl: detail.streamUrl,
+            workSection: work.section,
+        }]);
+    }, [addAndPlay]);
+
+    const playBlgoWork = useCallback(async (work: BlgoWork) => {
+        const detail = await getBlgoDetail(work.slug, work.section);
+        const code = detail.codes[0];
+        if (!code) return;
+        addAndPlay([{
+            id: blgoTrackId(work.slug, code),
+            title: work.title.slice(0, 120),
+            artist: work.cvs?.length ? work.cvs.join(" / ") : blgoSectionLabel(work.section),
+            duration: 0,
+            coverUrl: work.coverUrl,
+            liked: false,
+            addedAt: new Date().toISOString(),
+            streamUrl: blgoStreamUrl(work.slug, work.section, code),
+            workSection: work.section,
+            workSlug: work.slug,
+        }]);
+    }, [addAndPlay]);
+
+    const relatedItems = [
+        ...relatedWorks.map(work => ({
+            key: `kikoeru-${work.id}`,
+            title: work.title,
+            coverUrl: work.coverUrl,
+            play: () => { void playRelatedWork(work); },
+        })),
+        ...relatedAsmr18.map(work => ({
+            key: `asmr18-${work.slug}`,
+            title: work.title,
+            coverUrl: work.coverUrl,
+            play: () => playAsmr18Work(work),
+        })),
+        ...(blgoDetail?.related ?? []).map(work => ({
+            key: `blgo-${work.slug}`,
+            title: work.title,
+            coverUrl: work.coverUrl,
+            play: () => { void playBlgoWork(work); },
+        })),
+    ];
+
+    const displayTags: { name: string; kind?: string; href?: string; source?: "asmr18" | "blgo" }[] = [
+        ...kikoeruVas.map(name => ({ name, kind: "cv" as const })),
+        ...(track?.tags?.length
+            ? track.tags.map(name => ({ name }))
+            : remoteTags.length > 0
+                ? remoteTags.map(tag => ({ name: tag.name, kind: tag.kind, href: tag.href, source: "asmr18" as const }))
+                : (blgoDetail?.tags ?? []).map(tag => ({ name: tag.name, kind: tag.kind, href: tag.href, source: "blgo" as const }))),
+    ];
+
+    return (
+        <>
+            {relatedItems.length > 0 && (
+                <div className="mp-related" aria-label="推荐作品">
+                    {relatedItems.map(item => (
+                        <button
+                            key={item.key}
+                            type="button"
+                            className="mp-related-item"
+                            title={item.title}
+                            aria-label={`将关联作品加入背景并播放 ${item.title}`}
+                            onClick={item.play}
+                        >
+                            <img src={item.coverUrl} alt="" loading="lazy" />
+                        </button>
+                    ))}
+                </div>
+            )}
+            {displayTags.length > 0 && (
+                <div className="mp-tags" aria-label="曲目标签">
+                    {displayTags.map(item => (
+                        <button
+                            key={`${item.source ?? "local"}-${item.kind ?? "tag"}-${item.name}`}
+                            type="button"
+                            className="mp-tag"
+                            aria-label={item.href ? `按标签 ${item.name} 筛选列表` : `搜索标签 ${item.name}`}
+                            onClick={() => {
+                                main.closeFullPlayer();
+                                if (item.source === "asmr18" && item.href) requestAsmr18Browse({ name: item.name, href: item.href });
+                                else if (item.source === "blgo" && item.href) requestBlgoBrowse({ name: item.name, href: item.href });
+                                else requestAsmrSearch(item.name);
+                            }}
+                        >
+                            {item.kind === "cv"
+                                ? `CV · ${item.name}`
+                                : item.kind === "circle"
+                                    ? `社团 · ${item.name}`
+                                    : item.kind === "series" ? `系列 · ${item.name}` : item.name}
+                        </button>
+                    ))}
+                </div>
+            )}
+            {isKikoeru && workTracks.length > 1 && (
+                <div className="mp-work-tracks" aria-label="作品曲目">
+                    {workTracks.map((item, index) => (
+                        <button
+                            key={item.id}
+                            type="button"
+                            className="mp-work-track"
+                            {...(item.id === activeTrackId ? { "data-current": "" } : {})}
+                            title={item.title}
+                            onClick={() => playWorkTrack(item)}
+                        >
+                            <span className="mp-work-track-idx">{String(index + 1).padStart(2, "0")}</span>
+                            <span className="mp-work-track-title">{item.title}</span>
+                        </button>
+                    ))}
+                </div>
+            )}
+        </>
     );
 }

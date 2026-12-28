@@ -17,6 +17,7 @@ import {
   CHAR_BLOCKED_FIELDS,
 } from "@/lib/character-storage";
 import { generateBriefPersonaText, isBriefPersonaStale } from "@/lib/brief-persona";
+import { CHARACTER_LANGUAGE_OPTIONS, normalizeCharacterLanguage } from "@/lib/character-language";
 import { generateSupportingCharacters, materializeSupportingCharacter, type GeneratedSupportingCharacter } from "@/lib/npc-generator";
 import {
   addCharacterWorldRelation,
@@ -2530,6 +2531,8 @@ function CharArchiveView({
   const [briefBusy, setBriefBusy] = useState(false);
   const [briefError, setBriefError] = useState("");
   const [timeZone, setTimeZone] = useState(char.timeZone || "");
+  const [location, setLocation] = useState(char.location || "");
+  const [language, setLanguage] = useState(char.language || "");
   const [tags, setTags] = useState<string[]>(char.tags || []);
   const [tagInput, setTagInput] = useState("");
   const [showTimeZonePicker, setShowTimeZonePicker] = useState(false);
@@ -2588,9 +2591,11 @@ function CharArchiveView({
         persona,
         personality,
         timeZone,
+        location,
+        language,
       },
     });
-  }, [isEditing, name, persona, personality, timeZone, char.id]);
+  }, [isEditing, name, persona, personality, timeZone, location, language, char.id]);
 
   // Listen for mascot fill events (unified)
   useEffect(() => {
@@ -2603,6 +2608,8 @@ function CharArchiveView({
         setTimeZone(value);
         setTimeZoneSearch(value);
       }
+      else if (field === "location") setLocation(value);
+      else if (field === "language") setLanguage(value);
     };
     window.addEventListener("mascot-fill-field", onFill);
     return () => window.removeEventListener("mascot-fill-field", onFill);
@@ -2623,6 +2630,8 @@ function CharArchiveView({
     if (personality !== (char.personality || "")) return true;
     if (briefPersona !== (char.briefPersona || "")) return true;
     if (timeZone !== (char.timeZone || "")) return true;
+    if (location !== (char.location || "")) return true;
+    if (language !== (char.language || "")) return true;
     if (avatar !== (char.avatar || null)) return true;
     if (polaroidStyle !== (char.polaroidStyle ?? 0)) return true;
     if (polaroidSize !== (char.polaroidSize ?? "random")) return true;
@@ -2651,6 +2660,8 @@ function CharArchiveView({
       setBriefError("");
       setTimeZone(char.timeZone || "");
       setTimeZoneSearch(char.timeZone || "");
+      setLocation(char.location || "");
+      setLanguage(char.language || "");
       setShowTimeZonePicker(false);
       setTags(char.tags || []);
       setAvatar(char.avatar || null);
@@ -2717,6 +2728,8 @@ function CharArchiveView({
           ? (trimmedBrief !== (char.briefPersona || "").trim() ? new Date().toISOString() : char.briefPersonaUpdatedAt)
           : undefined,
         timeZone: normalizedTimeZone,
+        location: location.trim().slice(0, 60) || undefined,
+        language: normalizeCharacterLanguage(language),
         tags,
         avatar: avatar ?? null,
         polaroidStyle,
@@ -3038,6 +3051,29 @@ function CharArchiveView({
             </div>
           </div>
           <div className="char-archive-cell" style={{ flex: 1.2 }}>
+            <span className="char-archive-label">Language</span>
+            {isEditing ? (
+              <select
+                className="char-timezone-trigger"
+                value={language}
+                onChange={e => setLanguage(e.target.value)}
+                aria-label="角色语言"
+              >
+                {CHARACTER_LANGUAGE_OPTIONS.map(option => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+                {language && !CHARACTER_LANGUAGE_OPTIONS.some(option => option.value === language) && (
+                  <option value={language}>{language}</option>
+                )}
+              </select>
+            ) : (
+              <span className="char-archive-val">{language || "中文"}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="char-archive-row">
+          <div className="char-archive-cell" style={{ flex: 1 }}>
             <span className="char-archive-label">Timezone</span>
             {isEditing ? (
               <div className="char-timezone-picker">
@@ -3051,6 +3087,21 @@ function CharArchiveView({
               </div>
             ) : (
               <span className="char-archive-val">{timeZone || "SYSTEM"}</span>
+            )}
+          </div>
+          <div className="char-archive-cell" style={{ flex: 1.4 }}>
+            <span className="char-archive-label">Location / 所在地</span>
+            {isEditing ? (
+              <input
+                className="char-location-input"
+                value={location}
+                onChange={e => setLocation(e.target.value)}
+                placeholder="角色所在地，例如：临海市、云栖城（可与其他同世界角色不同）"
+                maxLength={60}
+                aria-label="角色所在地"
+              />
+            ) : (
+              <span className="char-archive-val">{location || "未设置（跟随所在世界）"}</span>
             )}
           </div>
         </div>
@@ -3153,7 +3204,8 @@ function CharArchiveView({
                 value={persona}
                 onChange={setPersona}
                 placeholder="Describe background, personality..."
-                minHeight={120}
+                minHeight={300}
+                fixedHeight
                 style={{
                   width: "100%", background: "color-mix(in srgb, var(--c-input) 50%, transparent)",
                   border: "1px dashed #666", padding: 8, fontSize: "calc(12px*var(--app-text-scale,1))", lineHeight: 1.5,
@@ -3161,7 +3213,9 @@ function CharArchiveView({
                 }}
               />
             ) : (
-              <p className="char-archive-p whitespace-pre-wrap break-words">{personaText}</p>
+              <div className="char-persona-scroll">
+                <p className="char-archive-p whitespace-pre-wrap break-words">{personaText}</p>
+              </div>
             )}
           </div>
 
@@ -3573,12 +3627,14 @@ function AutoResizingTextarea({
   placeholder,
   style,
   minHeight = 60,
+  fixedHeight = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
   style?: React.CSSProperties;
   minHeight?: number;
+  fixedHeight?: boolean;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -3586,6 +3642,7 @@ function AutoResizingTextarea({
   // 避免某些内核（如小米浏览器）把中间那帧的高度骤减画出来、并因文档变矮把视口往上夹/拉。
   // 同时记录并还原最近可滚动祖先的 scrollTop，作为对 reflow 滚动锚定的额外保护。
   useLayoutEffect(() => {
+    if (fixedHeight) return;
     const ta = textareaRef.current;
     if (!ta) return;
     let scroller: HTMLElement | null = ta.parentElement;
@@ -3602,18 +3659,19 @@ function AutoResizingTextarea({
     } else if (window.scrollY !== prevTop) {
       window.scrollTo(0, prevTop);
     }
-  }, [value, minHeight]);
+  }, [value, minHeight, fixedHeight]);
 
   return (
     <textarea
       ref={textareaRef}
-      className="resize-none overflow-hidden"
+      className={fixedHeight ? "resize-none char-persona-textarea" : "resize-none overflow-hidden"}
       value={value}
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
       style={{
         ...style,
         minHeight,
+        ...(fixedHeight ? { height: minHeight, overflowY: "auto" } : {}),
       }}
     />
   );

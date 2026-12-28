@@ -352,7 +352,7 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
                                 <button type="button" className="ws-primary-btn" onClick={saveCity} disabled={!cityDraft.trim()}>保存</button>
                             </div>
                         ) : (
-                            <p className="ws-hint">{world?.city?.trim() ? `当前城市：${world.city}` : "未设置城市。真实模式会回退为按世界观生成天气。"}</p>
+                            <p className="ws-hint">{world?.city?.trim() ? `当前世界城市：${world.city}` : "未设置城市。真实模式会回退为按世界观生成天气。"}</p>
                         )}
                     </div>
 

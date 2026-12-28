@@ -7,18 +7,11 @@ import {
     Check,
     ChevronDown,
     Clock,
-    Cloud,
-    CloudFog,
-    CloudLightning,
-    CloudRain,
-    CloudSun,
     Copy,
     Earth,
     GraduationCap,
-    Haze,
     Home,
     Landmark,
-    MapPin,
     MapPinned,
     Pencil,
     Pin,
@@ -26,17 +19,13 @@ import {
     RefreshCw,
     ScrollText,
     Settings as SettingsIcon,
-    Shirt,
-    Snowflake,
     Sparkles,
     Store,
-    Sun,
     Thermometer,
     Ticket,
     TrainFront,
     Trash2,
     UtensilsCrossed,
-    Wind,
     Map,
     Compass,
 } from "lucide-react";
@@ -46,7 +35,6 @@ import {
     ACTIVE_WORLD_KEY,
     CHARACTER_WORLDS_UPDATED_EVENT,
     loadCharacterWorldGroups,
-    updateCharacterWorldCity,
     type CharacterWorldGroup,
 } from "@/lib/character-world-storage";
 import { kvGet, kvSet } from "@/lib/kv-db";
@@ -73,16 +61,7 @@ import {
     resolveWorldWeather,
     updateWorldState,
 } from "@/lib/world-state-storage";
-import {
-    buildClothingAdvice,
-    clearManualWorldWeather,
-    refreshWorldWeather,
-    resolveHourlyWeather,
-    setManualWorldWeather,
-} from "@/lib/world-state-weather";
-import { listCachedCities } from "@/lib/world-weather-city-store";
-import { WeatherTempCurve } from "./weather-temp-curve";
-import { WeatherHourlyCurve } from "./weather-hourly-curve";
+import { refreshWorldWeather } from "@/lib/world-state-weather";
 import { WorldMonthCalendar } from "./world-month-calendar";
 import { WorldMapView } from "./world-map-view";
 import { WorldCityMap } from "./world-city-map";
@@ -124,10 +103,7 @@ import type {
     WorldDirectoryEntry,
     WorldDirectoryRing,
     WorldState,
-    WorldWeather,
-    WorldWeatherKind,
 } from "@/lib/world-state-types";
-import { WORLD_WEATHER_KIND_LABELS } from "@/lib/world-state-types";
 
 const OCCASION_OPTIONS: Array<{ value: WorldSceneOccasion; label: string }> = [
     { value: "unspecified", label: "未指定" },
@@ -146,24 +122,8 @@ const INTENT_OPTIONS: Array<{ value: WorldSceneIntent; label: string }> = [
     { value: "ongoing", label: "正在发生" },
 ];
 
-const WEATHER_KINDS = Object.keys(WORLD_WEATHER_KIND_LABELS) as WorldWeatherKind[];
-
-/** 天气自动刷新间隔：两小时 */
-const WEATHER_AUTO_REFRESH_MS = 2 * 60 * 60 * 1000;
-
-const WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-
-const WEATHER_ICONS: Record<WorldWeatherKind, typeof Sun> = {
-    clear: Sun,
-    cloudy: CloudSun,
-    overcast: Cloud,
-    rain: CloudRain,
-    thunder: CloudLightning,
-    snow: Snowflake,
-    fog: CloudFog,
-    wind: Wind,
-    haze: Haze,
-};
+/** 天气自动刷新间隔：一小时 */
+const WEATHER_AUTO_REFRESH_MS = 60 * 60 * 1000;
 
 const DIRECTORY_ICONS: Record<WorldDirectoryCategoryId, typeof Store> = {
     shops: Store,
@@ -197,11 +157,6 @@ function toLocalInput(iso: string | null): string {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function weatherSummary(weather: WorldWeather | null): string {
-    if (!weather) return "还没有天气数据";
-    return `${weather.text || WORLD_WEATHER_KIND_LABELS[weather.kind]} ${weather.tempLow}~${weather.tempHigh}°C`;
-}
-
 function formatRefreshedAt(iso?: string | null): string {
     if (!iso) return "";
     const date = new Date(iso);
@@ -232,16 +187,10 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
     const [worlds, setWorlds] = useState<CharacterWorldGroup[]>(() => loadCharacterWorldGroups());
     const [worldId, setWorldId] = useState<string>(() => kvGet(ACTIVE_WORLD_KEY) || loadCharacterWorldGroups()[0]?.id || "");
     const [state, setState] = useState<WorldState>(() => loadWorldState(kvGet(ACTIVE_WORLD_KEY) || loadCharacterWorldGroups()[0]?.id || ""));
-    const [busy, setBusy] = useState<"" | "weather" | "weekly" | "all">("");
+    const [busy, setBusy] = useState<"" | "weekly" | "all">("");
     const [notice, setNotice] = useState("");
     const [error, setError] = useState("");
     const [virtualDraft, setVirtualDraft] = useState("");
-    const [editingDay, setEditingDay] = useState<"today" | "tomorrow" | null>(null);
-    const [weatherDraft, setWeatherDraft] = useState<{ kind: WorldWeatherKind; tempLow: string; tempHigh: string; text: string }>({ kind: "cloudy", tempLow: "18", tempHigh: "26", text: "" });
-    const [cityDraft, setCityDraft] = useState("");
-    const [editingCity, setEditingCity] = useState(false);
-    const [weatherCityDraft, setWeatherCityDraft] = useState("");
-    const [editingWeatherCity, setEditingWeatherCity] = useState(false);
     const [previewChannel, setPreviewChannel] = useState<"online" | "offline">("online");
     const [previewOccasion, setPreviewOccasion] = useState<WorldSceneOccasion>("unspecified");
     const [previewIntent, setPreviewIntent] = useState<WorldSceneIntent>("idle");
@@ -276,24 +225,6 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
     const todayKey = formatWorldDateKey(worldNow);
     const tomorrowDate = new Date(worldNow.getFullYear(), worldNow.getMonth(), worldNow.getDate() + 1);
     const tomorrowKey = formatWorldDateKey(tomorrowDate);
-    const todayWeather = resolveWorldWeather(state, todayKey);
-    const tomorrowWeather = resolveWorldWeather(state, tomorrowKey);
-    const forecastDays = useMemo(() => Array.from({ length: 7 }, (_, index) => {
-        const date = new Date(worldNow.getFullYear(), worldNow.getMonth(), worldNow.getDate() + index + 1);
-        const key = formatWorldDateKey(date);
-        return {
-            key,
-            date,
-            label: index === 0 ? "明天" : WEEKDAY_LABELS[date.getDay()],
-            weather: resolveWorldWeather(state, key),
-        };
-    }), [state, worldNow]);
-    const clothingAdvice = buildClothingAdvice(todayWeather);
-    /** 今天的逐小时温度：真实天气用接口数据，其它来源按日内曲线推导 */
-    const todayHourly = useMemo(() => resolveHourlyWeather(todayWeather), [todayWeather]);
-    const currentHour = worldNow.getHours();
-    /** 已经取过天气的真实城市，可给任意世界直接选用 */
-    const cachedWeatherCities = editingWeatherCity ? listCachedCities() : [];
 
     /** 城市指南生成的限时活动：有未过期缓存就并到本周动态里，临近的排前面。 */
     const guideEvents = useMemo(() => {
@@ -346,7 +277,7 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
         if (worldId) kvSet(ACTIVE_WORLD_KEY, worldId);
     }, [worldId]);
 
-    // 天气自动刷新：进入时先检查一次，之后每两小时刷新一次（打开着页面也会自己更新）
+    // 天气自动刷新：进入时先检查一次，之后每小时刷新一次（打开着页面也会自己更新）
     useEffect(() => {
         if (!worldId) return;
         let cancelled = false;
@@ -384,12 +315,7 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
 
     useEffect(() => {
         setVirtualDraft(toLocalInput(state.virtualNow));
-        setCityDraft(world?.city ?? "");
-        setEditingCity(false);
-        setWeatherCityDraft(state.weatherCity ?? "");
-        setEditingWeatherCity(false);
-        setEditingDay(null);
-    }, [state.virtualNow, state.weatherCity, world?.id, world?.city]);
+    }, [state.virtualNow]);
 
     const needsVirtualInput = !timeAware && (!state.virtualNow || state.needsVirtualTimeInput);
 
@@ -403,41 +329,6 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
         setWorldVirtualNow(state.groupId, date.toISOString());
         setError("");
         setNotice("虚拟时间已保存，关闭期间不会自动推进");
-    };
-
-    const saveCity = () => {
-        if (!world) return;
-        updateCharacterWorldCity(world.id, cityDraft);
-        setEditingCity(false);
-        setNotice("角色所在城市已保存");
-    };
-
-    const saveWeatherCity = () => {
-        updateWorldState(state.groupId, current => ({ ...current, weatherCity: weatherCityDraft.trim() }));
-        setEditingWeatherCity(false);
-        setNotice(weatherCityDraft.trim() ? "天气城市已保存" : "天气城市已清空，将跟随角色所在城市");
-        // 换了城市立刻拉一次该城市的天气（同一城市已有缓存时各世界直接共用）
-        if (weatherCityDraft.trim()) {
-            void refreshWorldWeather(state.groupId, { force: true })
-                .then(result => setState(result.state))
-                .catch(() => {});
-        }
-    };
-
-    const doRefreshWeather = async () => {        if (!world) return;
-        setBusy("weather");
-        setError("");
-        setNotice("");
-        try {
-            const result = await refreshWorldWeather(world.id, { force: true });
-            setState(result.state);
-            if (result.error) setError(result.error);
-            else setNotice(result.mode === "real" ? "已获取真实天气" : "已按世界观生成天气");
-        } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setBusy("");
-        }
     };
 
     const doRefreshAll = async () => {
@@ -789,36 +680,6 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
         setNotice(entry.pinned ? "已取消常用" : "已设为常用，会优先进入聊天简报");
     };
 
-    const beginEditWeather = (day: "today" | "tomorrow") => {
-        const weather = day === "today" ? todayWeather : tomorrowWeather;
-        setEditingDay(day);
-        setWeatherDraft({
-            kind: weather?.kind ?? "cloudy",
-            tempLow: String(weather?.tempLow ?? 18),
-            tempHigh: String(weather?.tempHigh ?? 26),
-            text: weather?.text ?? "",
-        });
-    };
-
-    const saveManualWeather = () => {
-        if (!editingDay) return;
-        const date = editingDay === "today" ? todayKey : tomorrowKey;
-        setManualWorldWeather(state.groupId, date, {
-            kind: weatherDraft.kind,
-            text: weatherDraft.text,
-            tempLow: Number(weatherDraft.tempLow),
-            tempHigh: Number(weatherDraft.tempHigh),
-        });
-        setEditingDay(null);
-        setNotice("已手动覆盖天气");
-    };
-
-    const clearManual = (day: "today" | "tomorrow") => {
-        const date = day === "today" ? todayKey : tomorrowKey;
-        clearManualWorldWeather(state.groupId, date);
-        setNotice("已恢复自动天气");
-    };
-
     const previewScene = resolveWorldBriefScene({
         offline: previewChannel === "offline",
         isGroup: previewPeople > 2,
@@ -1137,168 +998,6 @@ export function WorldStateApp({ onClose }: { onClose: () => void }) {
                         )}
                     </div>
 
-                    <div className="ws-card">
-                        <div className="ws-card-head">
-                            <span className="ws-card-title"><MapPin size={15} /> 城市</span>
-                        </div>
-
-                        <div className="ws-city-row">
-                            <div className="ws-city-info">
-                                <p className="ws-city-label">角色所在城市</p>
-                                <p className="ws-hint">{world?.city?.trim() || "未设置（可填真实或虚构城市，用于角色资料与世界观）"}</p>
-                            </div>
-                            <button type="button" className="ws-text-btn" onClick={() => setEditingCity(value => !value)}>
-                                {editingCity ? "取消" : "修改"}
-                            </button>
-                        </div>
-                        {editingCity && (
-                            <div className="ws-inline-form">
-                                <input className="ws-input" value={cityDraft} onChange={event => setCityDraft(event.target.value)} placeholder="例如：杭州、临川城" />
-                                <button type="button" className="ws-primary-btn" onClick={saveCity} disabled={!cityDraft.trim()}>保存</button>
-                            </div>
-                        )}
-
-                        <div className="ws-city-row">
-                            <div className="ws-city-info">
-                                <p className="ws-city-label">天气城市</p>
-                                <p className="ws-hint">
-                                    {state.weatherCity?.trim()
-                                        ? state.weatherCity
-                                        : `未单独设置，跟随角色城市（${world?.city?.trim() || "未设置"}）`}
-                                </p>
-                            </div>
-                            <button type="button" className="ws-text-btn" onClick={() => setEditingWeatherCity(value => !value)}>
-                                {editingWeatherCity ? "取消" : "修改"}
-                            </button>
-                        </div>
-                        {editingWeatherCity && (
-                            <>
-                                <div className="ws-inline-form">
-                                    <input className="ws-input" value={weatherCityDraft} onChange={event => setWeatherCityDraft(event.target.value)} placeholder="输入真实城市名，例如：杭州" />
-                                    <button type="button" className="ws-primary-btn" onClick={saveWeatherCity}>保存</button>
-                                </div>
-                                {/* 已经取过天气的城市可以直接选，多个世界可以共用同一座城市的数据 */}
-                                {cachedWeatherCities.length > 0 && (
-                                    <div className="ws-inline-form">
-                                        {cachedWeatherCities.map(item => (
-                                            <button
-                                                key={item.city}
-                                                type="button"
-                                                className="ws-text-btn"
-                                                onClick={() => setWeatherCityDraft(item.city)}
-                                            >
-                                                {item.city}
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
-                            </>
-                        )}
-                        <p className="ws-hint">天气城市只用于获取真实天气，不会出现在角色资料里；留空则跟随角色所在城市。</p>
-                    </div>
-
-                    <div className="ws-card">
-                        <div className="ws-card-head">
-                            <span className="ws-card-title"><CloudSun size={15} /> 天气</span>
-                            <div className="ws-refresh-group">
-                                {todayWeather?.fetchedAt && (
-                                    <span className="ws-refresh-time">上次刷新 {formatRefreshedAt(todayWeather.fetchedAt)}</span>
-                                )}
-                                <button type="button" className="ws-refresh-btn" onClick={doRefreshWeather} disabled={busy === "weather"}>
-                                    <RefreshCw size={13} className={busy === "weather" ? "is-spinning" : ""} /> 刷新
-                                </button>
-                            </div>
-                        </div>
-                        {todayWeather ? (
-                            <div className="ws-weather-today">
-                                <div className="ws-weather-today-main">
-                                    <span className="ws-weather-today-date">今天 · {formatWorldDateLabel(worldNow)}</span>
-                                    <span className="ws-weather-today-text">{weatherSummary(todayWeather)}</span>
-                                    {todayWeather.feel && <span className="ws-hint">{todayWeather.feel}</span>}
-                                </div>
-                                <span className="ws-weather-today-icon">
-                                    {(() => {
-                                        const Icon = WEATHER_ICONS[todayWeather.kind];
-                                        return <Icon size={40} />;
-                                    })()}
-                                </span>
-                            </div>
-                        ) : (
-                            <p className="ws-hint">还没有天气数据，点右上角刷新获取。</p>
-                        )}
-
-                        {todayHourly.length > 0 && (
-                            <div className="ws-hourly">
-                                <p className="ws-forecast-title">今天逐小时温度</p>
-                                <WeatherHourlyCurve hours={todayHourly} currentHour={currentHour} />
-                            </div>
-                        )}
-
-                        <div className="ws-clothing">
-                            <span className="ws-clothing-icon"><Shirt size={22} /></span>
-                            <div className="ws-clothing-text">
-                                <span className="ws-clothing-title">{clothingAdvice.title}</span>
-                                <span className="ws-hint">{clothingAdvice.detail}</span>
-                            </div>
-                        </div>
-
-                        <div className="ws-inline-form">
-                            <button type="button" className="ws-text-btn" onClick={() => beginEditWeather("today")}>手动覆盖今天</button>
-                            {state.manualWeather[todayKey] && (
-                                <button type="button" className="ws-text-btn" onClick={() => clearManual("today")}>恢复自动</button>
-                            )}
-                        </div>
-
-                        {editingDay && (
-                            <>
-                                <p className="ws-hint">手动覆盖：{editingDay === "today" ? "今天" : "明天"}</p>
-                                <div className="ws-weather-edit">
-                                    <select className="ws-input" value={weatherDraft.kind} onChange={event => setWeatherDraft(draft => ({ ...draft, kind: event.target.value as WorldWeatherKind }))}>
-                                        {WEATHER_KINDS.map(kind => (
-                                            <option key={kind} value={kind}>{WORLD_WEATHER_KIND_LABELS[kind]}</option>
-                                        ))}
-                                    </select>
-                                    <input className="ws-input" value={weatherDraft.text} onChange={event => setWeatherDraft(draft => ({ ...draft, text: event.target.value }))} placeholder="描述（可选）" />
-                                    <input className="ws-input ws-input-small" type="number" value={weatherDraft.tempLow} onChange={event => setWeatherDraft(draft => ({ ...draft, tempLow: event.target.value }))} placeholder="最低" />
-                                    <input className="ws-input ws-input-small" type="number" value={weatherDraft.tempHigh} onChange={event => setWeatherDraft(draft => ({ ...draft, tempHigh: event.target.value }))} placeholder="最高" />
-                                    <button type="button" className="ws-primary-btn" onClick={saveManualWeather}>保存</button>
-                                    <button type="button" className="ws-text-btn" onClick={() => setEditingDay(null)}>取消</button>
-                                </div>
-                            </>
-                        )}
-
-                        <div className="ws-forecast">
-                            <p className="ws-forecast-title">未来七天</p>
-                            <div className="ws-forecast-scroll">
-                                {forecastDays.map((item, index) => {
-                                    const Icon = item.weather ? WEATHER_ICONS[item.weather.kind] : Cloud;
-                                    const manual = Boolean(state.manualWeather[item.key]);
-                                    return (
-                                        <div key={item.key} className="ws-forecast-col">
-                                            <span className="ws-forecast-day">{item.label}</span>
-                                            <span className="ws-forecast-date">{item.date.getMonth() + 1}/{item.date.getDate()}</span>
-                                            <span className="ws-forecast-icon"><Icon size={18} /></span>
-                                            <span className="ws-forecast-text">{item.weather?.text || "—"}</span>
-                                            <span className="ws-forecast-temp">{item.weather ? `${item.weather.tempLow}~${item.weather.tempHigh}°` : "--"}</span>
-                                            {manual && <span className="ws-tag is-warn">手动</span>}
-                                            {index === 0 && !editingDay && (
-                                                <button type="button" className="ws-text-btn ws-forecast-manual" onClick={() => beginEditWeather("tomorrow")}>手动</button>
-                                            )}
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        </div>
-
-                        <div className="ws-temp-curve">
-                            <p className="ws-forecast-title">温度曲线</p>
-                            <WeatherTempCurve days={forecastDays} />
-                            <div className="ws-curve-legend">
-                                <span className="ws-curve-legend-high">最高</span>
-                                <span className="ws-curve-legend-low">最低</span>
-                            </div>
-                        </div>
-                    </div>
                         </>
                     )}
 

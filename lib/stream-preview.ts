@@ -27,16 +27,6 @@ export function stripXmlTagBlocks(text: string, tags: readonly string[]): string
     return result;
 }
 
-/** 按字面量删除文本片段（预设 strip_texts）。与引擎 stripPresetTexts 同语义：
- *  纯 split/join，不走正则。预览侧供「先清洗原文再解析」使用，保证与最终清洗顺序一致。 */
-export function stripLiteralTexts(text: string, literals: readonly string[]): string {
-    let result = text;
-    for (const literal of literals) {
-        if (literal) result = result.split(literal).join("");
-    }
-    return result;
-}
-
 /** 按空行把净化后的预览文本切成「一段一条」，与最终解析（parseAIResponse 的
  *  \n\n+ 分段规则）同源：已经出现空行的段落在生成过程中即可定型为独立气泡，
  *  只有最后一段仍在打字。cleanStreamText 已把 3+ 连续换行压成空行，这里直接切。 */
@@ -45,14 +35,12 @@ export function splitStreamPreviewSegments(text: string): string[] {
 }
 
 /** 剥掉不在气泡正文里展示的协议标签，保留对话正文（含群聊 [角色名]: 前缀）。
- *  stripXmlTags：额外剥掉的配置型 XML 标签块（如预设的线上思维链标签）；
- *  stripLiterals：按字面量直接删除的文本片段（预设 strip_texts，与引擎最终清洗对齐）。
- *  两者都由调用方按当前会话生效的预设传入——净化器本身不猜协议标签名。 */
-export function cleanStreamText(raw: string, options?: { stripXmlTags?: readonly string[]; stripLiterals?: readonly string[] }): string {
+ *  stripXmlTags：额外剥掉的配置型 XML 标签块（如预设的线上思维链标签）。
+ *  由调用方按当前会话生效的预设传入——净化器本身不猜协议标签名。 */
+export function cleanStreamText(raw: string, options?: { stripXmlTags?: readonly string[] }): string {
     if (!raw) return "";
     let text = raw;
     if (options?.stripXmlTags?.length) text = stripXmlTagBlocks(text, options.stripXmlTags);
-    if (options?.stripLiterals?.length) text = stripLiteralTexts(text, options.stripLiterals);
     text = stripCoverActionPreview(text);
     // 成对富媒体块整块剥掉
     text = text.replace(/\[状态栏\][\s\S]*?\[\/状态栏\]/gi, "");

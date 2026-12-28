@@ -2173,7 +2173,7 @@
 
 .jb-page-title {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   margin: 0;
   font-size: calc(21px * var(--app-text-scale, 1));
@@ -2183,6 +2183,8 @@
 }
 
 .jb-page-sprout {
+  flex: 0 0 auto;
+  margin-top: 5px;
   color: inherit;
   opacity: 0.85;
 }
@@ -2238,11 +2240,12 @@
   text-decoration: none;
 }
 
-/* 引用块：随手写下的一句话 */
+/* 引用块：随手写下的一句话（斜体，无左侧竖线） */
 .jb-page-body .jb-page-quote-line {
   margin: 0 0 13px;
-  padding-left: 12px;
-  border-left: 2px solid rgba(92, 74, 58, 0.24);
+  border: none;
+  padding-left: 0;
+  font-style: italic;
   font-size: calc(14.5px * var(--app-text-scale, 1));
   line-height: 2.06;
   letter-spacing: 0.4px;
@@ -3904,4 +3907,123 @@
 @keyframes jb-prompt-pop {
   from { opacity: 0; transform: translateY(6px) scale(0.97); }
   to { opacity: 1; transform: none; }
+}
+
+/* ── 日记簿双语翻译（日记 / 信件逐段显示） ─────────────── */
+
+.jb-bilingual {
+  display: block;
+}
+
+.jb-bilingual-original {
+  display: inline;
+}
+
+.jb-bilingual-toggle {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--jb-ink-soft);
+  font-family: var(--jb-font);
+  font-size: calc(10px * var(--app-text-scale, 1));
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.2;
+  letter-spacing: 0;
+  opacity: 0.85;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: rgba(160, 145, 123, 0.45);
+  text-underline-offset: 2px;
+  vertical-align: baseline;
+}
+
+.jb-bilingual-toggle:hover,
+.jb-bilingual-toggle:focus-visible {
+  opacity: 1;
+  color: var(--jb-accent);
+  outline: none;
+}
+
+.jb-bilingual-translation {
+  display: block;
+  margin-top: 2px;
+  padding-left: 10px;
+  border-left: 2px solid rgba(200, 135, 75, 0.28);
+  color: var(--jb-ink-soft);
+  font-size: 0.9em;
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.85;
+  letter-spacing: 0.02em;
+}
+
+.jb-page-title .jb-bilingual {
+  min-width: 0;
+}
+
+.jb-page-title .jb-bilingual-translation {
+  margin-top: 3px;
+  padding-left: 0;
+  border-left: none;
+  font-size: 0.62em;
+  line-height: 1.6;
+  letter-spacing: 0.03em;
+}
+
+.jb-page-body .jb-bilingual-toggle,
+.jb-page-quote-line .jb-bilingual-toggle {
+  white-space: normal;
+}
+
+.jb-page-body .jb-page-correction .jb-bilingual-toggle {
+  text-decoration-color: rgba(160, 145, 123, 0.45);
+}
+
+/* 双语提示词编辑弹窗 */
+
+.jb-bilingual-prompt-modal {
+  max-width: 340px;
+  text-align: left;
+}
+
+.jb-bilingual-prompt-modal h2,
+.jb-bilingual-prompt-modal > p {
+  text-align: center;
+}
+
+.jb-bilingual-prompt-textarea {
+  display: block;
+  width: 100%;
+  height: 250px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: #fffdf8;
+  color: var(--jb-ink);
+  font-family: var(--jb-font);
+  font-size: calc(11.5px * var(--app-text-scale, 1));
+  line-height: 1.65;
+  resize: none;
+  outline: none;
+  box-sizing: border-box;
+  box-shadow: inset 0 0 0 1px rgba(206, 178, 134, 0.28);
+  -webkit-overflow-scrolling: touch;
+}
+
+.jb-bilingual-prompt-modal .jb-modal-actions {
+  gap: 8px;
+}
+
+.jb-bilingual-prompt-modal .jb-modal-actions button {
+  font-size: calc(11.5px * var(--app-text-scale, 1));
+}
+
+.jb-modal-actions button.jb-save {
+  background: var(--jb-accent);
+  color: #fffaf3;
 }

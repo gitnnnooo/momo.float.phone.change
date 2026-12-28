@@ -1,5 +1,6 @@
 import type { Character, CanvasBgItem } from "./character-types";
 import { normalizeTimeZone } from "./character-time";
+import { normalizeCharacterLanguage } from "./character-language";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 
 /** Thrown when a character card contains fields unsupported by the current schema */
@@ -58,6 +59,22 @@ export function loadCharacters(): Character[] {
       if (char.timeZone !== normalizedTimeZone) {
         if (normalizedTimeZone) char.timeZone = normalizedTimeZone;
         else delete char.timeZone;
+        needsSave = true;
+      }
+      const normalizedLanguage = normalizeCharacterLanguage(char.language);
+      if (char.language !== normalizedLanguage) {
+        if (normalizedLanguage) char.language = normalizedLanguage;
+        else delete char.language;
+        needsSave = true;
+      }
+      const normalizedLocation = typeof char.location === "string" ? char.location.trim().slice(0, 60) : "";
+      if (normalizedLocation) {
+        if (char.location !== normalizedLocation) {
+          char.location = normalizedLocation;
+          needsSave = true;
+        }
+      } else if (char.location !== undefined) {
+        delete char.location;
         needsSave = true;
       }
       // Sanitize avatars: only keep data-URLs and http(s) URLs
@@ -155,6 +172,8 @@ export function exportCharacterAsJson(char: Character): void {
     tags: char.tags || [],
     wechatID: char.wechatID || "",
     timeZone: char.timeZone || "",
+    location: char.location || "",
+    language: char.language || "",
     polaroidStyle: char.polaroidStyle ?? 0,
     polaroidSize: char.polaroidSize || "random",
     polaroidImageX: char.polaroidImageX ?? 50,
@@ -219,6 +238,12 @@ export function parseCharacterFromJson(
       tags: Array.isArray(src.tags) ? src.tags.map(String) : [],
       wechatID: typeof src.wechatID === "string" && src.wechatID.trim() ? src.wechatID : undefined,
       timeZone: normalizeTimeZone(src.timeZone ?? src.timezone ?? src.time_zone),
+      location: typeof src.location === "string" && src.location.trim()
+        ? src.location.trim().slice(0, 60)
+        : typeof src.region === "string" && src.region.trim()
+          ? src.region.trim().slice(0, 60)
+          : undefined,
+      language: normalizeCharacterLanguage(src.language ?? src.lang),
       polaroidStyle,
       polaroidSize,
       polaroidImageX,
@@ -441,6 +466,8 @@ export async function exportCharacterAsPng(char: Character): Promise<void> {
     tags: char.tags || [],
     wechatID: char.wechatID || "",
     timeZone: char.timeZone || "",
+    location: char.location || "",
+    language: char.language || "",
   };
   const jsonStr = JSON.stringify(payload);
   const base64 = btoa(unescape(encodeURIComponent(jsonStr)));

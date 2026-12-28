@@ -19,6 +19,8 @@ import {
   type ChatScopeState,
 } from "@/lib/chat-scope-storage";
 import { compressImageFile } from "@/lib/journal-image";
+import { getBilingualOriginal } from "@/lib/bilingual-text";
+import { JournalBilingualText } from "@/components/journal/journal-bilingual-text";
 import {
   clockLabel,
   dateLineLabel,
@@ -51,6 +53,10 @@ export type MailboxAppHandle = {
 type MailboxAppProps = {
   /** 日记簿首页当前的身份/世界筛选：选 user 面具时信箱仅保留该身份绑定世界里的角色 */
   scope?: ChatScopeState;
+  /** 日记簿设置里的双语翻译开关：开启后信件逐段显示原文与可折叠中文译文 */
+  bilingualTranslationEnabled?: boolean;
+  /** 折叠中文译文：默认收起，点「中文」展开 */
+  collapseBilingualTranslation?: boolean;
   onNotice?: (message: string) => void;
   onReaderChange?: (state: MailboxReaderState) => void;
 };
@@ -132,7 +138,7 @@ function letterOrdinal(value: number): string {
 }
 
 function letterExcerpt(body: string, maxLength = 84): string {
-  const text = body.replace(/\r\n/g, "\n").replace(/\s+/g, " ").trim();
+  const text = getBilingualOriginal(body).replace(/\r\n/g, "\n").replace(/\s+/g, " ").trim();
   if (!text) return "";
   if (text.length <= maxLength) return text;
   const head = text.slice(0, maxLength);
@@ -145,9 +151,11 @@ function letterWeekday(iso: string): string {
 }
 
 export const MailboxApp = forwardRef<MailboxAppHandle, MailboxAppProps>(function MailboxApp(
-  { scope, onNotice, onReaderChange },
+  { scope, onNotice, onReaderChange, bilingualTranslationEnabled = false, collapseBilingualTranslation = true },
   ref,
 ) {
+  const bilingualEnabled = bilingualTranslationEnabled === true;
+  const bilingualDefaultExpanded = collapseBilingualTranslation === false;
   const [letters, setLetters] = useState<MailboxLetter[]>(() => loadMailboxLetters());
   const [characters, setCharacters] = useState<Character[]>(() => loadCharacters());
   /** 按日记簿首页的身份/世界 scope 过滤：选择 user 面具时只保留其绑定世界中的角色 */
@@ -447,18 +455,44 @@ export const MailboxApp = forwardRef<MailboxAppHandle, MailboxAppProps>(function
                   a letter for you
                   <span aria-hidden="true" />
                 </p>
-                <h2 className="mb-paper-title">{activeLetter.title || "一封写给你的信"}</h2>
+                <h2 className="mb-paper-title">
+                  <JournalBilingualText
+                    text={activeLetter.title || "一封写给你的信"}
+                    enabled={bilingualEnabled}
+                    defaultExpanded={bilingualDefaultExpanded}
+                  />
+                </h2>
                 <span className="mb-paper-rule" aria-hidden="true" />
               </header>
               <div className="mb-paper-body">
-                {activeLetter.salutation ? <p className="mb-paper-salutation">{activeLetter.salutation}</p> : null}
+                {activeLetter.salutation ? (
+                  <p className="mb-paper-salutation">
+                    <JournalBilingualText
+                      text={activeLetter.salutation}
+                      enabled={bilingualEnabled}
+                      defaultExpanded={bilingualDefaultExpanded}
+                    />
+                  </p>
+                ) : null}
                 {letterParagraphs(activeLetter.body).map((paragraph, index) => (
-                  <p key={index}>{paragraph}</p>
+                  <p key={index}>
+                    <JournalBilingualText
+                      text={paragraph}
+                      enabled={bilingualEnabled}
+                      defaultExpanded={bilingualDefaultExpanded}
+                    />
+                  </p>
                 ))}
               </div>
               <footer className="mb-paper-foot">
                 <span className="mb-paper-foot-dot" aria-hidden="true" />
-                <p className="mb-paper-sign-name">{activeLetter.signature}</p>
+                <p className="mb-paper-sign-name">
+                  <JournalBilingualText
+                    text={activeLetter.signature}
+                    enabled={bilingualEnabled}
+                    defaultExpanded={bilingualDefaultExpanded}
+                  />
+                </p>
                 <p className="mb-paper-sign-date">{formatLetterDate(activeLetter.createdAt)}</p>
                 <p className="mb-paper-page" aria-hidden="true">— {activeLetterNumber} —</p>
               </footer>
@@ -569,7 +603,7 @@ export const MailboxApp = forwardRef<MailboxAppHandle, MailboxAppProps>(function
                       </span>
                     </div>
                     <h2 className="mb-book-title">
-                      {bookFeatured.readAt ? (bookFeatured.title || "一封写给你的信") : "未启封信件"}
+                      {bookFeatured.readAt ? (getBilingualOriginal(bookFeatured.title) || "一封写给你的信") : "未启封信件"}
                     </h2>
                     <p className="mb-book-sub" aria-hidden="true">a letter for you</p>
                     <p className="mb-book-lede">
@@ -629,7 +663,7 @@ export const MailboxApp = forwardRef<MailboxAppHandle, MailboxAppProps>(function
                         >
                           <span className="mb-book-toc-no">{String(index + 1).padStart(2, "0")}</span>
                           <span className="mb-book-toc-title">
-                            {!letter.readAt ? "未启封信件" : letter.title || "一封写给你的信"}
+                            {!letter.readAt ? "未启封信件" : getBilingualOriginal(letter.title) || "一封写给你的信"}
                           </span>
                           {!letter.readAt ? <span className="mb-book-toc-dot" aria-label="未读" /> : null}
                           <span className="mb-book-toc-dots" aria-hidden="true" />
@@ -645,13 +679,12 @@ export const MailboxApp = forwardRef<MailboxAppHandle, MailboxAppProps>(function
                     type="button"
                     className="mb-book-body"
                     onClick={() => openLetter(bookFeatured.id)}
-                    aria-label={bookFeatured.readAt ? `拆开${bookFeatured.title || "一封写给你的信"}` : "启封查看信件正文"}
+                    aria-label={bookFeatured.readAt ? `拆开${getBilingualOriginal(bookFeatured.title) || "一封写给你的信"}` : "启封查看信件正文"}
                   >
                     <header className="mb-book-body-head">
                       <b>
-                        {letterOrdinal(bookFeaturedNumber)} · {bookFeatured.readAt ? (bookFeatured.title || "一封写给你的信") : "未启封信件"}
+                        {letterOrdinal(bookFeaturedNumber)} · {bookFeatured.readAt ? (getBilingualOriginal(bookFeatured.title) || "一封写给你的信") : "未启封信件"}
                       </b>
-                      <span>{clockLabel(bookFeatured.createdAt)}</span>
                     </header>
                     <span className="mb-book-rule" aria-hidden="true" />
                     {bookFeatured.readAt ? (

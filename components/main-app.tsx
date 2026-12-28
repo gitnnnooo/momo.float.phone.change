@@ -10,6 +10,7 @@ import { MediaMaintenanceScheduler } from "@/components/media-maintenance-schedu
 import { OfflinePushRevampAnnouncement } from "./offline-push-revamp-announcement";
 import { SplashAnimation } from "./splash-animation";
 import { MusicProvider } from "@/lib/music-context";
+import { AsmrBackgroundProvider } from "@/lib/asmr-background-context";
 import { backfillCharacterMomentsCoverMemories } from "@/lib/character-moments-profile";
 import { hydrateKvDb, isKvHydrated } from "@/lib/kv-db";
 import { getThemeAssetMap, readThemeProfile } from "@/lib/theme-storage";
@@ -321,14 +322,16 @@ export function MainApp() {
       ) : (
         <main className="app-root">
           <MusicProvider>
-            <DesktopShell
-              initialThemeProfile={preparedDesktopTheme?.profile}
-              initialThemeAssets={preparedDesktopTheme?.assets}
-            />
-            <OfflinePushRevampAnnouncement />
-            <CloudBackupScheduler />
-            <RealityBridgeScheduler />
-            <MediaMaintenanceScheduler />
+            <AsmrBackgroundProvider>
+              <DesktopShell
+                initialThemeProfile={preparedDesktopTheme?.profile}
+                initialThemeAssets={preparedDesktopTheme?.assets}
+              />
+              <OfflinePushRevampAnnouncement />
+              <CloudBackupScheduler />
+              <RealityBridgeScheduler />
+              <MediaMaintenanceScheduler />
+            </AsmrBackgroundProvider>
           </MusicProvider>
         </main>
       )}

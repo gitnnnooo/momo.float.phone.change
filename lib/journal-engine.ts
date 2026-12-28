@@ -9,6 +9,7 @@ import type { DiaryEntry, DiaryEntryBlock } from "./diary-entry-types";
 import { loadWorldState } from "./world-state-storage";
 import { formatWorldDateKey, resolveWorldNow } from "./world-state-clock";
 import { resolveHourlyWeather } from "./world-state-weather";
+import { resolveCharacterMappedWeather } from "./weather-resource-store";
 import {
   generateImageFromConfiguredApi,
   resolveConfiguredImageGenerationSettings,
@@ -27,6 +28,7 @@ import {
 } from "./journal-storage";
 import { deleteManualShortMemoriesByIds, importShortMemories, loadManualShortMemories, persistShortMemoryChanges, SHORT_MEMORY_CHANGED } from "./short-term-memory-records";
 import { looksLikeLLMRefusal } from "./llm-refusal";
+import { getBilingualOriginal } from "./bilingual-text";
 
 export type GeneratedJournalDraft = {
   title: string;
@@ -170,24 +172,24 @@ export async function generateJournalDraft(characterId: string): Promise<Generat
   };
 }
 
-/** 写下那一刻的天气快照：优先取角色所在世界当天的天气，没有则回落到日记簿设置 */
+/** 写下那一刻的天气快照：优先取角色映射的真实城市，其次角色所在世界当天的天气，没有则回落到日记簿设置 */
 function snapshotCharacterWeather(characterId: string, settings: JournalSettings): { weather?: string; temperature?: string } {
   try {
     const worldId = getCharacterWorldGroupId(characterId);
-    if (worldId) {
-      const state = loadWorldState(worldId);
-      const worldNow = resolveWorldNow(state);
-      const todayKey = formatWorldDateKey(new Date(worldNow.getFullYear(), worldNow.getMonth(), worldNow.getDate()));
-      const day = state.weather[todayKey];
-      if (day) {
-        const hours = resolveHourlyWeather(day);
-        const current = hours.find(item => item.hour === worldNow.getHours()) ?? hours[hours.length - 1];
-        const temp = current?.temp ?? day.tempHigh;
-        return {
-          weather: day.text || settings.weather || undefined,
-          temperature: Number.isFinite(temp) ? `${temp}°` : settings.temperature || undefined,
-        };
-      }
+    const state = worldId ? loadWorldState(worldId) : null;
+    const worldNow = state ? resolveWorldNow(state) : new Date();
+    const todayKey = formatWorldDateKey(new Date(worldNow.getFullYear(), worldNow.getMonth(), worldNow.getDate()));
+    const mapped = resolveCharacterMappedWeather(characterId, todayKey);
+    const day = mapped?.day ?? state?.weather[todayKey];
+    if (day) {
+      const hours = resolveHourlyWeather(day);
+      const hour = mapped ? mapped.current.hour : worldNow.getHours();
+      const current = hours.find(item => item.hour === hour) ?? hours[hours.length - 1];
+      const temp = current?.temp ?? mapped?.current.temp ?? day.tempHigh;
+      return {
+        weather: day.text || settings.weather || undefined,
+        temperature: Number.isFinite(temp) ? `${temp}°` : settings.temperature || undefined,
+      };
     }
   } catch {
     // 世界天气不可用时回落到设置
@@ -323,8 +325,8 @@ async function writeJournalDiaryMemory(entry: JournalEntry): Promise<void> {
   if (!characterId) return;
   const memoryId = `journal_diary_${entry.id}`;
   if (!loadManualShortMemories(characterId).some(item => item.id === memoryId)) {
-    const title = entry.title.trim() || "未命名日记";
-    const diaryBody = entry.body.trim();
+    const title = getBilingualOriginal(entry.title).trim() || "未命名日记";
+    const diaryBody = getBilingualOriginal(entry.body).trim();
     importShortMemories(characterId, [{
       id: memoryId,
       sourceApp: "diary",

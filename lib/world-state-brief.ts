@@ -3,6 +3,7 @@
 // 渠道/场合/意图/人数只用于内部挑选相关条目，不写进简报正文，避免和其他提示词重复。
 
 import { loadCharacterWorldGroups } from "./character-world-storage";
+import { loadCharacters } from "./character-storage";
 import { loadCityGuideEvents, loadCityGuidePlans } from "./city-guide-storage";
 import { loadWorldMap } from "./world-map-storage";
 import { worldPlaceName } from "./world-map-types";
@@ -16,6 +17,7 @@ import {
 } from "./world-state-clock";
 import { loadWorldState, resolveWorldWeather } from "./world-state-storage";
 import { resolveHourlyWeather } from "./world-state-weather";
+import { resolveCharacterMappedWeather, type CharacterMappedWeather } from "./weather-resource-store";
 import { getWorldDirectoryCategoryMeta } from "./world-directory-meta";
 import { WORLD_WEATHER_KIND_LABELS } from "./world-state-types";
 import type { WorldDirectoryCategoryId, WorldDirectoryEntry, WorldState, WorldWeather } from "./world-state-types";
@@ -38,6 +40,10 @@ export type WorldBriefOptions = {
     scene: WorldBriefScene;
     /** 当前日程原文（getCurrentCalendarScheduleForPrompt 的结果，「无」表示没有） */
     currentSchedule?: string;
+    /** 单个角色：若该角色映射了真实城市，天气改用映射城市的真实天气 */
+    characterId?: string;
+    /** 群聊成员：各自映射城市不同时逐人列出天气 */
+    members?: Array<{ characterId: string; name: string }>;
 };
 
 const MAX_BRIEF_CHARS = 350;
@@ -352,6 +358,38 @@ function pickTodayEvents(state: WorldState, todayKey: string, tomorrowKey: strin
     return [...events, ...rest].slice(0, 2);
 }
 
+/** 把某天天气压成一行体感描述；currentHour 用于取城市/世界当下的逐小时数据。 */
+function buildWeatherLine(
+    weather: WorldWeather | null,
+    currentHour: number,
+    dayPart: string,
+    prefixName?: string,
+    includeAdvice = true,
+): { line: string; effective: WorldWeather | null } {
+    if (!weather) return { line: "", effective: null };
+    const current = resolveHourlyWeather(weather).find(item => item.hour === currentHour);
+    const currentTemp = current?.temp;
+    const effective = current?.kind ? { ...weather, kind: current.kind } : weather;
+    const weatherText = current?.kind && current.kind !== weather.kind
+        ? WORLD_WEATHER_KIND_LABELS[current.kind]
+        : weather.text;
+    const tempText = currentTemp === undefined
+        ? `${weather.tempLow}~${weather.tempHigh}°C`
+        : `此刻约 ${currentTemp}°C（全天 ${weather.tempLow}~${weather.tempHigh}°C）`;
+    const advice = includeAdvice && !weather.feel ? `${weatherAdvice(effective, dayPart)}。` : "";
+    const prefix = prefixName ? `${prefixName}：` : "";
+    return {
+        effective,
+        line: `${prefix}${weatherText}，${tempText}${weather.feel ? `，${weather.feel}` : ""}。${advice}`,
+    };
+}
+
+/** 角色设定里单独填写的所在地；未填时返回空串。 */
+function resolveCharacterLocation(characterId: string | undefined): string {
+    if (!characterId) return "";
+    return loadCharacters().find(character => character.id === characterId)?.location?.trim() || "";
+}
+
 /** 生成注入用世界动态简报。返回空串表示不注入（总开关关闭或无数据）。 */
 export function buildWorldStateBrief(options: WorldBriefOptions): string {
     const state = loadWorldState(options.groupId);
@@ -361,7 +399,10 @@ export function buildWorldStateBrief(options: WorldBriefOptions): string {
     const todayKey = formatWorldDateKey(worldNow);
     const tomorrow = new Date(worldNow.getFullYear(), worldNow.getMonth(), worldNow.getDate() + 1);
     const tomorrowKey = formatWorldDateKey(tomorrow);
-    const weather = resolveWorldWeather(state, todayKey);
+    const mappedSingle = !options.members?.length && options.characterId
+        ? resolveCharacterMappedWeather(options.characterId, todayKey)
+        : null;
+    const weather = mappedSingle?.day ?? resolveWorldWeather(state, todayKey);
     const dayPart = resolveWorldDayPart(worldNow);
     // 当前小时的实际天气（真实逐小时数据可用时以它为准），用于目录挑选与体感建议
     let effectiveWeather: WorldWeather | null = weather;
@@ -369,22 +410,59 @@ export function buildWorldStateBrief(options: WorldBriefOptions): string {
 
     candidates.push(`【此刻】${formatWorldDateLabel(worldNow)} ${formatWorldClock(worldNow)}，${dayPart}${state.timeMode === "virtual" || state.needsVirtualTimeInput ? "（虚拟世界时间，不随现实推进）" : ""}。`);
 
-    if (weather) {
-        // 按当前时间点取逐小时天气与温度，而不是只给全天的区间
-        const currentHour = worldNow.getHours();
-        const current = resolveHourlyWeather(weather).find(item => item.hour === currentHour);
-        const currentTemp = current?.temp;
-        effectiveWeather = current?.kind ? { ...weather, kind: current.kind } : weather;
-        const weatherText = current?.kind && current.kind !== weather.kind
-            ? WORLD_WEATHER_KIND_LABELS[current.kind]
-            : weather.text;
-        const tempText = currentTemp === undefined
-            ? `${weather.tempLow}~${weather.tempHigh}°C`
-            : `此刻约 ${currentTemp}°C（全天 ${weather.tempLow}~${weather.tempHigh}°C）`;
-        // 已有体感描述时不再追加行动建议，避免「能见度较低」和「能见度不高，出行会慢一些」这类重复
-        const advice = weather.feel ? "" : `${weatherAdvice(effectiveWeather, dayPart)}。`;
-        candidates.push(`【天气体感】${weatherText}，${tempText}${weather.feel ? `，${weather.feel}` : ""}。${advice}`);
+    if (options.members && options.members.length > 0) {
+        const locations = options.members
+            .map(member => ({ name: member.name, location: resolveCharacterLocation(member.characterId) }))
+            .filter(item => item.location);
+        const distinctLocations = new Set(locations.map(item => item.location));
+        if (locations.length > 0 && distinctLocations.size === 1) {
+            candidates.push(`【所在地】${locations[0].location}。`);
+        } else if (distinctLocations.size > 1) {
+            candidates.push(`【所在地】${locations.map(item => `${item.name}：${item.location}`).join("；")}。`);
+        }
+    } else {
+        const location = resolveCharacterLocation(options.characterId);
+        if (location) candidates.push(`【所在地】${location}。`);
     }
+
+    const weatherLines: string[] = [];
+    if (options.members && options.members.length > 0) {
+        const mappedMembers = options.members
+            .map(member => ({
+                name: member.name,
+                mapped: resolveCharacterMappedWeather(member.characterId, todayKey),
+            }))
+            .filter((item): item is { name: string; mapped: CharacterMappedWeather } => Boolean(item.mapped));
+        const distinctCities = new Set(mappedMembers.map(item => item.mapped.city));
+        if (distinctCities.size === 1 && mappedMembers[0]) {
+            const mapped = mappedMembers[0].mapped;
+            const built = buildWeatherLine(mapped.day, mapped.current.hour, dayPart);
+            effectiveWeather = built.effective;
+            if (built.line) weatherLines.push(`【天气体感】${built.line}`);
+        } else if (distinctCities.size > 1) {
+            const parts = mappedMembers.map(item =>
+                buildWeatherLine(item.mapped.day, item.mapped.current.hour, dayPart, item.name, false).line
+            ).filter(Boolean);
+            effectiveWeather = buildWeatherLine(
+                mappedMembers[0].mapped.day,
+                mappedMembers[0].mapped.current.hour,
+                dayPart,
+                undefined,
+                false,
+            ).effective;
+            if (parts.length > 0) weatherLines.push(`【天气体感】${parts.join(" ")}`);
+        }
+    }
+    if (weatherLines.length === 0 && weather) {
+        const built = buildWeatherLine(
+            weather,
+            mappedSingle ? mappedSingle.current.hour : worldNow.getHours(),
+            dayPart,
+        );
+        effectiveWeather = built.effective;
+        if (built.line) weatherLines.push(`【天气体感】${built.line}`);
+    }
+    candidates.push(...weatherLines);
 
     const schedule = (options.currentSchedule ?? "").trim();
     if (schedule && schedule !== "无") {
@@ -452,6 +530,7 @@ export function buildWorldStateBriefForCharacter(input: {
     if (!groupId) return "";
     return buildWorldStateBrief({
         groupId,
+        characterId: input.characterId,
         scene: input.scene,
         currentSchedule: input.currentSchedule,
     });
